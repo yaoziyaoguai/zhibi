@@ -8,7 +8,7 @@
   "environment": "macOS 15.5 arm64，APFS disk3s1，Electron 45.7.0。实窗使用仓库外虚构样书及独立 userData，离线回读副本在本轮隔离目录。Apple 简体拼音父输入源未启用。",
   "verification": {
     "level": "integration",
-    "reason": "目标 18 新增模型档案、伴写和伏笔与章序维护。39 项内容区创作实窗通过，外框 39 项分两次按完整文件核验。长书、冷开和隔离书架已核验。三次全量命令均因前台相关项退出 1，失败项有同构建通过记录。原生输入源专项未验。商业云沿用旧证据，自定义网关和作者留稿待验。",
+    "reason": "目标 18 书架与工作台，构建 c903adbfd94b。全量 376 项通过、2 项默认跳过，另跑外框 39 项和前台长书通过。实窗对照、请求反例及耐久回执见本轮证据。原生组字未验，商业云仅有此前构建记录，网关和作者留稿待验。",
     "freshness": "content",
     "repository_policy": "devco-repository.json",
     "repository_scope": "m1-a",
@@ -58,18 +58,20 @@
 
 **目标 18 · 从一句话到两章。** 这次用同一个主题走完直写、选方向、改前提、挑写法、保留原句、局改、采纳、手改和冷开续写。已有三本用指定 OpenAI 档案写出的虚构样书。题材自由选择，栖港是按需启用专业辅助的一个例子。[试用与修复](#目标-18-实连试用与交互审计) · [本地反例](#目标-18-从一句话到两章) · [仍需验证](#下一步)
 
-**这次先试三项工作台功能**　[联合验收和适用边界](#目标-18-档案伴写和卷章维护) · [共同执行包](../.project-workflow/m1-4-m1-5-execution.md#试用修复与工作台联合决策) · [试用书架清单](../.project-workflow/m1-4-m1-5/workbench-M3s01O/books18/inventory.json)
+**2026-12-14 · 书架与写作界面**　[实窗前后对照](../.project-workflow/m1-4-m1-5/visual-cmMId7/compare.html) · [本轮证据](#目标-18-书架与写作工作台视觉复核)。本页的 `.project-workflow` 链接、虚构书架与试用启动命令仅供验收机回读，未随源码发布。新克隆按[快速启动](../README.md#环境要求与快速启动)构建，用 `pnpm --filter @zhibi/desktop start` 打开日常书架。
+
+**这次先试三项工作台功能**　[联合验收和适用边界](#目标-18-档案伴写和卷章维护) · [共同执行包](../.project-workflow/m1-4-m1-5-execution.md#试用修复与工作台联合决策) · [试用书架清单](../.project-workflow/m1-4-m1-5/visual-cmMId7/books18/inventory.json)
 
 ```sh
 cd "$HOME/work_space/zhibi"
-pnpm --filter @zhibi/desktop start --user-data-dir="$PWD/.project-workflow/m1-4-m1-5/workbench-M3s01O/books18/userData"
+pnpm --filter @zhibi/desktop start --user-data-dir="$PWD/.project-workflow/m1-4-m1-5/visual-cmMId7/books18/userData"
 ```
 
 1. 打开《渡口的铜扣》→《靠岸以前》，选“一枚旧铜扣”→「精修选区」→「五感扩写」→「预览取材」。宽窗可以对照左边原稿，试着切换「讨论」「审稿」「查前文」。窄窗按 Esc 收起预览或伴写，再点「回到伴写」。
 2. 回到原稿再选“一枚旧铜扣”→「埋伏笔」，写“半个澄字”并预览、确认。在《迟到的船》选“那枚铜扣”，展开左侧伏笔，点「在选区回收」。尝试把第二章前移到第一章之前，看看时间冲突。取消后可撤销回收、再预览调序。目录箭头和聚焦章名后按 ⌥↑ / ⌥↓ 都能试。
 3. 「模型档案」可以新增、改名、停用与恢复。这个书架初始没有模型档案，试前两步无需接入模型。想用自己的档案，在仓库根执行 `pnpm --filter @zhibi/desktop start` 回日常书架。修改档案不会替作者发送请求。
 
-《渡口的铜扣》是本轮另写的三章练习稿，供试改。另八本是本次受控运行的回读副本。读《修表摊》时可点「主题记录」找 D2《打烊》，再回到讨论比较两个样段。受控稿件只验证流程与版本关系。
+《渡口的铜扣》是本轮另写的三章练习稿，供试改。另八本是上轮受控运行的独立回读副本。读《修表摊》时可点「主题记录」找 D2《打烊》，再回到讨论比较两个样段。受控稿件只验证流程与版本关系。
 
 **回看上轮问题**　在仓库根启动下方书架。点《最后一袋底片》→「排版」→「温纸」和 20 号，读《七点以前》末段，再读《门槛》里梁姨拿钥匙的动作。选一句看就地出现的精修入口。进「主题记录」对照 B 与 B2 的押金句。要复现当初的整章审稿，改用第二个书架，在主题中选 B →「审稿」→「连续性审校」→「预览取材」。可用[当时的完整审稿指令](#原试用审稿指令)复核。这两份是从同一本虚构样书分离的两个时点，无模型档案，供离线复核。[本轮证据](#目标-18-独立试用复核与工作台修复) · [联合执行包](../.project-workflow/m1-4-m1-5-execution.md#试用修复与工作台联合决策)
 
@@ -234,6 +236,22 @@ pnpm --filter @zhibi/desktop start --user-data-dir="$HOME/work_space/zhibi-read1
 - frontmatter 中的 `repository_scope` 沿用现存仓库基线标识 `m1-a`。此标识用于比较文件归属。当前产品切片按 M1.1 至 M1.6 编号。Git 提交、推送遵循任务授权。
 
 ## 最近验证
+
+### 目标 18 书架与写作工作台视觉复核
+
+**2026-12-14 · 同一构建**　[21 份产物与验证汇总](../.project-workflow/m1-4-m1-5/visual-cmMId7/release.json) `c903adbfd94bb62cb065941a471964aa6d50c3da8fd3de42e51de33704b66ed5`。Codex 与 agy 的 Carbon High 分别看实窗，确定[中文书页方案](../.project-workflow/m1-4-m1-5/visual-cmMId7/decision.md)。[Neon XHigh](../.project-workflow/m1-4-m1-5/visual-cmMId7/neon-final.txt) 用 Swarm 分四组独占 12 个视图文件，另有只读审计。写入结束后，Codex 统一修正、构建和跑实窗。应用改动限书架、书稿、伴写、稿版、维护窗和档案窗。保留原四入口、A–E、全题材自由描述与按需专业辅助，编辑坐标、落盘和出站链路不变。
+
+| 作者操作 | 复核与修正 |
+|---|---|
+| 从书架接着写 | 松烟与温纸采用同一幅内联山水。最近一本整行直达。空路径新建先选目录，选择只填回路径，再确认新建。长路径如果只按字数裁，会把同名书的不同父目录一起裁掉。[原来四条只能辨出三条](../.project-workflow/m1-4-m1-5/visual-cmMId7/dir-before.log)，现在逐级补到不同处并允许换行。[四条复核](../.project-workflow/m1-4-m1-5/visual-cmMId7/dir-after.log) · [小窗同名书](../.project-workflow/m1-4-m1-5/visual-cmMId7/suite-cu86grge/repair16/zhibi-passage-1000-onCDI5/reread/00-同名书架.png) |
+| 圈选原稿，精修、审稿或埋伏笔 | 目录整行定位，按需显示选区工具。固定位置与章头分开，避免滚到卷末后压住正文。伴写里方法到输入框的间隔从宽窗 224、窄窗 165 px 收到 12、9 px。选中前后首行位移均为 0。抽屉只平移，消除透字。[改前失败](../.project-workflow/m1-4-m1-5/visual-cmMId7/folio-16342tzv/run.log) · [两档实测](../.project-workflow/m1-4-m1-5/visual-cmMId7/layout.json) |
+| 换写法，切回旧稿 | 稿版标题与正文左缘差由 195、157 px 变为 0。首轮[全量命令](../.project-workflow/m1-4-m1-5/visual-cmMId7/suite-31e5mac6/run.log) 有 1 项失败。14 版横滚时，系统滚动条占了 26 px 按钮底部 14 px，按下 B3、抬起却落在滚动条。[交叉复核](../.project-workflow/m1-4-m1-5/visual-cmMId7/neon-b3.txt) · [新增断言修前失败](../.project-workflow/m1-4-m1-5/visual-cmMId7/b3-before-MvfRzO/run.log)。单独留出滚动轨道后，26 px 均命中，[连续切稿 61 次](../.project-workflow/m1-4-m1-5/visual-cmMId7/b3-final.json)，[实窗](../.project-workflow/m1-4-m1-5/visual-cmMId7/suite-cu86grge/repair16/zhibi-m15-discuss-1000-3nPIhK/discussion/05d-另一条走向已经开船.png)。保留逐字检查与原等待时限 |
+
+**本机验证**　`pnpm typecheck`、桌面与书仓测试的独立严格检查、`pnpm --filter @zhibi/desktop build`、仓库归属检查均退出 0。[全量 pnpm test](../.project-workflow/m1-4-m1-5/visual-cmMId7/suite-cu86grge/run.log) 376 项通过，默认跳过长书与原生输入两项。[含标题栏的真实外框](../.project-workflow/m1-4-m1-5/visual-cmMId7/native-all-qgyxcmrm/run.log) 10 个创作文件 39 项通过。两组均覆盖 1380 × 880 和 1000 × 660。按外框设定时，内容区实际为 1380 × 852 和 1000 × 632。[宽窗](../.project-workflow/m1-4-m1-5/visual-cmMId7/entry-_ksnaa_2/startup.json)与[窄窗](../.project-workflow/m1-4-m1-5/visual-cmMId7/entry-nsgwt2co/startup.json)用正式启动入口打开九本虚构书组成的书架，核对试用前后书稿与台账，未发现外发。[17 组前后对照](../.project-workflow/m1-4-m1-5/visual-cmMId7/compare.html)可用左右键换画面，按住 Shift 看原版。
+
+**受控响应**　按[内容区](../.project-workflow/m1-4-m1-5/visual-cmMId7/suite-cu86grge/audit.json)和[外框](../.project-workflow/m1-4-m1-5/visual-cmMId7/native-all-qgyxcmrm/audit.json)分别核对，每组 36 个情形、58 窗、225 次运行。288 次生产适配器序列化请求中有 55 次非空工具续轮。22 次采纳逐项匹配书仓耐久回执。抽查[修表摊](../.project-workflow/m1-4-m1-5/visual-cmMId7/suite-cu86grge/repair16/zhibi-watch-1000-s9FUvs/watch.json)、[空书直写](../.project-workflow/m1-4-m1-5/visual-cmMId7/suite-cu86grge/repair16/zhibi-m15-direct-1000-07M1nN/two-chapters.json)和[第 43 章换序、B3 采纳手改后到第 44 章](../.project-workflow/m1-4-m1-5/visual-cmMId7/suite-cu86grge/repair16/zhibi-m15-discuss-1000-3nPIhK/two-chapters.json)。[内容区反例](../.project-workflow/m1-4-m1-5/visual-cmMId7/suite-cu86grge/counterfactuals.json)与[外框反例](../.project-workflow/m1-4-m1-5/visual-cmMId7/native-all-qgyxcmrm/counterfactuals.json)均基于本次请求重算，每组单改条件、样段或交接者等有 6 项改变正文，删引文、混稿或错标等 10 项被受控响应拒绝。
+
+**验证边界**　[普通编辑](../.project-workflow/m1-4-m1-5/visual-cmMId7/suite-cu86grge/m1-2-desktop-acceptance/2026-12-13T16-27-32-380Z-9b26293f/p95/timing-and-network-summary.json)与[单独补跑的前台长书](../.project-workflow/m1-4-m1-5/visual-cmMId7/long-q_zxtlrr/evidence/timing-and-network-summary.json)均为合成输入。长书共 1,500 章、3,037,211 个 Unicode 码点。输入、耐久保存、热检索 p95 分别为 31.3、192.3、74.2 ms。系统原生组字专项仍待验。模型档案用隔离测试资料，本次未调用商业模型，商业云实连沿用[历史构建记录](#目标-18-实连试用与交互审计)。自定义网关未实连。M1.6 是否留稿由作者判断。
 
 ### 目标 18 档案、伴写和卷章维护
 
@@ -760,7 +778,7 @@ pnpm --filter @zhibi/desktop exec electron "$demo/app" "--user-data-dir=$demo/us
 
 ## 下一步
 
-**工作台**　三项均可在[本次试用书架](#本轮目标)操作。接下来观察作者能否分清正式稿、快照与候选，外部改名或停用后能否恢复操作，以及调序遇到时间线冲突时能否找到原句。纯文本导出、分段差异与命令面板保留为候选，先核实真实使用频率。
+**工作台**　先从[试用书架](#本轮目标)读《渡口的铜扣》，再用《修表摊》切换 D 和 D2。观察圈选后是否容易找到精修、能否分清候选和已采纳版本，调整章序时能否回到冲突原句。纯文本导出、分段差异与命令面板待作者反馈后再排。
 
 **目标 18**　[两本实连样书和修复记录](#目标-18-实连试用与交互审计) · [本地正反例](#目标-18-从一句话到两章)。商业云普通创作和栖港 E 在此前构建已用获准的虚构材料实测，工作台修复后未重新实连。自定义 OpenAI-compat 网关尚未授权实连。补测需要明确接收方、档案与模型、虚构材料范围和新的费用上限，凭据只由受信入口管理。按同一口径核对首段与完成时间、非空查据后续轮、停止原因、用量、费用和采纳。未据本轮实连签收完整 M1.5。
 

@@ -333,6 +333,16 @@ async function reviseAndAdopt(session: StudioSession) {
   expect(topics(session)[0]!.candidates.at(-1)).toMatchObject({ parents: [b], text: revised,
     revision: { span: { from: body.indexOf(original), quote: original }, insert: replacement } });
   await screenshot(app, "05-只改递表");
+  const alignment = await app.evalJs<{ offset: number; em: number }>(`(() => {
+    function left(node) {
+      const style = getComputedStyle(node);
+      return node.getBoundingClientRect().left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft);
+    }
+    const paper = document.querySelector('[data-testid=studio-candidate-editor]');
+    const header = document.querySelector('.zstudio-manuscript-head');
+    return { offset: Math.abs(left(header) - left(paper)), em: parseFloat(getComputedStyle(paper).fontSize) };
+  })()`);
+  expect(alignment.offset, "单稿页的标题栏与正文左缘不能差出一个字").toBeLessThan(alignment.em);
   await clickWindow(app, "studio-discard-revision");
   expect(await waitCandidate(app, body)).toEqual(b);
   expect(authorFiles(session.book)).toEqual(before);

@@ -1070,29 +1070,34 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   function launcher() {
     return <div className="zstudio-launcher" data-testid="studio-launcher">
       {!chapter && <span className="zstudio-kicker">沉浸写作</span>}
-      {chapter && <button type="button" className="btn btn-primary zstudio-advance" data-testid="studio-next" disabled={busy}
+      {chapter && <button type="button" className="btn zstudio-advance" data-testid="studio-next" disabled={busy}
         title="以正式稿为准，可先看接续依据" onClick={startNext}>写下一章 <InkIcon name="right" size={14} /></button>}
       <button type="button" className={chapter ? "btn btn-ghost" : "btn btn-primary"} data-testid="studio-open-draft" onClick={() => resumeOrStart("draft")}><InkIcon name="edit" />写成整章</button>
-      <button type="button" className="btn" data-testid="studio-open-discuss" onClick={() => resumeOrStart("discuss")}><InkIcon name="chat" />聊一个主题</button>
+      <button type="button" className="btn btn-ghost" data-testid="studio-open-discuss" onClick={() => resumeOrStart("discuss")}><InkIcon name="chat" />聊一个主题</button>
       {chapter && <button className="zstudio-link companion-launch" type="button" data-testid="companion-open" disabled={busy}
         onClick={() => beginCompanion("discuss")}><InkIcon name="quill" />伴写</button>}
       {chapter && referenceButton()}
-      {(companion || topic !== null || instruction !== "" || fact !== null || pending !== null) && <button type="button" className="zstudio-link" data-testid="studio-resume" onClick={onShow}>{side ? "回到伴写" : "回工作台"}</button>}
+      {(companion || topic !== null || instruction !== "" || fact !== null || pending !== null) && <button type="button" className="zstudio-link zstudio-resume-pill" data-testid="studio-resume" onClick={onShow}>{side ? "回到伴写" : "回工作台"}</button>}
+      {adopted !== null && adopted.chapterId === chapterId && <span className="zstudio-success zstudio-adopted-pill" data-testid="studio-adopted"
+        data-chapter-id={adopted.chapterId} title={adopted.title} role="status"><InkIcon name="check" size={14} />已采纳 {adopted.label} · {adopted.title}</span>}
       <button type="button" className="zstudio-link zstudio-launch-history" data-testid="studio-topics" onClick={() => { onShow(); setHistoryOpen(true); }}><InkIcon name="history" />主题记录</button>
-      {chapter !== undefined && <div className="zstudio-selection" role="group" aria-label="选区操作" data-active={hasSelection}
-        onMouseDown={(event) => { if (hasSelection) event.preventDefault(); }}>
-        <span><InkIcon name="select" size={15} />{hasSelection ? "已选正文" : "选中正文后可精修、讨论、埋伏笔或记为事实"}</span>
-        <button type="button" className="zstudio-link" data-testid="studio-polish-formal" disabled={busy || !hasSelection}
-          onClick={() => beginCompanion("revise")}>精修选区</button>
-        <button type="button" className="zstudio-link" data-testid="studio-discuss-quote" disabled={busy || !hasSelection} onClick={() => beginCompanion("discuss")}>从选区开主题</button>
-        <button type="button" className="zstudio-link" data-testid="studio-check-passage" disabled={busy || !hasSelection} onClick={() => beginCompanion("review")}>审稿</button>
-        <button type="button" className="zstudio-link" data-testid="thread-plant" disabled={busy || !hasSelection} onClick={onPlant}>埋伏笔</button>
-        <button type="button" className="zstudio-link" data-testid="studio-record-fact" disabled={busy || !hasSelection} onClick={() => captureFact(false)}>记为事实</button>
-        <button type="button" className="zstudio-link" data-testid="studio-extract-fact" disabled={busy || !hasSelection} onClick={() => captureFact(true)}>提取事实</button>
-        {adopted !== null && adopted.chapterId === chapterId && <span className="zstudio-success" data-testid="studio-adopted"
-          data-chapter-id={adopted.chapterId} title={adopted.title} role="status"><InkIcon name="check" size={14} />已采纳 {adopted.label} · {adopted.title}</span>}
-      </div>}
       {error !== null && <button className="zstudio-link zstudio-error" type="button" onClick={onShow}>{error}</button>}
+    </div>;
+  }
+
+  function selectionBar() {
+    if (chapter === undefined) return null;
+    // 保留原位高度，避免圈选或取消时整页文字随工具栏跳动。
+    return <div className="zstudio-selection" role="group" aria-label="选区操作" data-active={hasSelection}
+      onMouseDown={(event) => { if (hasSelection) event.preventDefault(); }}>
+      <span><InkIcon name="select" size={14} />已选正文</span>
+      <button type="button" className="zstudio-link" data-testid="studio-polish-formal" disabled={busy || !hasSelection}
+        onClick={() => beginCompanion("revise")}>精修选区</button>
+      <button type="button" className="zstudio-link" data-testid="studio-discuss-quote" disabled={busy || !hasSelection} onClick={() => beginCompanion("discuss")}>从选区开主题</button>
+      <button type="button" className="zstudio-link" data-testid="studio-check-passage" disabled={busy || !hasSelection} onClick={() => beginCompanion("review")}>审稿</button>
+      <button type="button" className="zstudio-link" data-testid="thread-plant" disabled={busy || !hasSelection} onClick={onPlant}>埋伏笔</button>
+      <button type="button" className="zstudio-link" data-testid="studio-record-fact" disabled={busy || !hasSelection} onClick={() => captureFact(false)}>记为事实</button>
+      <button type="button" className="zstudio-link" data-testid="studio-extract-fact" disabled={busy || !hasSelection} onClick={() => captureFact(true)}>提取事实</button>
     </div>;
   }
 
@@ -1348,7 +1353,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   </form>;
 
   return <>
-    {!visible && <>{launcher()}{runBar}
+    {!visible && <>{launcher()}{runBar}{selectionBar()}
       {panel === "reference" && chapter !== undefined && <div className="zstudio zstudio-split">{rightPanel}</div>}
     </>}
     <section ref={desk} className="zstudio" aria-label="智能创作工作台" data-testid="studio-desk" data-side={side} hidden={!visible}
@@ -1382,12 +1387,14 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
           pinChapter(pinned?.id ?? listing.chapters[Math.max(0, index - 1)]!.id);
         }} /> : <header className="zstudio-bar">
         <div className="zstudio-inline">
-          <button className="btn btn-ghost" type="button" data-testid={visible ? "studio-topics" : undefined} aria-expanded={historyOpen}
+          <button className="btn btn-ghost zstudio-bar-topics" type="button" data-testid={visible ? "studio-topics" : undefined} aria-expanded={historyOpen}
             onClick={() => { setHistoryOpen(!historyOpen); setPanel(null); }}><InkIcon name="history" />主题记录</button>
-          <button className="btn btn-ghost" type="button" data-testid={visible ? "studio-open-discuss" : undefined}
-            aria-pressed={entrance === "discuss"} disabled={busy} onClick={() => switchEntrance("discuss")}><InkIcon name="chat" />聊一个主题</button>
-          <button className="btn btn-ghost" type="button" data-testid={visible ? "studio-open-draft" : undefined}
-            aria-pressed={entrance === "draft"} disabled={busy} onClick={() => switchEntrance("draft")}><InkIcon name="edit" />写成整章</button>
+          <div className="zstudio-mode-tabs" role="group" aria-label="创作模式">
+            <button className="btn btn-ghost" type="button" data-testid={visible ? "studio-open-discuss" : undefined}
+              aria-pressed={entrance === "discuss"} disabled={busy} onClick={() => switchEntrance("discuss")}><InkIcon name="chat" />聊一个主题</button>
+            <button className="btn btn-ghost" type="button" data-testid={visible ? "studio-open-draft" : undefined}
+              aria-pressed={entrance === "draft"} disabled={busy} onClick={() => switchEntrance("draft")}><InkIcon name="edit" />写成整章</button>
+          </div>
           <button className="zstudio-link" type="button" data-testid="studio-plan" aria-pressed={matrix} disabled={busy}
             onClick={() => { switchEntrance("discuss"); setMatrix(true); if (scope === "none") setScope(chapter === undefined ? "append" : "chapter"); }}><InkIcon name="grid" size={14} /> 大纲矩阵</button>
           {visible && referenceButton()}
@@ -1401,7 +1408,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
           </>}
           {onSourceChapter && wide && !edit && !compare && <button className="zstudio-link" type="button" data-testid="companion-collapse"
             onClick={() => setWide(false)}><InkIcon name="compare" size={14} />回到伴写</button>}
-          <button className="btn btn-ghost" type="button" data-testid="studio-close" onClick={() => edit === null ? onClose() : onCandidate(onClose)}><InkIcon name="back" />回到书稿</button>
+          <button className="btn btn-ghost zstudio-bar-close" type="button" data-testid="studio-close" onClick={() => edit === null ? onClose() : onCandidate(onClose)}><InkIcon name="back" />回到书稿</button>
         </div>
       </header>}
       {visible && runBar}

@@ -27,7 +27,12 @@ for (const size of viewports) {
         const { app, phaseDir } = session;
         const click = (id: string) => clickWindow(app, id);
         await openBook(app, sample.book, "ch_dawn");
+        const firstLineTop = () => app.evalJs<number>("document.querySelector('.cm-content > .cm-line').getBoundingClientRect().top");
+        await waitForEditorFrames(app);
+        const top = await firstLineTop();
         await selectFormal(app, "抿了抿嘴");
+        await waitForEditorFrames(app);
+        expect(Math.abs(await firstLineTop() - top), "圈选时原文留在原位").toBeLessThanOrEqual(1);
         await app.evalJs("window.originalEditor = document.querySelector('.cm-content'); true");
         await click("studio-polish-formal");
         await waitForEditorFrames(app);
@@ -41,6 +46,13 @@ for (const size of viewports) {
             clipped: [...document.querySelectorAll('[data-testid=studio-composer], [data-testid=companion-header]')].some(x=>x.scrollWidth>x.clientWidth+1) };
         })()`);
         const measured = await geometry();
+        const distance = await app.evalJs<number>(`(() => {
+          const methods = document.querySelector('.companion-methods').getBoundingClientRect();
+          const composer = document.querySelector('[data-testid=studio-composer]').getBoundingClientRect();
+          return composer.top - methods.bottom;
+        })()`);
+        expect(distance, "输入框不能盖住精修方式").toBeGreaterThanOrEqual(0);
+        expect(distance, "精修方式与输入框应在相邻的两行").toBeLessThanOrEqual(48);
         expect(measured.same).toBe(true);
         expect(measured.clipped).toBe(false);
         if (size.width === 1380) {
@@ -57,7 +69,7 @@ for (const size of viewports) {
           await click("studio-resume");
           expect(await app.evalJs("document.querySelector('[data-testid=studio-instruction]').value")).toBe("改成一个更轻的动作。");
         }
-        writeEvidence(phaseDir, "geometry.json", measured);
+        writeEvidence(phaseDir, "geometry.json", { ...measured, methodGap: distance });
         expect(await app.getTextByTestId("companion-anchor")).toContain("抿了抿嘴");
         await screenshot(app, "01-伴写");
         await click("companion-expand");
@@ -403,8 +415,28 @@ for (const size of viewports) {
       { id: "long", title: "敲门", body, order: 2 },
     ], "三十八次敲门");
     try {
+      const folders = ["江北", "南岸", "西渡"];
+      const recentBooks = folders.map((name, i) => ({
+        title: "归航记", lastOpenedAt: Date.now() - i * 1000,
+        bookDir: path.join(sample.scratch, name, "同一项目", "人物对白草稿和回看", "归航记"),
+      }));
+      fs.mkdirSync(sample.userDataDir, { recursive: true });
+      fs.writeFileSync(path.join(sample.userDataDir, "shell-config.json"), JSON.stringify({ recentBooks }), { flag: "wx" });
       await studioWindow(sample, "reread", async ({ app, book, phaseDir }) => {
         const click = (id: string) => clickWindow(app, id);
+        await app.waitFor(() => app.evalJs<boolean>("document.querySelectorAll('[data-testid=recent-book-item]').length === 3"), "同名书架");
+        const paths = await app.evalJs<Array<{ full: string; visible: string; clipped: boolean }>>(`(() =>
+          [...document.querySelectorAll('.recent-chip-path')].map(node => ({
+            full: node.textContent, visible: node.querySelector('.path-tail').textContent,
+            clipped: node.scrollWidth > node.clientWidth + 1 || node.scrollHeight > node.clientHeight + 1,
+          })))()`);
+        expect(paths.map(p => p.full)).toEqual(recentBooks.map(item => item.bookDir));
+        for (const [i, folder] of folders.entries()) {
+          expect(paths[i]!.visible).toContain(folder);
+          expect(paths[i]!.clipped).toBe(false);
+        }
+        writeEvidence(phaseDir, "shelf-paths.json", paths);
+        await screenshot(app, "00-同名书架");
         await openBook(app, book, "old");
         await click("chapter-item-long");
         await app.waitFor(() => app.evalJs<boolean>("document.querySelector('[data-testid=doc-id]')?.textContent==='long'"), "长章打开");
@@ -428,6 +460,16 @@ for (const size of viewports) {
           return {top:paper.scrollTop, selection:getSelection().toString(), view:getSelection().getRangeAt(0).getBoundingClientRect().top};
         })()`);
         const original = await pos();
+        // 卷末选中时，固定工具栏也不能盖住视口上沿正在读的字。
+        const covered = await app.evalJs<boolean>(`(() => {
+          const top = document.querySelector('.formal-stage').getBoundingClientRect().top;
+          const tools = document.querySelector('.zstudio-selection').getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(document.querySelector('.cm-content'));
+          return Array.from(range.getClientRects()).some(r => r.width > 0 && r.top >= top &&
+            r.top < tools.bottom && r.bottom > tools.top && r.left < tools.right && r.right > tools.left);
+        })()`);
+        expect(covered, "选区工具不能遮住卷末上沿的正文").toBe(false);
         expect(original.selection).toBe(quote);
         expect(original.top).toBeGreaterThan(500);
         await click("studio-check-passage");
@@ -445,6 +487,13 @@ for (const size of viewports) {
         await screenshot(app, "01-温纸跨行审稿");
         await click("studio-preview");
         await app.waitFor(() => exists(app, "studio-confirm-send"), "审稿预览");
+        const opaque = await app.evalJs<boolean>(`(() => {
+          const panel = document.querySelector('.zstudio-panel');
+          return getComputedStyle(panel).opacity === '1' &&
+            panel.getAnimations().every(animation => animation.effect.getKeyframes()
+              .every(frame => frame.opacity === undefined || Number(frame.opacity) === 1));
+        })()`);
+        expect(opaque, "切到预览时，面板不能透出下面的文字").toBe(true);
         expect(await exists(app, "studio-blocked")).toBe(false);
         expect(await app.getTextByTestId("studio-material-preview")).toContain(quote);
         await click("studio-hide-panel");

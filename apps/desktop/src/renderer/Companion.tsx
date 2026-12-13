@@ -44,13 +44,15 @@ export function CompanionHeader({ task, session, busy, reading, hasSelection, on
   }, [session, snapshot]);
   return <header className="companion-head" data-testid="companion-header">
     <div className="companion-title">
-      <h2><InkIcon name="quill" size={19} />伴写</h2>
-      <button className="zstudio-link" type="button" data-testid="companion-expand" onClick={onExpand}>
-        <InkIcon name="focus" size={14} />展开工作台</button>
-      <button className="btn btn-ghost" type="button" data-testid="studio-close" aria-label="收起伴写，回到书稿" title="收起伴写 (Esc)" onClick={onClose}>
-        <span className="companion-back">回书稿</span><InkIcon name="close" /></button>
+      <h2><InkIcon name="quill" size={17} />伴写</h2>
+      <div className="companion-title-actions">
+        <button className="zstudio-link companion-expand" type="button" data-testid="companion-expand" onClick={onExpand}>
+          <InkIcon name="focus" size={13} />展开工作台</button>
+        <button className="btn btn-ghost companion-close" type="button" data-testid="studio-close" aria-label="收起伴写，回到书稿" title="收起伴写 (Esc)" onClick={onClose}>
+          <span className="companion-back">回书稿</span><InkIcon name="close" size={15} /></button>
+      </div>
     </div>
-    <nav aria-label="伴写操作">
+    <nav className="companion-tabs" aria-label="伴写操作">
       {(["discuss", "revise", "review"] as const).map((key) =>
         <button key={key} type="button" disabled={busy || key === "revise" && !snapshot.span}
           aria-pressed={action === key && !reference} data-testid={"companion-" + key}
@@ -58,10 +60,10 @@ export function CompanionHeader({ task, session, busy, reading, hasSelection, on
       <button type="button" data-testid="studio-reference" aria-pressed={reference} onClick={onReference}>查前文</button>
     </nav>
     <div className="companion-source" data-changed={changed}>
-      <div>
-        <span>{changed ? "正文已变 · 原快照" : snapshot.span ? "本次选区" : "本次章节"}</span>
+      <div className="companion-source-head">
+        <span className="companion-source-kicker">{changed ? "正文已变 · 原快照" : snapshot.span ? "本次选区" : "本次章节"}</span>
         <strong title={snapshot.title}>{snapshot.title}</strong>
-        {!reading && <button className="zstudio-link" type="button" data-testid="companion-retake"
+        {!reading && <button className="zstudio-link companion-retake" type="button" data-testid="companion-retake"
           disabled={busy || !hasSelection && snapshot.span !== null} title="先在正文中选中一段，再更新本次范围"
           onClick={onRetake}>{hasSelection ? "更新选区" : snapshot.span ? "重新圈选" : "更新本章"}</button>}
       </div>
@@ -78,9 +80,12 @@ export function Replacement({ candidate, onAdopt, onEdit, onClose, busy }: {
   busy: boolean;
 }) {
   return <article className="companion-change" data-testid="studio-result" data-candidate-id={candidate.ref.id} data-version={candidate.ref.version}>
-    <div className="zstudio-inline zstudio-spread"><strong>{candidate.text ? "拟替换为" : "拟删除选区"}</strong>
-      <button className="zstudio-link" type="button" disabled={busy} onClick={onEdit}>展开手改</button></div>
-    {candidate.text && <textarea aria-label="拟替换文字" data-testid="studio-candidate-editor" readOnly value={candidate.text} />}
+    <header className="companion-change-head zstudio-inline zstudio-spread">
+      <strong className="companion-change-kicker">{candidate.text ? "拟替换为" : "拟删除选区"}</strong>
+      <button className="zstudio-link companion-change-edit" type="button" disabled={busy} onClick={onEdit}>
+        <InkIcon name="edit" size={13} />展开手改</button>
+    </header>
+    {candidate.text && <textarea className="companion-change-body" aria-label="拟替换文字" data-testid="studio-candidate-editor" readOnly value={candidate.text} />}
     <footer>
       <button className="btn btn-ghost" type="button" onClick={onClose}>暂不采用</button>
       <button className="btn btn-primary" type="button" disabled={busy} data-testid="studio-adopt" onClick={onAdopt}>

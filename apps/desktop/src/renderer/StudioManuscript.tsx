@@ -190,7 +190,7 @@ export function StudioManuscript({ candidate, materials, versions, compare, comp
   const overlap = useMemo(() => repeatedOpening(candidate, materials), [candidate, materials]);
   const selected = range && range.to > range.from && edit === null ? manuscriptCount(body.slice(range.from, range.to)) : 0;
 
-  return <article className="zstudio-manuscript" data-testid="studio-result" data-candidate-id={candidate.ref.id} data-version={candidate.ref.version}
+  return <article className="zstudio-manuscript" data-testid="studio-result" data-compare={compare !== null} data-candidate-id={candidate.ref.id} data-version={candidate.ref.version}
     onClickCapture={(event) => {
       if (!(event.target instanceof Element) || !event.target.closest("button")) return;
       const reader = event.currentTarget.querySelector<HTMLTextAreaElement>(".zstudio-reader[data-active=true] textarea");
@@ -201,14 +201,16 @@ export function StudioManuscript({ candidate, materials, versions, compare, comp
       if (edit !== null && event.target instanceof Element && event.target.closest(".zstudio-manuscript-toolbar button, .zstudio-versionbar button") !== null) event.preventDefault();
     }}>
     <header className="zstudio-manuscript-head">
-      <div className="zstudio-kicker">{compare === null ? "候选稿" : "赛马审稿"} · {label}{adoptedChapter !== undefined && " · 已有正式采纳记录"}</div>
+      <div className="zstudio-manuscript-eyebrow">
+        <span className="zstudio-kicker">{compare === null ? "候选稿" : "赛马审稿"} · {label}{adoptedChapter !== undefined && " · 已有正式采纳记录"}</span>
+        <small className="zstudio-count" data-testid="studio-count" title="不计空白，含标点">{length} 字符</small>
+        {candidate.target.kind === "chapter" && <button className="zstudio-link" type="button" data-testid="studio-return-target"
+          onClick={() => { if (candidate.target.kind === "chapter") onReadChapter(candidate.target.chapterId); }}>{targetLabel(candidate.target)} · 看正式原稿</button>}
+        {candidate.target.kind === "append" && <p>{targetLabel(candidate.target)}</p>}
+        {candidate.parents.length > 0 && <p>来自 {candidate.parents.map((ref) => candidateLabel(ref, versions)).join(" ＋ ")}</p>}
+        {candidate.keep && <small className="zstudio-picked" title={candidate.keep}>已核对 · {candidate.keep}</small>}
+      </div>
       <h2 title={candidate.title}>{candidate.title}</h2>
-      <small className="zstudio-count" data-testid="studio-count" title="不计空白，含标点">{length} 字符</small>
-      {candidate.keep && <small className="zstudio-picked" title={candidate.keep}>已核对 · {candidate.keep}</small>}
-      {candidate.target.kind === "chapter" && <button className="zstudio-link" type="button" data-testid="studio-return-target"
-        onClick={() => { if (candidate.target.kind === "chapter") onReadChapter(candidate.target.chapterId); }}>{targetLabel(candidate.target)} · 看正式原稿</button>}
-      {candidate.target.kind === "append" && <p>{targetLabel(candidate.target)}</p>}
-      {candidate.parents.length > 0 && <p>来自 {candidate.parents.map((ref) => candidateLabel(ref, versions)).join(" ＋ ")}</p>}
     </header>
     <div className="zstudio-versionbar" ref={versionBar} role="group" aria-label="按稿版浏览">
       {versions.map((version) => <button key={candidateKey(version.ref)} className="btn btn-ghost" type="button" data-testid="studio-version"
@@ -235,7 +237,7 @@ export function StudioManuscript({ candidate, materials, versions, compare, comp
           {candidate.target.kind === "chapter" && candidate.target.span !== null ? "只替换正式稿选区" : candidate.target.kind === "chapter" && candidate.target.cursor !== undefined ? "插入正式稿光标处" : "采用为本章"}
         </button>}
     </div>
-    {offChapter !== null && <p className="zstudio-muted">回到结果所指的原章核对后，才可采用。</p>}
+    {offChapter !== null && <p className="zstudio-muted zstudio-off-chapter">回到结果所指的原章核对后，才可采用。</p>}
     {overlap && !edit && !compare && adoptedChapter === undefined && candidate.target.kind === "append" && candidate.target.previous &&
       <div className="zstudio-opening">
         <span title={overlap.quote.trim()}>开头与起草时引用的《{candidate.target.previous.title}》原句相同</span>
@@ -288,12 +290,14 @@ export function StudioManuscript({ candidate, materials, versions, compare, comp
     {original !== null && insert !== null && <details className="zstudio-change" data-testid="studio-diff" open>
       <summary>看选区前后</summary>
       <RevisionLines before={original.quote} after={insert} />
-      {insert !== "" && <button className="zstudio-link" type="button" data-testid="studio-refine-again" disabled={toolbarDisabled || edit !== null} onClick={() => {
-        const start = candidate.revision === undefined ? 0 : original.from;
-        onContinueRevision(exactSpan(candidate.text, start, start + insert.length));
-      }}>在这处继续改</button>}
-      <button className="zstudio-link" type="button" data-testid="studio-discard-revision" disabled={toolbarDisabled}
-        onClick={() => previous === undefined ? onDiscard() : onPick(previous)}>{previous === undefined ? "舍弃，回正式稿" : "舍弃这次修改，读回父稿"}</button>
+      <div className="zstudio-inline zstudio-change-actions">
+        {insert !== "" && <button className="zstudio-link" type="button" data-testid="studio-refine-again" disabled={toolbarDisabled || edit !== null} onClick={() => {
+          const start = candidate.revision === undefined ? 0 : original.from;
+          onContinueRevision(exactSpan(candidate.text, start, start + insert.length));
+        }}>在这处继续改</button>}
+        <button className="zstudio-link" type="button" data-testid="studio-discard-revision" disabled={toolbarDisabled}
+          onClick={() => previous === undefined ? onDiscard() : onPick(previous)}>{previous === undefined ? "舍弃，回正式稿" : "舍弃这次修改，读回父稿"}</button>
+      </div>
     </details>}
   </article>;
 }

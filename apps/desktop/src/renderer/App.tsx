@@ -904,7 +904,7 @@ export function App() {
               <InkIcon name="refresh" />刷新目录
             </button>
           )}
-          {session.kind !== "idle" && <button type="button" ref={shelfToggle} className="btn"
+          {session.kind !== "idle" && <button type="button" ref={shelfToggle} className="btn chrome-shelf-btn"
             data-testid="toggle-launcher-btn" aria-expanded={launcherOpen} onClick={() => setLauncherOpen((prev) => !prev)}>
             <InkIcon name={launcherOpen ? "close" : "shelf"} />{launcherOpen ? "收起书架" : "切换或新建"}
           </button>}
@@ -1028,7 +1028,11 @@ export function App() {
             </section>
 
             {studio !== null && client !== null && <section className="rail-section" aria-label="剧情与伏笔">
-              <div className="rail-heading impact-actions"><span>剧情与伏笔</span>
+              <div className="rail-heading">
+                <span>剧情与伏笔</span>
+                <span>{listing.book.foreshadows.length} 条</span>
+              </div>
+              <div className="rail-tools impact-actions">
                 <button type="button" className="zstudio-link" data-testid="studio-outline-discuss" onClick={() => {
                   setLaunchRequest({ id: crypto.randomUUID(), instruction: "", matrix: true });
                   setStudioOpen(true);
@@ -1102,8 +1106,7 @@ export function App() {
                       <span>章 ID {group.id} · 按 ID 读取已暂停</span>
                       <button
                         type="button"
-                        className="btn btn-ghost"
-                        style={{ height: 22, padding: "0 7px", fontSize: 11 }}
+                        className="btn btn-ghost paused-probe-btn"
                         data-testid={`probe-paused-id-${group.id}`}
                         onClick={() => void handleReadById(group.id)}
                       >
@@ -1156,7 +1159,7 @@ export function App() {
                       )}
                     </div>
                     <div className="nav-item-meta">{diag.diagnosticPath}</div>
-                    <div style={{ fontSize: 12, color: "var(--ink-2)" }}>{diag.message}</div>
+                    <div className="nav-item-desc">{diag.message}</div>
                   </button>
                 ))}
               </section>

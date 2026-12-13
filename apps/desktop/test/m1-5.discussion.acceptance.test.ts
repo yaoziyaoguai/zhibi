@@ -425,6 +425,19 @@ async function writeOpposite(session: StudioSession) {
   expect(topic.candidates.at(-1)).toMatchObject({ ref, decisions: topic.selectedDecisions, target: { chapterId: "ch_43" } });
   expect(topic.selectedDecisions[0]!.id).toBe(topic.decisions[0]!.ref.id);
   await screenshot(app, "05d-另一条走向已经开船");
+  // 横滚到最新稿后，正显示的滚动条不能接管上一版按钮的下半区。
+  const hits = await app.evalJs<boolean[]>(`(() => {
+    const bar = document.querySelector(".zstudio-versionbar");
+    const bounds = bar.getBoundingClientRect();
+    return Array.from(bar.querySelectorAll('[data-testid="studio-version"]')).flatMap(button => {
+      const r = button.getBoundingClientRect();
+      const x = r.left + r.width / 2;
+      if (x <= bounds.left || x >= bounds.right) return [];
+      return [0.5, 0.8].map(fraction => button.contains(document.elementFromPoint(x, r.top + r.height * fraction)));
+    });
+  })()`);
+  expect(hits.length).toBeGreaterThanOrEqual(4);
+  expect(hits).not.toContain(false);
   return ref;
 }
 
