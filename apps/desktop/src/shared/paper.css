@@ -1,0 +1,42 @@
+/* 两个窗口共用语义色，独立档案窗不读写作窗口的存储。 */
+:root {
+  color-scheme: dark;
+  --bg-void: light-dark(#eae7df, #101214);
+  --bg-rail: light-dark(#efece4, #131619);
+  --bg-stage: light-dark(#fbf9f3, #1a1d20);
+  --bg-studio: light-dark(#f5f2ea, #171b1e);
+  --bg-elevated: light-dark(#fffefa, #23282b);
+  --bg-hover: light-dark(#3733260d, #ffffff0f);
+  --line-hair: light-dark(#453b291c, #ffffff15);
+  --line-bezel: light-dark(#453b2938, #ffffff2d);
+  --line-focus: light-dark(#95581f, #dea96e);
+  --ink-prose: light-dark(#25221d, #e1ddd5);
+  --ink-1: light-dark(#201e1a, #f2f0ec);
+  --ink-2: light-dark(#514e48, #bec6ce);
+  --ink-3: light-dark(#666058, #a1aab5);
+  --ink-muted: var(--ink-3);
+  --accent: light-dark(#8c4d1c, #e5b57c);
+  --accent-hover: light-dark(#743e12, #f4cc95);
+  --accent-ink: light-dark(#fffefa, #18120b);
+  --accent-soft: light-dark(#a45c191a, #d8a66e24);
+  --bg-active: var(--accent-soft);
+  --reference: light-dark(#226665, #8ec9c3);
+  --reference-soft: light-dark(#22666511, #8ec9c315);
+  --signal-conflict: light-dark(#a22a42, #ff929e);
+  --signal-conflict-soft: light-dark(#be1e320f, #f06a781b);
+  --signal-warn: light-dark(#86420f, #ffc174);
+  --signal-warn-soft: light-dark(#a652000e, #e5a94c19);
+  --signal-ok: light-dark(#116649, #7ad7a6);
+  --signal-ok-soft: light-dark(#21845814, #4ec99424);
+  --font-title: "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", serif;
+  --font-ui: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-reading: var(--font-title);
+  --text-size: 18px;
+}
+:root[data-theme="day"] { color-scheme: light; }
+:root[data-theme="system"] { color-scheme: light dark; }
+:root[data-typeface="sans"] { --font-reading: var(--font-ui); }
+:root[data-size="16"] { --text-size: 16px; }
+:root[data-size="20"] { --text-size: 20px; }
+:root[data-size="22"] { --text-size: 22px; }

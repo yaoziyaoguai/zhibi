@@ -1,0 +1,3415 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="obsidian">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark light" />
+  <title>ZHIBI 执笔 — Complete v1.0 Full-Lifecycle Narrative Studio</title>
+  <style>
+    :root {
+      color-scheme: dark light;
+      --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+      --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+      --font-ui: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif;
+      --font-prose: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    @supports (transition-timing-function: linear(0, 1)) {
+      :root {
+        --ease-spring: linear(
+          0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%,
+          1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%,
+          1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%,
+          0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1
+        );
+      }
+    }
+
+    /* Warm Graphite Obsidian — Long-Session Eye-Comfort Dark Atelier */
+    :root[data-theme="obsidian"] {
+      color-scheme: dark;
+      --bg-void: #0b0c0e;
+      --bg-rail: #101114;
+      --bg-stage: #14161a;
+      --bg-ref: #111317;
+      --bg-elevated: #1b1e24;
+      --bg-composer: rgba(24, 27, 34, 0.93);
+      --bg-island: rgba(26, 29, 36, 0.96);
+      --bg-hover: rgba(255, 255, 255, 0.04);
+      --bg-active: rgba(255, 255, 255, 0.068);
+
+      --line-hair: rgba(255, 255, 255, 0.062);
+      --line-bezel: rgba(255, 255, 255, 0.12);
+      --line-focus: rgba(216, 166, 110, 0.52);
+      --line-specular: rgba(255, 255, 255, 0.075);
+
+      --ink-prose: #e7e5e0;
+      --ink-1: #f2f0ec;
+      --ink-2: #b0b5bf;
+      --ink-3: #8a909c;
+
+      --accent: #d8a66e;
+      --accent-soft: rgba(216, 166, 110, 0.14);
+      --signal-conflict: #f06a78;
+      --signal-conflict-soft: rgba(240, 106, 120, 0.13);
+      --signal-entropy: #e5a94c;
+      --signal-entropy-soft: rgba(229, 169, 76, 0.13);
+      --signal-ok: #4ec994;
+      --signal-ok-soft: rgba(78, 201, 148, 0.13);
+      --signal-secret: #a78bfa;
+      --signal-secret-soft: rgba(167, 139, 250, 0.13);
+
+      --shadow-composer:
+        0 0 0 1px rgba(255, 255, 255, 0.10),
+        0 22px 54px -10px rgba(0, 0, 0, 0.78),
+        inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      --shadow-float:
+        0 0 0 1px rgba(255, 255, 255, 0.09),
+        0 18px 44px -10px rgba(0, 0, 0, 0.72),
+        inset 0 1px 0 rgba(255, 255, 255, 0.07);
+      --grid-ring: rgba(255, 255, 255, 0.03);
+      --scrollbar-thumb: #2b303b;
+    }
+
+    /* Soft Platinum Daylight */
+    :root[data-theme="platinum"] {
+      color-scheme: light;
+      --bg-void: #eceef2;
+      --bg-rail: #f3f4f7;
+      --bg-stage: #fbfbfc;
+      --bg-ref: #f5f6f9;
+      --bg-elevated: #ffffff;
+      --bg-composer: rgba(255, 255, 255, 0.95);
+      --bg-island: rgba(255, 255, 255, 0.97);
+      --bg-hover: rgba(15, 23, 42, 0.038);
+      --bg-active: rgba(15, 23, 42, 0.065);
+
+      --line-hair: rgba(15, 23, 42, 0.072);
+      --line-bezel: rgba(15, 23, 42, 0.14);
+      --line-focus: rgba(154, 91, 30, 0.45);
+      --line-specular: rgba(255, 255, 255, 0.92);
+
+      --ink-prose: #1e2229;
+      --ink-1: #12151a;
+      --ink-2: #464e5c;
+      --ink-3: #5d6675;
+
+      --accent: #9a5b1e;
+      --accent-soft: rgba(154, 91, 30, 0.10);
+      --signal-conflict: #c81e3a;
+      --signal-conflict-soft: rgba(200, 30, 58, 0.09);
+      --signal-entropy: #a85d07;
+      --signal-entropy-soft: rgba(168, 93, 7, 0.10);
+      --signal-ok: #0d7a4e;
+      --signal-ok-soft: rgba(13, 122, 78, 0.10);
+      --signal-secret: #6d28d9;
+      --signal-secret-soft: rgba(109, 40, 217, 0.09);
+
+      --shadow-composer:
+        0 0 0 1px rgba(15, 23, 42, 0.10),
+        0 20px 46px -12px rgba(15, 23, 42, 0.18),
+        inset 0 1px 0 rgba(255, 255, 255, 0.95);
+      --shadow-float:
+        0 0 0 1px rgba(15, 23, 42, 0.08),
+        0 18px 40px -10px rgba(15, 23, 42, 0.14),
+        inset 0 1px 0 rgba(255, 255, 255, 0.95);
+      --grid-ring: rgba(15, 23, 42, 0.045);
+      --scrollbar-thumb: #c5cbd6;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg-void);
+      color: var(--ink-1);
+      font-family: var(--font-ui);
+      font-size: 13.5px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+
+    ::selection { background: var(--accent-soft); color: var(--ink-1); }
+    .tabular { font-variant-numeric: tabular-nums; }
+    .scroller { scrollbar-color: var(--scrollbar-thumb) transparent; scrollbar-width: thin; }
+
+    button, input, textarea, select {
+      font: inherit;
+      color: inherit;
+      background: none;
+      border: none;
+    }
+
+    button { cursor: pointer; }
+    button:focus-visible { outline: 1.5px solid var(--accent); outline-offset: 2px; }
+
+    .ico {
+      width: 14px;
+      height: 14px;
+      stroke: currentColor;
+      stroke-width: 1.65;
+      fill: none;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      flex-shrink: 0;
+    }
+
+    .studio-shell {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      width: 100vw;
+    }
+
+    /* 1. Top Precision Chrome Bar (42px) */
+    .chrome-bar {
+      height: 42px;
+      flex-shrink: 0;
+      background: var(--bg-rail);
+      border-bottom: 1px solid var(--line-hair);
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      padding: 0 16px;
+      user-select: none;
+      z-index: 30;
+    }
+
+    .chrome-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .mac-dots { display: flex; gap: 6px; }
+    .mac-dots span {
+      width: 10px; height: 10px; border-radius: 50%;
+      background: var(--line-bezel); transition: background 0.15s ease;
+    }
+    .chrome-bar:hover .mac-dots span:nth-child(1) { background: #ff5f56; }
+    .chrome-bar:hover .mac-dots span:nth-child(2) { background: #ffbd2e; }
+    .chrome-bar:hover .mac-dots span:nth-child(3) { background: #27c93f; }
+
+    .brand-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      white-space: nowrap;
+    }
+
+    .crumb-muted {
+      font-weight: 400;
+      color: var(--ink-3);
+      letter-spacing: 0;
+    }
+
+    /* 4-Stage Full-Lifecycle Glider (大纲矩阵 / 沉浸写作 / 因果热力 / 赛马审稿) */
+    .mode-track {
+      position: relative;
+      display: grid;
+      grid-template-columns: repeat(4, 106px);
+      padding: 2px;
+      border-radius: 8px;
+      background: var(--bg-void);
+      border: 1px solid var(--line-hair);
+    }
+
+    .mode-glider {
+      position: absolute;
+      top: 2px;
+      bottom: 2px;
+      left: 2px;
+      width: 106px;
+      border-radius: 6px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--line-bezel);
+      box-shadow: inset 0 1px 0 var(--line-specular);
+      transition: transform 0.36s var(--ease-spring);
+      pointer-events: none;
+      transform: translateX(106px); /* Default Stage 2: 沉浸写作 */
+    }
+
+    .mode-btn {
+      position: relative;
+      z-index: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      padding: 4px 6px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-3);
+      transition: color 0.15s ease;
+    }
+
+    .mode-btn.active { color: var(--ink-1); }
+    .kbd-tag { font-family: var(--font-mono); font-size: 9.5px; opacity: 0.62; }
+
+    .chrome-right {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 6px;
+    }
+
+    .speed-telemetry {
+      font-size: 11.5px;
+      color: var(--ink-3);
+      padding: 0 6px;
+      white-space: nowrap;
+    }
+
+    .ghost-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 9px;
+      border-radius: 6px;
+      font-size: 12px;
+      color: var(--ink-2);
+      border: 1px solid transparent;
+      white-space: nowrap;
+      transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+    }
+
+    .ghost-btn:hover { background: var(--bg-hover); color: var(--ink-1); }
+    .ghost-btn.active-toggle {
+      background: var(--bg-elevated);
+      border-color: var(--line-bezel);
+      color: var(--accent);
+    }
+
+    .seal-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 11px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-1);
+      background: var(--bg-elevated);
+      border: 1px solid color-mix(in oklab, var(--accent) 42%, var(--line-bezel));
+      box-shadow: inset 0 1px 0 var(--line-specular);
+      white-space: nowrap;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .seal-btn:hover { border-color: var(--accent); background: var(--accent-soft); }
+
+    /* 2. Middle Workspace Deck */
+    .workspace-deck {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 228px minmax(0, 1fr) 298px;
+      transition: grid-template-columns 0.36s var(--ease-out);
+    }
+
+    .workspace-deck.zen { grid-template-columns: 0px minmax(0, 1fr) 0px; }
+    .workspace-deck.zen .rail-left,
+    .workspace-deck.zen .rail-right { opacity: 0; pointer-events: none; }
+
+    /* Left Rail */
+    .rail-left {
+      background: var(--bg-rail);
+      border-right: 1px solid var(--line-hair);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+      transition: opacity 0.2s ease;
+    }
+
+    .section-cap {
+      padding: 14px 15px 7px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink-3);
+      letter-spacing: 0.03em;
+    }
+
+    .chapter-list {
+      padding: 0 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .ch-row {
+      position: relative;
+      width: 100%;
+      text-align: left;
+      padding: 6px 10px 6px 14px;
+      border-radius: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+      color: var(--ink-2);
+      transition: background 0.14s ease, color 0.14s ease;
+    }
+
+    .ch-row:hover { background: var(--bg-hover); color: var(--ink-1); }
+    .ch-row.active { color: var(--ink-1); font-weight: 500; background: var(--bg-hover); }
+    .ch-row.active::before {
+      content: "";
+      position: absolute;
+      left: 3px; top: 6px; bottom: 6px;
+      width: 2px; border-radius: 2px;
+      background: var(--accent);
+    }
+
+    .ch-count { font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-3); }
+    .hair-sep { height: 1px; background: var(--line-hair); margin: 2px 15px; }
+
+    /* Rolling 3-Tier Memory Pill inside Left Rail */
+    .memory-lens-card {
+      margin: 6px 10px 8px;
+      padding: 8px 10px;
+      border-radius: 7px;
+      background: var(--bg-stage);
+      border: 1px solid var(--line-hair);
+      font-size: 11px;
+      color: var(--ink-3);
+      line-height: 1.48;
+      cursor: pointer;
+      transition: border-color 0.15s ease;
+    }
+    .memory-lens-card:hover { border-color: var(--line-bezel); color: var(--ink-2); }
+
+    .codex-stream {
+      flex: 1;
+      overflow-y: auto;
+      padding: 2px 10px 18px;
+      -webkit-mask-image: linear-gradient(to bottom, black 90%, transparent 100%);
+      mask-image: linear-gradient(to bottom, black 90%, transparent 100%);
+    }
+
+    .codex-item {
+      width: 100%;
+      text-align: left;
+      padding: 8px 10px;
+      border-radius: 7px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      transition: background 0.14s ease;
+    }
+
+    .codex-item:hover, .codex-item.selected { background: var(--bg-hover); }
+    .codex-item-head { display: flex; justify-content: space-between; align-items: baseline; width: 100%; }
+    .codex-item-name { font-size: 12.5px; font-weight: 550; color: var(--ink-1); display: inline-flex; align-items: center; gap: 5px; }
+    .codex-item-tag { font-family: var(--font-mono); font-size: 10px; color: var(--ink-3); }
+    .codex-item.selected .codex-item-tag { color: var(--accent); }
+    .codex-item-summary {
+      font-size: 11.5px; color: var(--ink-3); line-height: 1.46;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    }
+
+    .lock-badge {
+      font-size: 9.5px;
+      padding: 0 5px;
+      border-radius: 3px;
+      background: var(--signal-secret-soft);
+      color: var(--signal-secret);
+      font-family: var(--font-mono);
+    }
+
+    /* CENTER STAGE */
+    .stage-center {
+      background: var(--bg-stage);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .stage-pane { display: none; flex: 1; min-height: 0; position: relative; }
+    .stage-pane.active { display: flex; }
+
+    /* =====================================================================
+       STAGE 01: BLUEPRINT, BRAINDUMP & MULTI-THREAD PLOT MATRIX (NEW P0!)
+       ===================================================================== */
+    .matrix-stage {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      padding: 20px 28px;
+      gap: 16px;
+      overflow-y: auto;
+      background: var(--bg-void);
+    }
+
+    .braindump-strip {
+      background: var(--bg-stage);
+      border: 1px solid var(--line-hair);
+      border-radius: 11px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .braindump-row {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .braindump-input {
+      flex: 1;
+      padding: 8px 12px;
+      border-radius: 7px;
+      background: var(--bg-rail);
+      border: 1px solid var(--line-hair);
+      font-size: 12.5px;
+      color: var(--ink-1);
+      outline: none;
+    }
+
+    .braindump-input:focus { border-color: var(--line-focus); }
+
+    .vol-arc-pills {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+    }
+
+    .arc-step-card {
+      padding: 9px 11px;
+      border-radius: 8px;
+      background: var(--bg-rail);
+      border: 1px solid var(--line-hair);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+
+    .matrix-table-wrap {
+      background: var(--bg-stage);
+      border: 1px solid var(--line-hair);
+      border-radius: 11px;
+      overflow: hidden;
+    }
+
+    .plot-matrix {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+      font-size: 12px;
+    }
+
+    .plot-matrix th {
+      text-align: left;
+      padding: 10px 12px;
+      background: var(--bg-rail);
+      border-bottom: 1px solid var(--line-hair);
+      border-right: 1px solid var(--line-hair);
+      font-weight: 600;
+      color: var(--ink-2);
+    }
+
+    .plot-matrix td {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--line-hair);
+      border-right: 1px solid var(--line-hair);
+      vertical-align: top;
+      color: var(--ink-2);
+      line-height: 1.48;
+      cursor: pointer;
+      transition: background 0.14s ease;
+    }
+
+    .plot-matrix tr:hover td { background: var(--bg-hover); }
+
+    .cell-card {
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--line-hair);
+      color: var(--ink-1);
+      font-size: 11.5px;
+    }
+
+    .cell-dropout {
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 1px dashed color-mix(in oklab, var(--signal-entropy) 55%, transparent);
+      background: var(--signal-entropy-soft);
+      color: var(--signal-entropy);
+      font-size: 11px;
+    }
+
+    /* =====================================================================
+       STAGE 02: IMMERSIVE WRITING ROOM + SPLIT REFERENCE + DIALOGUE FOCUS
+       ===================================================================== */
+    .writing-room {
+      flex: 1;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 38px;
+      min-height: 0;
+    }
+
+    .writing-main {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      position: relative;
+    }
+
+    /* Sub-bar with POV Lock, Whisper Beat, Split Reference & Dialogue Focus */
+    .beat-whisper-bar {
+      border-bottom: 1px solid var(--line-hair);
+      background: color-mix(in oklab, var(--bg-rail) 55%, var(--bg-stage));
+      padding: 6px 24px;
+    }
+
+    .beat-compact-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      min-height: 26px;
+    }
+
+    .pov-lock-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 2px 9px;
+      border-radius: 5px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--line-bezel);
+      color: var(--ink-1);
+      flex-shrink: 0;
+    }
+
+    .pov-lock-pill:hover { border-color: var(--accent); }
+
+    .beat-drawer-grid {
+      display: none;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--line-hair);
+    }
+
+    .beat-whisper-bar.expanded .beat-drawer-grid { display: grid; }
+
+    .beat-card {
+      position: relative;
+      background: var(--bg-elevated);
+      border: 1px solid var(--line-hair);
+      border-radius: 8px;
+      padding: 9px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      overflow: hidden;
+    }
+
+    .beat-edit { font-size: 12px; line-height: 1.5; color: var(--ink-1); outline: none; min-height: 32px; }
+    .beat-hits { display: flex; flex-wrap: wrap; gap: 4px; }
+    .quiet-chip {
+      font-size: 10.5px; padding: 1px 6px; border-radius: 4px;
+      background: var(--bg-hover); color: var(--ink-2); border: 1px solid var(--line-hair);
+    }
+
+    /* Dual Split-Screen Container (Left Optional Reference + Right Live Prose) */
+    .split-editor-deck {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 0px minmax(0, 1fr);
+      min-height: 0;
+      transition: grid-template-columns 0.3s var(--ease-out);
+    }
+
+    .split-editor-deck.split-on {
+      grid-template-columns: minmax(260px, 0.88fr) minmax(340px, 1.12fr);
+    }
+
+    .reference-split-pane {
+      background: var(--bg-ref);
+      border-right: 1px solid var(--line-hair);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+    }
+
+    .split-editor-deck.split-on .reference-split-pane {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .ref-pane-header {
+      padding: 8px 16px;
+      border-bottom: 1px solid var(--line-hair);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11.5px;
+      color: var(--ink-2);
+    }
+
+    .ref-select {
+      background: var(--bg-elevated);
+      border: 1px solid var(--line-bezel);
+      border-radius: 5px;
+      padding: 3px 8px;
+      font-size: 11.5px;
+      color: var(--ink-1);
+    }
+
+    .ref-pane-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 24px 26px 140px;
+      font-size: 14px;
+      line-height: 1.88;
+      color: var(--ink-2);
+    }
+
+    .scrap-card {
+      padding: 12px;
+      border-radius: 8px;
+      background: var(--bg-stage);
+      border: 1px solid var(--line-hair);
+      margin-bottom: 12px;
+      font-size: 13px;
+      line-height: 1.75;
+    }
+
+    /* Live Prose Viewport */
+    .prose-viewport {
+      flex: 1;
+      overflow-y: auto;
+      padding: 44px 48px 195px;
+    }
+
+    .prose-sheet {
+      max-width: 60ch;
+      margin: 0 auto;
+    }
+
+    .ch-eyebrow {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      color: var(--ink-3);
+      margin-bottom: 8px;
+    }
+
+    .ch-title {
+      font-size: 1.7rem;
+      font-weight: 620;
+      letter-spacing: -0.01em;
+      color: var(--ink-1);
+      margin-bottom: 28px;
+      outline: none;
+      text-wrap: balance;
+    }
+
+    .p-wrap {
+      position: relative;
+      margin-bottom: 20px;
+      padding-left: 2px;
+    }
+
+    .p-gutter-signal {
+      position: absolute;
+      left: -25px;
+      top: 11px;
+      width: 16px;
+      height: 16px;
+      display: grid;
+      place-items: center;
+      border-radius: 50%;
+      cursor: pointer;
+      opacity: 0.82;
+      transition: transform 0.18s var(--ease-spring), background 0.15s ease;
+    }
+    .p-gutter-signal:hover { transform: scale(1.22); background: var(--bg-hover); }
+
+    .signal-pip { width: 5px; height: 5px; border-radius: 50%; }
+    .signal-pip.conflict { background: var(--signal-conflict); box-shadow: 0 0 8px var(--signal-conflict); }
+    .signal-pip.entropy { background: var(--signal-entropy); }
+    .signal-pip.sensitive { background: var(--signal-secret); box-shadow: 0 0 8px var(--signal-secret); }
+
+    .p-editor {
+      font-family: var(--font-prose);
+      font-size: 1.07rem;
+      line-height: 2.02;
+      letter-spacing: 0.018em;
+      color: var(--ink-prose);
+      outline: none;
+      border-radius: 6px;
+      padding: 2px 5px;
+      margin: -2px -5px;
+      text-wrap: pretty;
+      transition: background 0.15s ease, color 0.2s ease;
+    }
+
+    .p-editor:focus { background: var(--bg-hover); }
+
+    /* Scrivener-style Dialogue Focus Mode! Dims narration, spotlights spoken quotes! */
+    .dialogue-focus-on .p-editor {
+      color: color-mix(in oklab, var(--ink-prose) 26%, transparent);
+    }
+    .dialogue-focus-on .tok-quote {
+      color: var(--ink-1);
+      background: var(--accent-soft);
+      border-radius: 3px;
+      padding: 0 2px;
+    }
+
+    .tok-ent {
+      text-decoration: underline dotted transparent 1px;
+      text-underline-offset: 0.28em;
+      transition: text-decoration-color 0.18s ease, color 0.18s ease;
+    }
+    .prose-sheet:hover .tok-ent,
+    .audit-lens-on .tok-ent {
+      text-decoration-color: color-mix(in oklab, var(--accent) 55%, transparent);
+    }
+    .tok-ent:hover { color: var(--accent); text-decoration-color: var(--accent) !important; }
+
+    .tok-issue-conflict,
+    .tok-issue-entropy,
+    .tok-issue-sensitive {
+      border-radius: 3px;
+      transition: background 0.18s ease, text-decoration-color 0.18s ease;
+      text-decoration: underline wavy transparent 1.4px;
+      text-underline-offset: 0.26em;
+    }
+
+    .p-wrap.peek-issue .tok-issue-conflict,
+    .audit-lens-on .tok-issue-conflict {
+      text-decoration-color: var(--signal-conflict);
+      background: var(--signal-conflict-soft);
+      cursor: pointer;
+    }
+
+    .p-wrap.peek-issue .tok-issue-entropy,
+    .audit-lens-on .tok-issue-entropy {
+      text-decoration-style: dashed;
+      text-decoration-color: var(--signal-entropy);
+      background: var(--signal-entropy-soft);
+      cursor: pointer;
+    }
+
+    .p-wrap.peek-issue .tok-issue-sensitive,
+    .audit-lens-on .tok-issue-sensitive {
+      text-decoration-color: var(--signal-secret);
+      background: var(--signal-secret-soft);
+      cursor: pointer;
+    }
+
+    .inline-morph-card {
+      margin-top: 10px;
+      padding: 13px 16px;
+      border-radius: 10px;
+      background: var(--bg-island);
+      backdrop-filter: blur(18px);
+      box-shadow: var(--shadow-float);
+      font-size: 13.5px;
+      line-height: 1.78;
+      animation: popSpring 0.24s var(--ease-spring);
+    }
+
+    @keyframes popSpring {
+      from { opacity: 0; transform: translateY(5px) scale(0.985); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    .diff-old { color: var(--signal-conflict); text-decoration: line-through; opacity: 0.78; margin-right: 6px; }
+    .diff-new { color: var(--signal-ok); background: var(--signal-ok-soft); padding: 1px 6px; border-radius: 4px; font-weight: 500; }
+
+    /* OMNI-DIRECTOR COMMAND DOCK */
+    .omni-director-zone {
+      position: absolute;
+      left: 50%;
+      bottom: 14px;
+      transform: translateX(-50%);
+      width: min(660px, calc(100% - 40px));
+      z-index: 35;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      pointer-events: none;
+    }
+
+    .director-response-drawer {
+      pointer-events: auto;
+      display: none;
+      flex-direction: column;
+      gap: 10px;
+      padding: 14px 16px;
+      border-radius: 13px;
+      background: var(--bg-island);
+      backdrop-filter: blur(22px);
+      box-shadow: var(--shadow-composer);
+      animation: popSpring 0.25s var(--ease-spring);
+    }
+    .director-response-drawer.open { display: flex; }
+
+    .trace-steps {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 7px;
+      font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-3);
+      padding-bottom: 8px; border-bottom: 1px solid var(--line-hair);
+    }
+
+    .trace-badge {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 2px 7px; border-radius: 4px; background: var(--bg-hover); color: var(--ink-2);
+    }
+    .trace-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--signal-ok); }
+
+    .proposal-output {
+      font-family: var(--font-prose); font-size: 14.5px; line-height: 1.85;
+      color: var(--ink-1); max-height: 165px; overflow-y: auto; white-space: pre-line;
+    }
+
+    .proposal-actions {
+      display: flex; align-items: center; justify-content: space-between;
+      padding-top: 8px; border-top: 1px solid var(--line-hair);
+    }
+
+    .director-intent-tray {
+      pointer-events: auto;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 10px;
+      border-radius: 10px;
+      background: var(--bg-island);
+      backdrop-filter: blur(18px);
+      box-shadow: var(--shadow-float);
+      animation: popSpring 0.2s var(--ease-spring);
+    }
+    .omni-director-zone.focused .director-intent-tray { display: flex; }
+
+    .intent-chip {
+      padding: 4px 9px; border-radius: 6px; font-size: 11.5px;
+      color: var(--ink-2); background: var(--bg-hover); border: 1px solid var(--line-hair);
+      white-space: nowrap; transition: all 0.14s ease;
+    }
+    .intent-chip:hover { color: var(--ink-1); border-color: var(--accent); background: var(--accent-soft); }
+
+    .omni-composer {
+      pointer-events: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 11px 8px 14px;
+      border-radius: 14px;
+      background: var(--bg-composer);
+      backdrop-filter: blur(22px);
+      box-shadow: var(--shadow-composer);
+      border: 1px solid var(--line-bezel);
+      transition: border-color 0.18s ease;
+    }
+    .omni-director-zone.focused .omni-composer { border-color: var(--line-focus); }
+
+    .composer-context-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .ctx-tag {
+      display: inline-flex; align-items: center; gap: 4px;
+      font-size: 10.5px; font-family: var(--font-mono);
+      padding: 1px 7px; border-radius: 5px;
+      background: var(--accent-soft); color: var(--accent);
+    }
+    .ctx-tag.voice-dna-tag {
+      background: var(--signal-ok-soft);
+      color: var(--signal-ok);
+    }
+
+    .composer-main-row { display: flex; align-items: center; gap: 9px; }
+    .composer-input { flex: 1; font-size: 13.5px; color: var(--ink-1); outline: none; min-width: 0; }
+    .composer-input::placeholder { color: var(--ink-3); }
+    .composer-controls { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+
+    .mini-pill {
+      font-size: 11px; color: var(--ink-3); padding: 3px 8px; border-radius: 6px;
+      background: var(--bg-hover); border: 1px solid var(--line-hair);
+    }
+    .mini-pill:hover { color: var(--ink-1); border-color: var(--line-bezel); }
+
+    .send-cmd-btn {
+      width: 28px; height: 28px; border-radius: 8px;
+      background: var(--ink-1); color: var(--bg-void);
+      display: grid; place-items: center;
+      transition: transform 0.15s var(--ease-spring);
+    }
+    .send-cmd-btn:hover { transform: scale(1.06); }
+
+    /* Selection Inline Bar */
+    .selection-prompt-bar {
+      position: fixed; z-index: 78;
+      display: flex; align-items: center; gap: 6px;
+      padding: 5px 8px 5px 12px; border-radius: 999px;
+      background: var(--bg-island); backdrop-filter: blur(20px);
+      box-shadow: var(--shadow-composer); border: 1px solid var(--line-focus);
+      opacity: 0; pointer-events: none;
+      transform: translate(-50%, 6px) scale(0.96);
+      transition: opacity 0.16s ease, transform 0.22s var(--ease-spring);
+    }
+    .selection-prompt-bar.open { opacity: 1; pointer-events: auto; transform: translate(-50%, 0) scale(1); }
+    .sel-inline-input { width: 195px; font-size: 12px; color: var(--ink-1); outline: none; }
+    .sel-quick-btn { padding: 3px 8px; border-radius: 999px; font-size: 11.5px; color: var(--ink-2); background: var(--bg-hover); white-space: nowrap; }
+    .sel-quick-btn:hover { color: var(--ink-1); background: var(--bg-active); }
+
+    .rhythm-gutter {
+      background: var(--bg-stage); border-left: 1px solid var(--line-hair);
+      display: flex; flex-direction: column; align-items: center;
+      opacity: 0.65; transition: opacity 0.2s ease;
+    }
+    .rhythm-gutter:hover { opacity: 1; }
+    #spectrogramCanvas { width: 38px; flex: 1; cursor: pointer; }
+
+    /* =====================================================================
+       STAGE 03: CONSTELLATION + APPEARANCE HEATMAP + RETCON IMPACT RADAR
+       ===================================================================== */
+    .constellation-wrap {
+      flex: 1;
+      position: relative;
+      background:
+        radial-gradient(circle at 46% 48%, color-mix(in oklab, var(--accent) 5%, transparent), transparent 60%),
+        var(--bg-void);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .graph-subbar {
+      position: absolute;
+      top: 16px;
+      left: 20px;
+      z-index: 10;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .subview-switch {
+      display: inline-flex;
+      padding: 3px;
+      border-radius: 8px;
+      background: var(--bg-island);
+      box-shadow: var(--shadow-float);
+      gap: 4px;
+    }
+
+    .subview-btn {
+      padding: 4px 11px;
+      border-radius: 6px;
+      font-size: 12px;
+      color: var(--ink-2);
+    }
+    .subview-btn.active {
+      background: var(--bg-elevated);
+      color: var(--ink-1);
+      font-weight: 500;
+    }
+
+    #constellationCanvas { width: 100%; height: 100%; display: block; cursor: grab; }
+
+    .constellation-card {
+      position: absolute; top: 16px; right: 20px; width: 294px;
+      padding: 15px 17px; border-radius: 12px;
+      background: var(--bg-island); backdrop-filter: blur(18px); box-shadow: var(--shadow-float);
+    }
+
+    .heatmap-panel {
+      display: none;
+      flex: 1;
+      padding: 66px 28px 24px;
+      overflow-y: auto;
+      gap: 18px;
+      flex-direction: column;
+    }
+    .heatmap-panel.active { display: flex; }
+
+    .heat-row {
+      display: grid;
+      grid-template-columns: 120px minmax(0, 1fr) 120px;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      background: var(--bg-stage);
+      border: 1px solid var(--line-hair);
+    }
+
+    .heat-cells {
+      display: grid;
+      grid-template-columns: repeat(42, 1fr);
+      gap: 2px;
+      height: 18px;
+    }
+
+    .h-cell {
+      border-radius: 2px;
+      background: var(--bg-hover);
+    }
+    .h-cell.on { background: var(--accent); }
+    .h-cell.key { background: var(--signal-ok); }
+
+    /* =====================================================================
+       STAGE 04: SPLIT-STREAM DUEL + BETA READER CRITIQUE
+       ===================================================================== */
+    .duel-wrap {
+      flex: 1; display: flex; flex-direction: column;
+      padding: 20px 28px; gap: 14px; background: var(--bg-void); overflow-y: auto;
+    }
+
+    .duel-columns { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; min-height: 280px; }
+    .duel-card {
+      background: var(--bg-stage); border: 1px solid var(--line-hair);
+      border-radius: 11px; display: flex; flex-direction: column; overflow: hidden;
+    }
+    .duel-card-head {
+      padding: 11px 16px; border-bottom: 1px solid var(--line-hair);
+      display: flex; justify-content: space-between; align-items: center; background: var(--bg-rail);
+    }
+    .duel-card-prose {
+      flex: 1; padding: 20px 22px; font-family: var(--font-prose);
+      font-size: 1.02rem; line-height: 1.95; color: var(--ink-prose); overflow-y: auto;
+    }
+    .duel-card-foot {
+      padding: 10px 16px; border-top: 1px solid var(--line-hair);
+      display: flex; justify-content: space-between; align-items: center; background: var(--bg-rail);
+    }
+
+    .reader-persona-strip {
+      background: var(--bg-stage);
+      border: 1px solid var(--line-hair);
+      border-radius: 11px;
+      padding: 14px 16px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+    }
+
+    .persona-box {
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: var(--bg-rail);
+      border: 1px solid var(--line-hair);
+      font-size: 12px;
+      line-height: 1.55;
+    }
+
+    /* RIGHT RAIL: 4 Clean Tabs (底牌 / 文风DNA / 指令轨 / 三门禁) */
+    .rail-right {
+      background: var(--bg-rail);
+      border-left: 1px solid var(--line-hair);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+      transition: opacity 0.2s ease;
+    }
+
+    .right-mode-switch {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      margin: 10px 10px 6px;
+      padding: 2px;
+      border-radius: 7px;
+      background: var(--bg-void);
+      border: 1px solid var(--line-hair);
+    }
+
+    .rmode-btn {
+      padding: 5px 2px;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--ink-3);
+      border-radius: 5px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .rmode-btn.active {
+      background: var(--bg-elevated);
+      color: var(--ink-1);
+      box-shadow: inset 0 1px 0 var(--line-specular);
+    }
+
+    .right-body {
+      flex: 1; overflow-y: auto; padding: 10px 14px 20px;
+      display: flex; flex-direction: column; gap: 14px;
+    }
+
+    .whisper-group { padding-bottom: 13px; border-bottom: 1px solid var(--line-hair); }
+    .whisper-group:last-child { border-bottom: none; }
+    .whisper-title {
+      font-size: 11px; font-weight: 600; color: var(--ink-3);
+      margin-bottom: 7px; display: flex; justify-content: space-between; align-items: center;
+    }
+
+    .spoiler-shield-box {
+      margin-top: 10px;
+      padding: 10px 11px;
+      border-radius: 8px;
+      background: var(--signal-secret-soft);
+      border: 1px solid color-mix(in oklab, var(--signal-secret) 35%, transparent);
+      font-size: 11.5px;
+      line-height: 1.52;
+    }
+
+    .action-pill {
+      padding: 4px 10px; border-radius: 6px; font-size: 11.5px; font-weight: 500;
+      background: var(--bg-elevated); border: 1px solid var(--line-bezel); color: var(--ink-1);
+      transition: border-color 0.14s ease, color 0.14s ease;
+    }
+    .action-pill:hover { border-color: var(--accent); color: var(--accent); }
+
+    .thread-log-item {
+      padding: 10px 11px; border-radius: 8px;
+      background: var(--bg-stage); border: 1px solid var(--line-hair);
+      display: flex; flex-direction: column; gap: 5px;
+    }
+
+    /* Bottom Auto-Expanding Time Thread */
+    .time-dock {
+      height: 28px; flex-shrink: 0;
+      background: var(--bg-rail); border-top: 1px solid var(--line-hair);
+      display: grid; grid-template-columns: 204px minmax(0, 1fr) 204px;
+      align-items: center; padding: 0 16px; gap: 16px;
+      user-select: none; overflow: hidden;
+      transition: height 0.32s var(--ease-out), background 0.2s ease;
+      z-index: 28;
+    }
+    .time-dock:hover, .time-dock.pinned-open { height: 88px; background: var(--bg-void); }
+    .dock-left { display: flex; align-items: center; gap: 8px; font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-2); white-space: nowrap; }
+    .dock-canvas-wrap { height: 100%; width: 100%; display: flex; align-items: center; }
+    #timelineCanvas { width: 100%; height: 100%; display: block; cursor: ew-resize; }
+    .dock-right { display: flex; justify-content: flex-end; align-items: center; gap: 12px; font-size: 11px; color: var(--ink-3); white-space: nowrap; }
+
+    /* Modals (Seal & Publish Ready Formatter) */
+    dialog.studio-modal {
+      margin: auto;
+      width: 540px;
+      max-width: calc(100vw - 32px);
+      border: 1px solid var(--line-bezel);
+      border-radius: 14px;
+      background: var(--bg-stage);
+      color: var(--ink-1);
+      box-shadow: var(--shadow-float);
+      padding: 0;
+      overflow: hidden;
+    }
+    dialog.studio-modal::backdrop { background: rgba(5, 6, 8, 0.72); backdrop-filter: blur(6px); }
+    .seal-scanline {
+      height: 2px;
+      background: linear-gradient(90deg, transparent, var(--accent), var(--signal-ok), transparent);
+      background-size: 200% 100%;
+      animation: scanMove 2.4s linear infinite;
+    }
+    @keyframes scanMove { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+
+    .patch-check {
+      display: flex; gap: 10px; align-items: flex-start;
+      padding: 9px 12px; border-radius: 8px;
+      background: var(--bg-rail); border: 1px solid var(--line-hair);
+      margin-bottom: 8px; font-size: 12px; cursor: pointer;
+    }
+    .patch-check input { margin-top: 3px; accent-color: var(--accent); }
+
+    .publish-preview-box {
+      padding: 12px 14px;
+      border-radius: 8px;
+      background: var(--bg-rail);
+      border: 1px solid var(--line-hair);
+      font-family: var(--font-prose);
+      font-size: 13px;
+      line-height: 1.85;
+      color: var(--ink-2);
+      max-height: 170px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      margin: 10px 0 14px;
+    }
+
+    .entity-hover-card {
+      position: fixed; z-index: 80; width: 280px; padding: 12px 14px; border-radius: 10px;
+      background: var(--bg-island); backdrop-filter: blur(18px); box-shadow: var(--shadow-float);
+      pointer-events: none; opacity: 0; transform: translateY(4px);
+      transition: opacity 0.14s ease, transform 0.14s ease;
+    }
+    .entity-hover-card.show { opacity: 1; transform: translateY(0); }
+
+    .toast-pill {
+      position: fixed; top: 54px; left: 50%; transform: translateX(-50%) translateY(-8px);
+      z-index: 95; padding: 7px 15px; border-radius: 999px;
+      background: var(--bg-island); backdrop-filter: blur(18px); box-shadow: var(--shadow-float);
+      font-size: 12px; color: var(--ink-1); opacity: 0; pointer-events: none;
+      transition: opacity 0.18s ease, transform 0.24s var(--ease-spring);
+    }
+    .toast-pill.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.08s !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="studio-shell">
+
+    <!-- 1. TOP PRECISION CHROME BAR -->
+    <header class="chrome-bar">
+      <div class="chrome-left">
+        <div class="mac-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+        <div class="brand-title">
+          <span>执笔 ZHIBI</span>
+          <span class="crumb-muted">/ 烬海长歌 · 卷二</span>
+        </div>
+      </div>
+
+      <!-- 4 Full-Lifecycle Stages -->
+      <nav class="mode-track" aria-label="全周期创作舞台切换">
+        <div class="mode-glider" id="modeGlider"></div>
+        <button class="mode-btn" data-mode="matrix" type="button">
+          <span>大纲矩阵</span><span class="kbd-tag">⌘1</span>
+        </button>
+        <button class="mode-btn active" data-mode="prose" type="button">
+          <span>沉浸写作</span><span class="kbd-tag">⌘2</span>
+        </button>
+        <button class="mode-btn" data-mode="constellation" type="button">
+          <span>因果热力</span><span class="kbd-tag">⌘3</span>
+        </button>
+        <button class="mode-btn" data-mode="duel" type="button">
+          <span>赛马审稿</span><span class="kbd-tag">⌘4</span>
+        </button>
+      </nav>
+
+      <div class="chrome-right">
+        <span class="speed-telemetry tabular" id="wordCounterHud">2,460 字 · 3,420 字/h</span>
+        <button class="ghost-btn" id="btnTtsListen" type="button" title="调用系统原生语音朗读听病句">
+          <span>听稿</span>
+        </button>
+        <button class="ghost-btn" id="btnZenMode" type="button">
+          <span>纯稿纸</span>
+        </button>
+        <button class="ghost-btn" id="btnThemeMode" type="button">
+          <span id="themeBtnLabel">铂金</span>
+        </button>
+        <button class="ghost-btn" id="btnOpenPublishModal" type="button" style="border-color:var(--line-bezel);">
+          <span>净稿发布</span>
+        </button>
+        <button class="seal-btn" id="btnOpenSealModal" type="button">
+          <span id="sealBtnText">封章</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- 2. MIDDLE WORKSPACE -->
+    <div class="workspace-deck" id="workspaceDeck">
+
+      <!-- LEFT RAIL -->
+      <aside class="rail-left" aria-label="书卷章节、三级滚动摘要与设定快照">
+        <div class="section-cap">
+          <span>第二卷 · 北境风雪</span>
+          <span class="tabular">43 章</span>
+        </div>
+        <div class="chapter-list" id="chapterList">
+          <button class="ch-row" data-ch="12" type="button">
+            <span>12 · 断剑崖之约</span><span class="ch-count">3,180</span>
+          </button>
+          <button class="ch-row" data-ch="18" type="button">
+            <span>18 · 寒渊折脉</span><span class="ch-count">3,420</span>
+          </button>
+          <button class="ch-row active" data-ch="42" type="button">
+            <span>42 · 风雪夜归茶寮</span><span class="ch-count" id="ch42Count">2,460</span>
+          </button>
+          <button class="ch-row" data-ch="43" type="button">
+            <span>43 · 梆声起</span><span class="ch-count">新章</span>
+          </button>
+        </div>
+
+        <!-- 3-Tier Rolling Summary Memory Lens (NEW P0!) -->
+        <div class="memory-lens-card" id="btnMemorySummaryToast" title="点击查看百万字三级远近景滚动摘要机制">
+          <div style="display:flex;justify-content:space-between;color:var(--ink-1);font-weight:550;margin-bottom:2px;">
+            <span>三级远近景滚动记忆</span>
+            <span style="color:var(--signal-ok);font-family:var(--font-mono);">已同步</span>
+          </div>
+          <div>卷一浓缩 600字 + 近5章滚动章纲 + Ch.41 尾段原文</div>
+        </div>
+
+        <div class="hair-sep"></div>
+
+        <div class="section-cap">
+          <span>设定集（含防剧透底牌锁）</span>
+          <span class="tabular" id="leftSliceTag">@Ch.41</span>
+        </div>
+        <div class="codex-stream scroller" id="codexStream"></div>
+      </aside>
+
+      <!-- CENTER STAGE -->
+      <main class="stage-center">
+
+        <!-- ===============================================================
+             STAGE 01: BRAINDUMP + 4-LEVEL OUTLINE + MULTI-THREAD PLOT MATRIX
+             =============================================================== -->
+        <section class="stage-pane" id="paneMatrix">
+          <div class="matrix-stage scroller">
+            <div class="braindump-strip">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <div>
+                  <span style="font-family:var(--font-mono);font-size:10.5px;color:var(--accent);">BRAINDUMP → 4-TIER OUTLINE · 脑洞冷启动与卷纲起承转合</span>
+                  <h2 style="font-size:15px;font-weight:600;margin-top:2px;">把零散灵感结晶为分卷骨架，并与每章多线矩阵实时联动</h2>
+                </div>
+              </div>
+              <div class="braindump-row">
+                <input
+                  type="text"
+                  class="braindump-input"
+                  id="braindumpInput"
+                  value="第二卷脑洞：陆沉左手废了去北境茶寮找瞎眼老崔核验半块鱼符，引出鬼市绸庄假账册，卷末在冻江冰面反杀枢密院副使"
+                />
+                <button class="seal-btn" id="btnCrystallizeArc" type="button">一键结晶卷纲起承转合</button>
+              </div>
+              <div class="vol-arc-pills" id="volArcPills">
+                <div class="arc-step-card"><strong style="color:var(--accent);">起 (Ch.19-25)</strong><div>折脉入北境，改练右手快刀「灰隼」，暗查丙字营旧部下落。</div></div>
+                <div class="arc-step-card"><strong style="color:var(--accent);">承 (Ch.26-41)</strong><div>风雪潜行连破两处暗哨，锁定望江茶寮掌柜老崔。</div></div>
+                <div class="arc-step-card"><strong style="color:var(--accent);">转 (Ch.42-50)</strong><div>茶寮验残符遇三声急梆围杀，转战鬼市揭开沈记假账册反转。</div></div>
+                <div class="arc-step-card"><strong style="color:var(--accent);">合 (Ch.51-55)</strong><div>冻江夜战斩枢密追兵，引出第三卷皇城枢密院真凶黄金钩子。</div></div>
+              </div>
+            </div>
+
+            <div class="matrix-table-wrap">
+              <div style="padding:12px 16px;border-bottom:1px solid var(--line-hair);display:flex;justify-content:space-between;align-items:center;">
+                <strong>多线剧情交叉矩阵（Plot Matrix · 点击任意单元格直接跳入该章写作舞台）</strong>
+                <span style="font-size:11.5px;color:var(--signal-entropy);">自动巡检：发现 1 条暗线断更逾 25 章</span>
+              </div>
+              <table class="plot-matrix">
+                <thead>
+                  <tr>
+                    <th style="width:15%;">章节 / POV 视角</th>
+                    <th style="width:23%;">主线 · 北境潜行</th>
+                    <th style="width:21%;">信物线 · 丙字鱼符</th>
+                    <th style="width:21%;">反派暗线 · 枢密追缉</th>
+                    <th style="width:20%;">伏笔线 · 鬼市账册</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr data-jump-ch="12">
+                    <td><strong>Ch.12 断剑崖</strong><div style="font-size:10.5px;color:var(--ink-3);">陆沉 · 3rd有限</div></td>
+                    <td><div class="cell-card">断剑崖铁索突围</div></td>
+                    <td><div class="cell-card">挡阴雷掌致左半崩碎坠涧</div></td>
+                    <td><div class="cell-card">黑衣统领重伤遁走</div></td>
+                    <td><span style="color:var(--ink-3);font-size:11px;">尚未埋设</span></td>
+                  </tr>
+                  <tr data-jump-ch="18">
+                    <td><strong>Ch.18 寒渊折脉</strong><div style="font-size:10.5px;color:var(--ink-3);">陆沉 · 3rd有限</div></td>
+                    <td><div class="cell-card">左臂折脉，封重剑改佩灰隼</div></td>
+                    <td><span style="color:var(--ink-3);font-size:11px;">贴身暗藏右半残片</span></td>
+                    <td><div class="cell-dropout">已连续 29 章未正面登场 (断档预警)</div></td>
+                    <td><div class="cell-card">承接 Ch.15 沈老临终绸庄遗言</div></td>
+                  </tr>
+                  <tr data-jump-ch="42">
+                    <td><strong style="color:var(--accent);">Ch.42 夜归茶寮 ●</strong><div style="font-size:10.5px;color:var(--ink-3);">陆沉 · 3rd有限</div></td>
+                    <td><div class="cell-card">风雪叩门暗语试探老崔</div></td>
+                    <td><div class="cell-card">茶雾推残符核验丙字暗记</div></td>
+                    <td><div class="cell-card">窗外三声急梆铁靴合围</div></td>
+                    <td><div class="cell-dropout">超期 2 章未推进！建议本章老崔提及绸庄</div></td>
+                  </tr>
+                  <tr data-jump-ch="43">
+                    <td><strong>Ch.43 梆声起</strong><div style="font-size:10.5px;color:var(--ink-3);">待起草</div></td>
+                    <td><div class="cell-card">炭炉暗道脱身入暗巷</div></td>
+                    <td><span style="color:var(--ink-3);font-size:11px;">暂留老崔处</span></td>
+                    <td><div class="cell-card">暗卫吹箭封门截杀</div></td>
+                    <td><div class="cell-card">正式启程夜探鬼市沈记绸庄</div></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ===============================================================
+             STAGE 02: IMMERSIVE WRITING ROOM (Split View + Dialogue Focus + POV Lock + Omni-Director)
+             =============================================================== -->
+        <section class="stage-pane active" id="paneProse">
+          <div class="writing-room">
+            <div class="writing-main">
+
+              <!-- Top Sub-bar: POV Lock + Scene Beats + Pro Writer Lenses -->
+              <div class="beat-whisper-bar" id="beatWhisperBar">
+                <div class="beat-compact-row">
+                  <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                    <button class="pov-lock-pill" id="btnPovLock" type="button" title="视角强锁：自动拦截非视角人物越界心理描写（防视角乱穿）">
+                      <span>POV 锁：陆沉 (3rd有限)</span>
+                    </button>
+                    <span style="font-size:12px;color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                      节拍：叩门试探老崔 → 茶雾推残符 → 窗外三声急梆灭灯
+                    </span>
+                  </div>
+
+                  <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+                    <button class="ghost-btn" id="btnToggleBeatDeck" style="font-size:11.5px;padding:3px 7px;" type="button">分镜卡</button>
+                    <button class="ghost-btn" id="btnSplitViewToggle" style="font-size:11.5px;padding:3px 7px;" type="button" title="双栏分屏对照旧章、卷纲或废稿回收站">分屏对照</button>
+                    <button class="ghost-btn" id="btnDialogueFocus" style="font-size:11.5px;padding:3px 7px;" type="button" title="压灰环境叙述，仅高亮人物对白检查台词腔调">对白聚焦</button>
+                    <button class="ghost-btn" id="btnAuditLensToggle" style="font-size:11.5px;padding:3px 7px;" type="button" title="显示事实冲突、POV越界、AI套话与敏感词下划线">审校透镜</button>
+                  </div>
+                </div>
+
+                <div class="beat-drawer-grid" id="beatDrawerGrid">
+                  <div class="beat-card">
+                    <div style="display:flex;justify-content:space-between;font-size:10.5px;color:var(--ink-3);font-family:var(--font-mono);"><span>BEAT 01</span><span>已落稿</span></div>
+                    <div class="beat-edit" contenteditable="true" spellcheck="false">陆沉冒暴雪推开望江茶寮，避开左手折脉旧伤按住灰隼，暗语试探老崔。</div>
+                    <div class="beat-hits"></div>
+                  </div>
+                  <div class="beat-card">
+                    <div style="display:flex;justify-content:space-between;font-size:10.5px;color:var(--ink-3);font-family:var(--font-mono);"><span>BEAT 02</span><span>推进 Ch.07</span></div>
+                    <div class="beat-edit" contenteditable="true" spellcheck="false">借滚茶雾气推过半块青铜鱼符，级联唤醒镇北军丙字营暗桩。</div>
+                    <div class="beat-hits"></div>
+                  </div>
+                  <div class="beat-card">
+                    <div style="display:flex;justify-content:space-between;font-size:10.5px;color:var(--ink-3);font-family:var(--font-mono);"><span>BEAT 03</span><span>章末钩子</span></div>
+                    <div class="beat-edit" contenteditable="true" spellcheck="false">老崔触及断口色变，窗外暴雪骤响三声急梆，油灯应声而灭。</div>
+                    <div class="beat-hits"></div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Split-Screen Capable Editor Deck -->
+              <div class="split-editor-deck" id="splitEditorDeck">
+
+                <!-- Left Split Reference Pane (Ch.12 / Outline / Scrapyard) -->
+                <aside class="reference-split-pane" aria-label="双栏分屏对照参考窗">
+                  <div class="ref-pane-header">
+                    <select class="ref-select" id="refSourceSelect" aria-label="选择对照参考资料">
+                      <option value="ch12">对照：第 12 章《断剑崖之约》原文</option>
+                      <option value="scrapyard">废稿回收站 Scrapyard (2 段备用好戏)</option>
+                      <option value="vol2">对照：第二卷起承转合总纲</option>
+                    </select>
+                    <button class="ghost-btn" id="btnCloseSplit" style="font-size:11px;padding:2px 6px;" type="button">关闭分屏</button>
+                  </div>
+                  <div class="ref-pane-body scroller" id="refPaneBody"></div>
+                </aside>
+
+                <!-- Main Live Prose Sheet -->
+                <div class="prose-viewport scroller" id="proseViewport">
+                  <article class="prose-sheet" id="proseSheet"></article>
+                </div>
+              </div>
+
+              <!-- OMNI-DIRECTOR COMMAND DOCK -->
+              <div class="omni-director-zone" id="omniDirectorZone">
+                <div class="director-response-drawer" id="directorDrawer">
+                  <div class="trace-steps" id="directorTraceSteps"></div>
+                  <div class="proposal-output scroller" id="directorProposalText"></div>
+                  <div class="proposal-actions">
+                    <span style="font-size:11px;color:var(--ink-3);" id="directorMetaNote">已绑定「个人文风 DNA」与「陆沉 3rd有限 POV 锁」</span>
+                    <div style="display:flex;gap:8px;">
+                      <button class="ghost-btn" id="btnDismissProposal" type="button">收起 (Esc)</button>
+                      <button class="ghost-btn" id="btnSendProposalDuel" type="button">A/B 赛马</button>
+                      <button class="seal-btn" id="btnInsertProposal" type="button">合入正文 (↵)</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="director-intent-tray">
+                  <div style="display:flex;gap:6px;overflow-x:auto;">
+                    <button class="intent-chip" data-quick-cmd="顺接上文按我的冷峻短句文风续写：老崔靠听风雪脚步辨出门外三名暗卫" type="button">✦ 按个人文风续写</button>
+                    <button class="intent-chip" data-quick-cmd="五感扩写（Describe）：强化北境风雪灌入茶寮的听觉、触觉与炭火气味细节" type="button">🎨 五感沉浸扩写</button>
+                    <button class="intent-chip" data-quick-cmd="反查前文：沈老临终关于鬼市漕帮账册的原话在第几章？" type="button">🔍 反查前文伏笔</button>
+                    <button class="intent-chip" data-quick-cmd="修复第 2 段老崔左眼、鱼符残片及越界心理描写的吃书与 POV 穿帮" type="button">⚡ 修复吃书与 POV 穿帮</button>
+                  </div>
+                  <span style="font-family:var(--font-mono);font-size:10px;color:var(--ink-3);flex-shrink:0;">ESC</span>
+                </div>
+
+                <form class="omni-composer" id="omniComposerForm" autocomplete="off">
+                  <div class="composer-context-row" id="composerContextRow"></div>
+                  <div class="composer-main-row">
+                    <span style="color:var(--accent);display:grid;place-items:center;" aria-hidden="true">
+                      <svg class="ico" viewBox="0 0 24 24"><path d="M12 2L14.5 9.5L22 12L14.5 14.5L12 22L9.5 14.5L2 12L9.5 9.5L12 2Z"></path></svg>
+                    </span>
+                    <input
+                      type="text"
+                      class="composer-input"
+                      id="directorInput"
+                      placeholder="向执笔发令：续写、五感扩写、反查伏笔、拆解样章或修改设定… (⌘K)"
+                      aria-label="向执笔 Agent 发送创作指令"
+                    />
+                    <div class="composer-controls">
+                      <button class="mini-pill" id="btnAddMention" type="button">@设定</button>
+                      <button class="mini-pill" id="btnStyleQuick" type="button" title="查看或切换个人文风基因库">文风:冷冽白描</button>
+                      <button class="mini-pill" id="btnCycleModel" type="button">Sonnet 4.6</button>
+                      <button class="send-cmd-btn" type="submit" aria-label="发送指令">
+                        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+                          <line x1="12" y1="19" x2="12" y2="5"></line>
+                          <polyline points="5 12 12 5 19 12"></polyline>
+                        </svg>
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              </div>
+            </div>
+
+            <!-- Right-Margin Dialogue/Action Rhythm Gutter -->
+            <div class="rhythm-gutter" title="对白/动作叙事节奏轨（点击定位段落）">
+              <canvas id="spectrogramCanvas"></canvas>
+            </div>
+          </div>
+        </section>
+
+        <!-- ===============================================================
+             STAGE 03: CAUSALITY CONSTELLATION + APPEARANCE HEATMAP + RETCON RADAR
+             =============================================================== -->
+        <section class="stage-pane" id="paneConstellation">
+          <div class="constellation-wrap">
+            <div class="graph-subbar">
+              <div class="subview-switch">
+                <button class="subview-btn active" data-gsub="stars" type="button">因果聚光星图</button>
+                <button class="subview-btn" data-gsub="heatmap" type="button">角色出场热力 &amp; 改设定影响雷达</button>
+              </div>
+            </div>
+
+            <canvas id="constellationCanvas"></canvas>
+            <div class="constellation-card" id="constellationCard"></div>
+
+            <!-- Subview 2: Appearance Heatmap & Retcon Impact Analyzer -->
+            <div class="heatmap-panel scroller" id="heatmapPanel">
+              <div>
+                <h2 style="font-size:15.5px;font-weight:600;">角色与核心信物出场热力矩阵（Ch.01 ~ Ch.42）</h2>
+                <p style="font-size:12px;color:var(--ink-3);margin-top:2px;">一眼揪出“写着写着被遗忘的重要配角”与伏笔道具断档区间：</p>
+              </div>
+              <div id="heatmapRows" style="display:flex;flex-direction:column;gap:8px;"></div>
+
+              <div style="margin-top:8px;padding:16px;border-radius:11px;background:var(--bg-stage);border:1px solid var(--line-hair);">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+                  <div>
+                    <span style="font-family:var(--font-mono);font-size:10.5px;color:var(--accent);">RETCON IMPACT RADAR · 改设定全书级联影响定位</span>
+                    <h3 style="font-size:14px;font-weight:600;margin-top:2px;">临时想改前文某项设定？先扫出全书哪几章需要跟着改</h3>
+                  </div>
+                  <button class="seal-btn" id="btnSimulateRetcon" type="button">模拟改设定：把「鱼符」改为「玄铁虎符」</button>
+                </div>
+                <div id="retconResultBox" style="font-size:12px;color:var(--ink-2);line-height:1.6;">
+                  点击上方按钮，Rust 引擎将通过实体引用索引 + FTS5 秒级定位全书受影响的历史章节与段落，支持全书原子联动改名。
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ===============================================================
+             STAGE 04: SPLIT-STREAM DUEL + BETA READER PERSONA EVALUATION
+             =============================================================== -->
+        <section class="stage-pane" id="paneDuel">
+          <div class="duel-wrap scroller">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <div>
+                <div style="font-family:var(--font-mono);font-size:10.5px;color:var(--accent);">SPLIT-STREAM DUEL &amp; READER SIMULATION · 双流赛马与虚拟毒舌责编测评</div>
+                <h2 style="font-size:15.5px;font-weight:600;margin-top:2px;">并排推演高潮戏笔触，并用三位挑剔虚拟读者检验追读留存率</h2>
+              </div>
+              <button class="seal-btn" id="btnReplayDuel" type="button">重跑双流赛马</button>
+            </div>
+
+            <div class="duel-columns">
+              <div class="duel-card">
+                <div class="duel-card-head">
+                  <div>
+                    <strong>版本 A · 贴合你的「冷冽短句 DNA」</strong>
+                    <div style="font-size:11px;color:var(--ink-3);">Claude Sonnet 4.6 · 对白/动作比 68%</div>
+                  </div>
+                  <span class="tabular" style="font-family:var(--font-mono);font-size:11px;color:var(--signal-ok);">AI 熵 3.1%</span>
+                </div>
+                <div class="duel-card-prose scroller" id="duelTextA"></div>
+                <div class="duel-card-foot">
+                  <span style="font-size:11.5px;color:var(--ink-3);" class="tabular">112 字 · 无视角越界</span>
+                  <button class="action-pill" data-pick-duel="A" type="button">胜出合入第 42 章</button>
+                </div>
+              </div>
+
+              <div class="duel-card">
+                <div class="duel-card-head">
+                  <div>
+                    <strong>版本 B · 瞎眼老崔听风悬疑感</strong>
+                    <div style="font-size:11px;color:var(--ink-3);">DeepSeek-R1 · 感官细节强化</div>
+                  </div>
+                  <span class="tabular" style="font-family:var(--font-mono);font-size:11px;color:var(--signal-ok);">AI 熵 4.4%</span>
+                </div>
+                <div class="duel-card-prose scroller" id="duelTextB"></div>
+                <div class="duel-card-foot">
+                  <span style="font-size:11.5px;color:var(--ink-3);" class="tabular">126 字 · 严守左眼失明设定</span>
+                  <button class="action-pill" data-pick-duel="B" type="button">胜出合入第 42 章</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="reader-persona-strip">
+              <div class="persona-box">
+                <div style="font-weight:600;color:var(--accent);margin-bottom:4px;">番茄快节奏责编视角</div>
+                <div style="color:var(--ink-2);">“开场 200 字进茶寮见冲突，章末三声急梆灭灯钩子极强，完读率预估前 10%；但第 3 段原稿有三句套话水词，建议洗练后发。”</div>
+              </div>
+              <div class="persona-box">
+                <div style="font-weight:600;color:var(--signal-ok);margin-bottom:4px;">起点十年老白考据党</div>
+                <div style="color:var(--ink-2);">“陆沉进门右手按灰隼避开左臂旧伤细节加分！但注意第 2 段千万别把断剑崖碎了一半的鱼符写成完整的，否则书评区必喷。”</div>
+              </div>
+              <div class="persona-box">
+                <div style="font-weight:600;color:var(--signal-secret);margin-bottom:4px;">追更催坑读者视角</div>
+                <div style="color:var(--ink-2);">“第 15 章沈老临终提的鬼市账册都快 30 章没动静了，今晚茶寮接头老崔总该给句准话了吧！”</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+      </main>
+
+      <!-- RIGHT RAIL: 底牌 / 文风DNA / 指令轨 / 三门禁 -->
+      <aside class="rail-right" aria-label="设定底牌、个人文风基因、指令轨与三门禁">
+        <div class="right-mode-switch" role="tablist">
+          <button class="rmode-btn active" data-rmode="whisper" role="tab" type="button">设定底牌</button>
+          <button class="rmode-btn" data-rmode="styledna" role="tab" type="button">文风DNA</button>
+          <button class="rmode-btn" data-rmode="thread" role="tab" type="button">
+            <span>指令轨</span>
+            <span id="threadCountBadge" class="tabular" style="font-family:var(--font-mono);font-size:10px;color:var(--accent);">2</span>
+          </button>
+          <button class="rmode-btn" data-rmode="audit" role="tab" type="button">
+            <span>三门禁</span>
+            <span id="auditCountDot" class="tabular" style="font-family:var(--font-mono);font-size:10px;color:var(--signal-conflict);">3</span>
+          </button>
+        </div>
+        <div class="right-body scroller" id="rightRailBody"></div>
+      </aside>
+    </div>
+
+    <!-- 3. CALM 28PX TIME THREAD -->
+    <footer class="time-dock" id="timeDock" aria-label="时间轴丝线">
+      <div class="dock-left tabular">
+        <span style="color:var(--accent);font-weight:600;" id="dockChReadout">CH.041</span>
+        <span id="dockPhaseText" style="color:var(--ink-3);">茶寮接头前夕</span>
+      </div>
+      <div class="dock-canvas-wrap">
+        <canvas id="timelineCanvas"></canvas>
+      </div>
+      <div class="dock-right">
+        <span>级联唤醒已就绪</span>
+        <span style="color:var(--signal-entropy);">1 伏笔逾期</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- INLINE SELECTION PROMPT BAR -->
+  <form class="selection-prompt-bar" id="selectionPromptBar" autocomplete="off">
+    <input
+      type="text"
+      class="sel-inline-input"
+      id="selInlineInput"
+      placeholder="对选中句发令：如“补五感细节”或“改短句”…"
+      aria-label="针对选中文本下达改写指令"
+    />
+    <button class="sel-quick-btn" id="btnSelFiveSense" type="button">五感扩写</button>
+    <button class="sel-quick-btn" id="btnSelDeSlop" type="button">去 AI 味</button>
+    <button class="sel-quick-btn" id="btnSelToScrap" type="button" title="剪入废稿回收站留作后用">收进废稿箱</button>
+    <button class="sel-quick-btn" type="submit" style="color:var(--accent);">执行 ↵</button>
+  </form>
+
+  <!-- MODAL 1: ONE-CLICK PLATFORM PUBLISH & SENSITIVE-WORD CLEANER (NEW P0!) -->
+  <dialog class="studio-modal" id="publishModal" closedby="any" aria-labelledby="publishModalTitle">
+    <div class="seal-scanline"></div>
+    <div style="padding: 20px 22px 22px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <div>
+          <div style="font-family:var(--font-mono);font-size:10.5px;color:var(--accent);letter-spacing:0.08em;">PUBLISH READY · 国内平台敏感词净检与一键排版复制</div>
+          <h2 id="publishModalTitle" style="font-size:16px;font-weight:600;margin-top:2px;">一键生成起点 / 番茄 / 晋江后台直贴净稿</h2>
+        </div>
+        <button id="btnClosePublish" style="color:var(--ink-3);font-size:18px;padding:4px;" type="button" aria-label="关闭">×</button>
+      </div>
+
+      <div style="display:flex;gap:6px;margin-bottom:10px;">
+        <button class="action-pill" data-plat="qidian" style="border-color:var(--accent);color:var(--accent);" type="button">起点作家专区格式</button>
+        <button class="action-pill" data-plat="fanqie" type="button">番茄小说后台格式</button>
+        <button class="action-pill" data-plat="epub" type="button">导出整书 .DOCX / .EPUB</button>
+      </div>
+
+      <div id="sensitiveBanner" style="padding:9px 12px;border-radius:8px;font-size:12px;display:flex;justify-content:space-between;align-items:center;"></div>
+
+      <div style="font-size:11.5px;color:var(--ink-3);margin-top:10px;">
+        自动排版已生效：✓ 剥离所有富文本/Markdown 标记 · ✓ 统一全角中文引号与省略号 · ✓ 段首自动补齐两全角空格缩进
+      </div>
+
+      <div class="publish-preview-box scroller" id="publishCleanPreview"></div>
+
+      <div style="display:flex;justify-content:flex-end;gap:10px;">
+        <button class="ghost-btn" id="btnCancelPublish" type="button">关闭</button>
+        <button class="seal-btn" id="btnCopyCleanText" type="button">一键复制纯净正文 (直贴平台后台)</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- MODAL 2: CHAPTER SEAL + ROLLING SUMMARY GENERATION -->
+  <dialog class="studio-modal" id="sealModal" closedby="any" aria-labelledby="sealModalTitle">
+    <div class="seal-scanline"></div>
+    <div style="padding: 20px 22px 22px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+        <div>
+          <div style="font-family:var(--font-mono);font-size:10.5px;color:var(--accent);letter-spacing:0.08em;">CHAPTER SEAL · 封章状态与三级滚动摘要归档</div>
+          <h2 id="sealModalTitle" style="font-size:16px;font-weight:600;margin-top:2px;">封存第 42 章并更新世界时间轴</h2>
+        </div>
+        <button id="btnCloseSealModal" style="color:var(--ink-3);font-size:18px;padding:4px;" type="button" aria-label="关闭">×</button>
+      </div>
+
+      <div id="sealStatusBanner" style="padding:9px 12px;border-radius:8px;font-size:12px;margin-bottom:12px;"></div>
+
+      <label class="patch-check">
+        <input type="checkbox" checked />
+        <div>
+          <div style="font-weight:600;">自动浓缩 120 字本章滚动摘要（并入中景记忆镜）</div>
+          <div style="font-size:11.5px;color:var(--ink-2);">“陆沉雪夜赴望江茶寮会瞎眼暗桩老崔，以右半枚丙字青铜鱼符残片接头；老崔验符色变之际，窗外骤响三声急梆灭灯。”</div>
+        </div>
+      </label>
+
+      <label class="patch-check">
+        <input type="checkbox" checked id="chkCommitYufu" />
+        <div>
+          <div style="font-weight:600;">青铜鱼符 · 状态推进 (Ch.42 生效)</div>
+          <div style="font-size:11.5px;color:var(--ink-2);">右半枚残片暂交崔掌柜核验「镇北·丙字」暗记。</div>
+        </div>
+      </label>
+
+      <label class="patch-check">
+        <input type="checkbox" checked />
+        <div>
+          <div style="font-weight:600;">新埋悬念钩子 · 风雪夜三声急梆灭灯</div>
+          <div style="font-size:11.5px;color:var(--ink-2);">登记至伏笔轨道（预期回收窗口：Ch.43 ~ Ch.45）。</div>
+        </div>
+      </label>
+
+      <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:14px;">
+        <button class="ghost-btn" id="btnCancelSealModal" type="button">继续修改</button>
+        <button class="seal-btn" id="btnConfirmSealModal" type="button">确认封章并点亮星图因果</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div class="entity-hover-card" id="entityHoverCard" role="tooltip"></div>
+  <div class="toast-pill" id="toastPill"></div>
+
+  <script>
+    // =========================================================================
+    // 1. COMPLETE DOMAIN DATA (Including Spoiler Shield, Appearances & Style DNA)
+    // =========================================================================
+    const ENTITIES = [
+      {
+        id: "luchen", name: "陆沉", role: "主角 (保底预留 350 tok)", weight: 1.35, aliases: ["陆沉", "阿沉"], x: 0.47, y: 0.50,
+        appearances: [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,20,22,25,28,31,34,37,40,41,42],
+        spoilerSecret: "【Ch.150 前对 AI 绝对屏蔽】陆沉体内寒渊冰煞实为当年镇北王亲手封印的皇室血脉钥匙，前中期严禁出现任何皇族感应暗示。",
+        states: [
+          { ch: 1, tag: "Ch.01 霜华长剑", desc: "镇北军斥候，右手使重剑「霜华」，凝脉三层。" },
+          { ch: 18, tag: "Ch.18 左手折脉", desc: "寒渊之战左手经脉寸断（忌重兵），改佩右手短刃「灰隼」，归墟一层。" }
+        ]
+      },
+      {
+        id: "laocui", name: "崔掌柜", role: "茶寮暗桩", weight: 1.1, aliases: ["崔掌柜", "老崔"], x: 0.72, y: 0.44,
+        appearances: [1, 19, 32, 41, 42],
+        spoilerSecret: "【Ch.85 前对 AI 绝对屏蔽】老崔实为当年丙字营副统领亲弟，私藏了半页真账册；第 42 章接头时AI只能写他忠诚谨慎，严禁提前写出卧底反水感。",
+        states: [
+          { ch: 1, tag: "Ch.01 左眼失明", desc: "望江茶寮掌柜，早年遇伏左眼彻底失明（覆灰布），仅右眼视物，听风辨位极准。" }
+        ]
+      },
+      {
+        id: "yufu", name: "青铜鱼符", role: "级联唤醒 → 镇北丙字营", weight: 1.2, aliases: ["青铜鱼符", "鱼符"], x: 0.59, y: 0.25,
+        appearances: [7, 8, 12, 24, 41, 42],
+        spoilerSecret: "【Ch.60 解锁】两半鱼符合一需浸入鬼市寒泉方可显影暗格地图。",
+        states: [
+          { ch: 1, tag: "Ch.01 未现", desc: "尚未在主线出现。" },
+          { ch: 7, tag: "Ch.07 旧宅拾遗", desc: "陆沉于沈老暗格拾得完整鱼符，背刻「镇北·丙字」（级联唤醒：镇北军丙字营设定）。" },
+          { ch: 12, tag: "Ch.12 右半残片", desc: "断剑崖挡下致命一击后左半枚崩碎坠涧，仅余右半枚残片。" }
+        ]
+      },
+      {
+        id: "huisun", name: "短刃·灰隼", role: "贴身窄刃", weight: 0.95, aliases: ["灰隼"], x: 0.30, y: 0.65,
+        appearances: [18,19,21,25,30,36,41,42],
+        spoilerSecret: null,
+        states: [
+          { ch: 1, tag: "Ch.01 武库封存", desc: "尚在北境武库。" },
+          { ch: 18, tag: "Ch.18 鲨鞘短刃", desc: "陆沉左手折脉后改佩的贴身窄刃。" }
+        ]
+      },
+      {
+        id: "shenlao", name: "沈老", role: "故去旧部", weight: 1.0, aliases: ["沈老"], x: 0.29, y: 0.30,
+        appearances: [1, 3, 7, 14, 15],
+        spoilerSecret: null,
+        states: [
+          { ch: 1, tag: "Ch.01 暗中护道", desc: "镇北军退伍老卒。" },
+          { ch: 15, tag: "Ch.15 已故退场", desc: "留下鬼市漕帮账册线索后逝世。" }
+        ]
+      },
+      {
+        id: "tongling", name: "黑衣统领", role: "枢密追兵 (断档预警)", weight: 1.0, aliases: ["黑衣统领"], x: 0.47, y: 0.16,
+        appearances: [10, 11, 12],
+        spoilerSecret: "【Ch.70 前屏蔽】实为京城禁军血滴密谍统领。",
+        states: [
+          { ch: 10, tag: "Ch.10 奉诏追缉", desc: "追索镇北军遗物。" },
+          { ch: 12, tag: "Ch.12 震碎鱼符", desc: "断剑崖震碎鱼符左半枚后重伤遁走（已连续 29 章未出场）。" }
+        ]
+      }
+    ];
+
+    const EDGES = [
+      { from: "shenlao", to: "luchen", minCh: 1, maxCh: 42, label: "旧部护道", kind: "normal" },
+      { from: "shenlao", to: "yufu", minCh: 7, maxCh: 42, label: "Ch.07 遗留", kind: "arc" },
+      { from: "tongling", to: "yufu", minCh: 12, maxCh: 42, label: "Ch.12 击碎左半", kind: "conflict" },
+      { from: "luchen", to: "huisun", minCh: 18, maxCh: 42, label: "Ch.18 改佩", kind: "normal" },
+      { from: "luchen", to: "yufu", minCh: 7, maxCh: 41, label: "怀揣残片", kind: "arc" },
+      { from: "luchen", to: "laocui", minCh: 41, maxCh: 42, label: "风雪夜接头", kind: "normal" },
+      { from: "yufu", to: "laocui", minCh: 42, maxCh: 42, label: "Ch.42 移交核验", kind: "sealed" }
+    ];
+
+    const ARCS = [
+      { start: 7, end: 42, status: "active" },
+      { start: 12, end: 36, status: "ok" },
+      { start: 15, end: 40, status: "overdue" }
+    ];
+
+    const DUEL_SAMPLES = {
+      A: "老崔指腹触及青铜断口，动作骤停。未及吐字，窗外暴雪里突兀炸开“笃——笃、笃”三记急梆。老崔反手一掌拍灭柜上竹灯，茶寮霎时坠入死寂。",
+      B: "那只枯手刚摸到鱼符参差的裂痕，老崔覆着灰布的左脸便猛地抽搐了一下。风雪声外，三记短促梆响贴着冻土擦进耳廓——老崔甚至没低头，袖口扫过灯芯，满屋茶雾瞬间被黑暗吞没。"
+    };
+
+    const POV_OPTIONS = [
+      "陆沉 (3rd有限)",
+      "崔掌柜 (听风受限)",
+      "全知俯瞰视角"
+    ];
+
+    const STYLE_PROFILES = [
+      { name: "冷冽白描", avgLen: "15.8 字", dlgRatio: "46%", sample: "风雪压门。刀未出鞘，茶已冷了一半。短句推进动作，绝不直接替角色喊疼。" },
+      { name: "诡谲武侠", avgLen: "19.2 字", dlgRatio: "38%", sample: "竹灯照不见柜台后的半张瞎脸，却照见了碗底一圈散不去的血腥气。" }
+    ];
+
+    const state = {
+      mode: "prose", // 'matrix' | 'prose' | 'constellation' | 'duel'
+      graphSub: "stars", // 'stars' | 'heatmap'
+      rightMode: "whisper", // 'whisper' | 'styledna' | 'thread' | 'audit'
+      auditLens: false,
+      dialogueFocus: false,
+      splitOn: false,
+      refSource: "ch12",
+      beatsExpanded: false,
+      zen: false,
+      povIdx: 0,
+      styleIdx: 0,
+      spoilerShieldLocked: true,
+      sensitiveFixed: false,
+      factFixed: false,
+      slopFixed: false,
+      openMorph: null, // 'fact' | 'slop' | 'sensitive'
+      chapter: 42,
+      scrubCh: 41,
+      maxCh: 41,
+      selectedEntity: "laocui",
+      activePara: 0,
+      sealed42: false,
+      modelIdx: 0,
+      models: ["Sonnet 4.6", "DeepSeek-R1", "GPT-5.2", "火山方舟 R1"],
+      mentions: ["Ch.42 当前场", "青铜鱼符→丙字营"],
+      bannedWords: ["嘴角勾起弧度", "空气仿佛凝固", "不易察觉的寒芒", "倒吸一口凉气"],
+      scraps: [
+        "【废稿片段 01 · 原 Ch.39 删减雪夜独行】风雪把官道上的马蹄印填平得极快，就像北境从不肯替死人留半点碑文。陆沉把冻僵的左手揣进羊皮袄深处，只留右手大拇指顶着鲨鱼皮鞘的铜吞口。",
+        "【废稿片段 02 · 老崔备用台词】“丙字营三百号人，死在断剑崖的算走运；活着爬进望江城卖茶的，夜夜都得听江底冤魂敲梆子。”"
+      ],
+      extraParas: [],
+      pendingProposal: "",
+      pendingActionKind: "append",
+      p4Text: "老崔指尖刚触到青铜断口，脸色微变，压低嗓音道：“<span class=\"tok-quote\">是当年禁军<span class=\"tok-issue-sensitive\" data-issue=\"sensitive\">血滴密谍</span>的铁靴声！</span>”话音未落，窗外风雪深处忽然传来“笃——笃、笃”三声急促梆响，后堂油灯应声而灭。",
+      threadLogs: [
+        {
+          cmd: "查一下陆沉左手折脉后还能不能拔长剑？",
+          res: "据 Ch.18《寒渊折脉》快照：陆沉左臂经脉寸断，已封存重剑「霜华」，目前仅用右手窄刃「灰隼」。",
+          canInsert: false
+        },
+        {
+          cmd: "按我的冷冽白描 DNA 给茶寮出场写两句压迫感",
+          res: "风雪压低了望江茶寮的竹灯。陆沉推门抖雪，右手扣在窄刃灰隼的鲨鱼皮鞘上。",
+          canInsert: true
+        }
+      ]
+    };
+
+    function snapAt(ent, ch) {
+      let cur = ent.states[0];
+      for (const s of ent.states) if (s.ch <= ch) cur = s;
+      return cur;
+    }
+
+    function notify(msg) {
+      const el = document.getElementById("toastPill");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+    }
+
+    // =========================================================================
+    // 2. SPLIT-SCREEN REFERENCE PANE & SCRAPYARD
+    // =========================================================================
+    function renderReferencePane() {
+      const body = document.getElementById("refPaneBody");
+      if (state.refSource === "ch12") {
+        body.innerHTML = `
+          <div style="font-family:var(--font-mono);font-size:10.5px;color:var(--accent);margin-bottom:6px;">SEALED SNAPSHOT · CH.12</div>
+          <h3 style="font-size:16px;color:var(--ink-1);margin-bottom:16px;">第十二章 断剑崖之约</h3>
+          <p style="margin-bottom:14px;">风卷碎石掠过断剑崖，铁索在深涧上铮鸣。陆沉横剑胸前，怀中那枚<strong>青铜鱼符</strong>正面替他硬受了黑衣统领一记阴雷掌。</p>
+          <p style="margin-bottom:14px;padding:8px 10px;border-left:2px solid var(--accent);background:var(--bg-stage);color:var(--ink-1);">只听“咔嚓”一声脆响，<strong>青铜鱼符左半枚应声崩碎跌入万丈云海，仅余右半枚残片死死嵌进掌心血肉</strong>，背面「镇北·丙字」仅剩半边残刻。</p>
+          <p>（提示：在右屏写第 42 章亮出鱼符时，可直接对照此处残片细节，无需来回切章。）</p>
+        `;
+      } else if (state.refSource === "scrapyard") {
+        body.innerHTML = `
+          <div style="font-size:12px;color:var(--ink-3);margin-bottom:12px;">删掉的好句子不丢弃，随时一键插回右侧当前章节：</div>
+          ${state.scraps.map((s, idx) => `
+            <div class="scrap-card">
+              <div style="color:var(--ink-1);margin-bottom:8px;">${s}</div>
+              <button class="action-pill" data-restore-scrap="${idx}" type="button">捞回并插入右侧正文末尾</button>
+            </div>
+          `).join("")}
+        `;
+        body.querySelectorAll("[data-restore-scrap]").forEach(b => {
+          b.addEventListener("click", () => {
+            const idx = Number(b.getAttribute("data-restore-scrap"));
+            const clean = state.scraps[idx].replace(/^【.*?】/, "");
+            state.extraParas.push(clean);
+            renderProseSheet();
+            drawSpectrogram();
+            notify("已从废稿回收站捞回片段并合入第 42 章");
+          });
+        });
+      } else {
+        body.innerHTML = `
+          <div style="font-family:var(--font-mono);font-size:10.5px;color:var(--accent);margin-bottom:6px;">VOLUME 02 OUTLINE</div>
+          <h3 style="font-size:15.5px;color:var(--ink-1);margin-bottom:12px;">第二卷《北境风雪》核心脉络</h3>
+          <p style="margin-bottom:10px;"><strong>本卷主旨：</strong>陆沉左臂折脉后从正面重剑手蜕变为暗夜潜行刀客。</p>
+          <p style="margin-bottom:10px;"><strong>Ch.42 关键任务：</strong>必须在茶寮借鱼符残片确认老崔暗桩身份，并顺势引出 Ch.15 逾期的「鬼市沈记绸庄账册」线索。</p>
+          <p><strong>底牌红线：</strong>老崔真实身份（副统领亲弟）在本卷严禁揭晓，保持半信半疑的江湖暗桩张力。</p>
+        `;
+      }
+    }
+
+    // =========================================================================
+    // 3. OMNI-DIRECTOR COMMAND ENGINE (Style DNA + Cascading Lore + Five Senses)
+    // =========================================================================
+    function renderContextMentions() {
+      const row = document.getElementById("composerContextRow");
+      const dna = STYLE_PROFILES[state.styleIdx];
+      let html = `<span class="ctx-tag voice-dna-tag">DNA:${dna.name} (${dna.avgLen})</span>`;
+      html += state.mentions.map((m, idx) => `
+        <span class="ctx-tag">
+          <span>@${m}</span>
+          ${idx > 0 ? `<button type="button" data-rm-mention="${idx}" style="margin-left:3px;opacity:0.75;" aria-label="移除">×</button>` : ""}
+        </span>
+      `).join("");
+      row.innerHTML = html;
+
+      row.querySelectorAll("[data-rm-mention]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.mentions.splice(Number(btn.getAttribute("data-rm-mention")), 1);
+          renderContextMentions();
+        });
+      });
+    }
+
+    function executeDirectorCommand(rawCmd) {
+      const cmd = rawCmd.trim();
+      if (!cmd) return;
+
+      const zone = document.getElementById("omniDirectorZone");
+      const drawer = document.getElementById("directorDrawer");
+      const traceEl = document.getElementById("directorTraceSteps");
+      const outEl = document.getElementById("directorProposalText");
+      const metaEl = document.getElementById("directorMetaNote");
+      const insertBtn = document.getElementById("btnInsertProposal");
+
+      zone.classList.remove("focused");
+      drawer.classList.add("open");
+
+      let traces = [];
+      let reply = "";
+      state.pendingActionKind = "append";
+
+      if (cmd.includes("五感") || cmd.includes("Describe")) {
+        state.pendingActionKind = "append";
+        traces = [
+          "五感扩写引擎: 听觉 / 触觉 / 嗅觉",
+          `文风锚定: ${STYLE_PROFILES[state.styleIdx].name} (禁用词拦截 12 项)`,
+          `POV 锁: ${POV_OPTIONS[state.povIdx]}`
+        ];
+        reply = "门缝灌进来的北风带着铁锈似的冰碴子，刮在陆沉冻裂的右手指节上生疼。炭盆里湿松柴毕剥炸出一星苦烟，混着粗茶的焦涩味扑面而来；柜台后那只缺了口的粗瓷碗底，正贴着榆木桌面发出极轻的细颤。";
+        metaEl.textContent = "五感细节已对齐「冷冽白描」平均句长 · 0 套话命中";
+        insertBtn.textContent = "插入正文补充五感 (↵)";
+      } else if (cmd.includes("反查") || cmd.includes("第几章") || cmd.includes("账册")) {
+        state.pendingActionKind = "query";
+        traces = [
+          "SQLite FTS5 0.7ms 跨 41 章检索",
+          "三级记忆镜: 命中卷一第 15 章摘要与原句"
+        ];
+        reply = "【原句召回 · Ch.15《残灯嘱托》】：“沈老枯指扣住陆沉右腕：‘去鬼市东巷找沈记绸庄，柜底那本漕帮水脚账册里，记着当年出卖丙字营的真名……’”（伏笔账本提示：已超期 2 章未推进，建议借老崔之口带出绸庄。）";
+        metaEl.textContent = "只读检索结果 · 不污染正文画布";
+        insertBtn.textContent = "归档至右侧指令轨 (↵)";
+      } else if (cmd.includes("吃书") || cmd.includes("POV") || cmd.includes("穿帮")) {
+        state.pendingActionKind = "fix_p2";
+        traces = [
+          "设定快照: 老崔(Ch.01左眼失明) + 鱼符(Ch.12右半残片)",
+          `POV 越界剥离: 移除非视角人物老崔的内心独白`,
+          `防剧透锁生效: 已屏蔽老崔 Ch.85 底牌`
+        ];
+        reply = "柜台后的<span class=\"tok-ent\" data-ent=\"laocui\">老崔</span>停下擦碗动作，覆着灰布的左眼陷在阴影里，仅剩的右眼掠过一线精光，枯耳微动便辨出了来客步法。待滚茶斟满，陆沉指节叩桌三记，借茶雾将那枚断口参差的右半块<span class=\"tok-ent\" data-ent=\"yufu\">青铜鱼符</span>残片推过桌面，并在老崔掌心压低声音问：“<span class=\"tok-quote\">沈记绸庄的账还在不在？</span>”";
+        metaEl.textContent = "一击消除 2 处吃书 + 1 处 POV 视角乱穿 · 顺带推进鬼市账册伏笔";
+        insertBtn.textContent = "原位替换第 2 段 (↵)";
+      } else {
+        state.pendingActionKind = "append";
+        traces = [
+          `级联唤醒: 青铜鱼符 → 镇北军丙字营 (主角保底 350 tok)`,
+          `防剧透锁: 已隔离 2 条未解锁底牌`,
+          `${state.models[state.modelIdx]} · ${STYLE_PROFILES[state.styleIdx].name}`
+        ];
+        reply = `黑暗里没人拔刀。老崔枯耳贴着门缝风声微动，用极低的沙哑嗓音吐出半句：“<span class="tok-quote">门外雪地三双铁底靴，左重右轻，是冲丙字残符来的——掀开炭炉铁箅子往冻江走，鬼市沈记绸庄有人等你。</span>”`;
+        metaEl.textContent = "严守陆沉有限视角与老崔瞎眼听风设定 · AI 熵值 3.2%";
+        insertBtn.textContent = "合入正文末尾 (↵)";
+      }
+
+      traceEl.innerHTML = traces.map(t =>
+        `<span class="trace-badge"><span class="trace-dot"></span><span>${t}</span></span>`
+      ).join("");
+
+      state.pendingProposal = reply;
+      const plainPreview = reply.replace(/<[^>]+>/g, "");
+      outEl.textContent = "";
+      let idx = 0;
+      clearInterval(window.__cmdStreamT);
+      window.__cmdStreamT = setInterval(() => {
+        idx = Math.min(plainPreview.length, idx + 4);
+        outEl.textContent = plainPreview.slice(0, idx);
+        if (idx >= plainPreview.length) clearInterval(window.__cmdStreamT);
+      }, 16);
+
+      state.threadLogs.unshift({
+        cmd,
+        res: plainPreview,
+        rawHtml: reply,
+        canInsert: state.pendingActionKind !== "query"
+      });
+      document.getElementById("threadCountBadge").textContent = state.threadLogs.length;
+      if (state.rightMode === "thread") renderRightRail();
+    }
+
+    // =========================================================================
+    // 4. LEFT CODEX (With Spoiler Shield Badge) & PROSE CANVAS
+    // =========================================================================
+    function renderCodexStream() {
+      document.getElementById("leftSliceTag").textContent = `@Ch.${state.scrubCh}`;
+      const el = document.getElementById("codexStream");
+      el.innerHTML = ENTITIES.map(ent => {
+        const s = snapAt(ent, state.scrubCh);
+        const sel = ent.id === state.selectedEntity ? "selected" : "";
+        const lockHtml = ent.spoilerSecret ? `<span class="lock-badge" title="含防剧透隔离底牌">底牌锁</span>` : "";
+        return `
+          <button class="codex-item ${sel}" data-ent="${ent.id}" type="button">
+            <div class="codex-item-head">
+              <span class="codex-item-name">${ent.name} ${lockHtml}</span>
+              <span class="codex-item-tag">${s.tag.split(" ")[0]}</span>
+            </div>
+            <div class="codex-item-summary">${s.desc}</div>
+          </button>
+        `;
+      }).join("");
+
+      el.querySelectorAll(".codex-item").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.selectedEntity = btn.getAttribute("data-ent");
+          const ent = ENTITIES.find(e => e.id === state.selectedEntity);
+          const mTag = ent.id === "yufu" ? "青铜鱼符→丙字营" : `${ent.name}@Ch.${state.scrubCh}`;
+          if (!state.mentions.includes(mTag) && state.mentions.length < 4) {
+            state.mentions.push(mTag);
+            renderContextMentions();
+          }
+          renderCodexStream();
+          renderConstellationCard();
+          state.rightMode = "whisper";
+          document.querySelectorAll(".rmode-btn").forEach(b => b.classList.toggle("active", b.getAttribute("data-rmode") === "whisper"));
+          renderRightRail();
+        });
+      });
+    }
+
+    function buildChapterParagraphs() {
+      if (state.chapter === 12) {
+        return {
+          eyebrow: "VOLUME 02 · CHAPTER 12 · SEALED",
+          title: "第十二章 断剑崖之约",
+          list: [
+            { html: `风卷碎石掠过断剑崖，铁索在深涧上铮鸣。<span class="tok-ent" data-ent="luchen">陆沉</span>横剑胸前，怀中那枚<span class="tok-ent" data-ent="yufu">青铜鱼符</span>正面替他硬受了<span class="tok-ent" data-ent="tongling">黑衣统领</span>一记阴雷掌。`, tension: 0.90 },
+            { html: `只听咔嚓脆响，青铜鱼符左半枚应声崩碎跌入云海，仅余右半枚残片嵌进掌心。`, tension: 0.86 }
+          ]
+        };
+      }
+      if (state.chapter === 18) {
+        return {
+          eyebrow: "VOLUME 02 · CHAPTER 18 · SEALED",
+          title: "第十八章 寒渊折脉",
+          list: [
+            { html: `寒渊冰煞顺剑脊倒灌而入，<span class="tok-ent" data-ent="luchen">陆沉</span>整条左臂经脉寸断。自此重剑封存，腰间唯余一柄鲨鱼皮鞘窄刃<span class="tok-ent" data-ent="huisun">灰隼</span>。`, tension: 0.84 }
+          ]
+        };
+      }
+      if (state.chapter === 43) {
+        return {
+          eyebrow: "VOLUME 02 · CHAPTER 43 · DRAFT",
+          title: "第四十三章 梆声起",
+          list: [
+            { html: `风雪灌入炭炉暗道，陆沉右手扣紧灰隼刀柄，听着头顶茶寮木门被铁靴踹碎的闷响……`, tension: 0.78 }
+          ]
+        };
+      }
+
+      const p1 = `暮色被北境暴雪压得极低，望江茶寮挑出的竹灯在风口微晃。<span class="tok-ent" data-ent="luchen">陆沉</span>推门抖落肩雪，右手按住腰间窄刃<span class="tok-ent" data-ent="huisun">灰隼</span>的鲨鱼皮鞘，不动声色避开了左手折脉旧伤，低声道：“<span class="tok-quote">风紧，讨碗滚茶暖手。</span>”`;
+
+      let p2 = "";
+      if (state.customP2) {
+        p2 = state.customP2;
+      } else {
+        const conflictChunk = state.factFixed
+          ? `独眼微眯，仅剩的右眼掠过一线精光，枯耳微动便辨出了来客步法`
+          : `<span class="tok-issue-conflict" data-issue="fact">双目微眯，两只眼睛透出精光，心里暗想这少年莫非看穿了我副统领亲弟的底细</span>`;
+        const tokenChunk = state.factFixed
+          ? `那枚断口参差的右半块<span class="tok-ent" data-ent="yufu">青铜鱼符</span>残片`
+          : `<span class="tok-issue-conflict" data-issue="fact">那枚完整无缺的<span class="tok-ent" data-ent="yufu">青铜鱼符</span></span>`;
+        p2 = `柜台后的<span class="tok-ent" data-ent="laocui">老崔</span>停下擦碗动作，${conflictChunk}。待滚茶斟满，陆沉指节叩桌三记，借茶雾将${tokenChunk}推过桌面暗纹：“<span class="tok-quote">丙字营的茶，掌柜的还认得么？</span>”`;
+      }
+
+      const p3 = state.slopFixed
+        ? `茶寮内一时只余炭火毕剥。陆沉不再多言，只将粗瓷盏又往柜台内推近半寸，指腹抵住断口处的「丙字」阴刻。`
+        : `<span class="tok-issue-entropy" data-issue="slop">空气仿佛在这一刻彻底凝固了，陆沉嘴角勾起一抹冰冷的弧度，眼中闪过一丝不易察觉的寒芒。</span>`;
+
+      const p4 = state.sensitiveFixed
+        ? `老崔指尖刚触到青铜断口，脸色微变，压低嗓音道：“<span class="tok-quote">是当年枢密院玄甲暗卫的铁靴声！</span>”话音未落，窗外风雪深处忽然传来“笃——笃、笃”三声急促梆响，后堂油灯应声而灭。`
+        : state.p4Text;
+
+      const list = [
+        { html: p1, tension: 0.64 },
+        { html: p2, tension: 0.86, signal: state.factFixed ? null : "conflict", key: "fact" },
+        { html: p3, tension: state.slopFixed ? 0.74 : 0.25, signal: state.slopFixed ? null : "entropy", key: "slop" },
+        { html: p4, tension: 0.95, signal: state.sensitiveFixed ? null : "sensitive", key: "sensitive" }
+      ];
+      for (const ep of state.extraParas) list.push({ html: ep, tension: 0.89 });
+
+      return {
+        eyebrow: `VOLUME 02 · CHAPTER 42 · POV: ${POV_OPTIONS[state.povIdx]}`,
+        title: "第四十二章 风雪夜归茶寮",
+        list
+      };
+    }
+
+    function renderProseSheet() {
+      const sheet = document.getElementById("proseSheet");
+      sheet.classList.toggle("audit-lens-on", state.auditLens);
+      sheet.classList.toggle("dialogue-focus-on", state.dialogueFocus);
+      const data = buildChapterParagraphs();
+
+      const html = data.list.map((item, idx) => {
+        let dot = "";
+        if (item.signal === "conflict") {
+          dot = `<button class="p-gutter-signal" data-open-morph="fact" title="跨章吃书 + POV 视角越界（点击修正）" type="button"><span class="signal-pip conflict"></span></button>`;
+        } else if (item.signal === "entropy") {
+          dot = `<button class="p-gutter-signal" data-open-morph="slop" title="命中个人禁用 AI 套话词表（点击洗练）" type="button"><span class="signal-pip entropy"></span></button>`;
+        } else if (item.signal === "sensitive") {
+          dot = `<button class="p-gutter-signal" data-open-morph="sensitive" title="命中网文平台审核高危敏感词（点击脱敏替换）" type="button"><span class="signal-pip sensitive"></span></button>`;
+        }
+
+        let morphCard = "";
+        if (state.chapter === 42 && state.openMorph === "fact" && item.key === "fact") {
+          morphCard = `
+            <div class="inline-morph-card" contenteditable="false">
+              <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--ink-3);margin-bottom:6px;font-family:var(--font-mono);">
+                <span>硬门禁拦截 · 2 处跨章吃书 + 1 处 POV 视角越界（老崔内心独白泄底）</span>
+                <span>Tab 采纳 · Esc 收起</span>
+              </div>
+              <div>
+                <span class="diff-old">双目微眯…心里暗想这少年莫非看穿了我副统领亲弟的底细</span>
+                <span class="diff-new">独眼微眯，仅剩的右眼掠过一线精光，枯耳微动便辨出了来客步法</span>
+                <span style="margin:0 5px;color:var(--ink-3);">/</span>
+                <span class="diff-old">完整无缺的青铜鱼符</span>
+                <span class="diff-new">断口参差的右半块青铜鱼符残片</span>
+              </div>
+              <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
+                <button class="ghost-btn" data-dismiss-morph type="button">忽略</button>
+                <button class="action-pill" data-accept-morph="fact" type="button">采纳修正 (Tab)</button>
+              </div>
+            </div>
+          `;
+        }
+
+        if (state.chapter === 42 && state.openMorph === "slop" && item.key === "slop") {
+          morphCard = `
+            <div class="inline-morph-card" contenteditable="false">
+              <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--ink-3);margin-bottom:6px;font-family:var(--font-mono);">
+                <span>文风 DNA 校准 · 命中 3 个你的个人禁用套话词</span>
+                <span>Tab 采纳</span>
+              </div>
+              <div>
+                <span class="diff-old">空气仿佛在这一刻彻底凝固了，陆沉嘴角勾起一抹冰冷的弧度，眼中闪过一丝不易察觉的寒芒。</span>
+                <span class="diff-new">茶寮内一时只余炭火毕剥。陆沉不再多言，只将粗瓷盏又往柜台内推近半寸，指腹抵住断口处的「丙字」阴刻。</span>
+              </div>
+              <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
+                <button class="ghost-btn" data-dismiss-morph type="button">保留</button>
+                <button class="action-pill" data-accept-morph="slop" type="button">替换为冷冽白描</button>
+              </div>
+            </div>
+          `;
+        }
+
+        if (state.chapter === 42 && state.openMorph === "sensitive" && item.key === "sensitive") {
+          morphCard = `
+            <div class="inline-morph-card" contenteditable="false">
+              <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--signal-secret);margin-bottom:6px;font-family:var(--font-mono);">
+                <span>平台审核敏感词预检 · 避免卡审断全勤</span>
+                <span>Tab 脱敏替换</span>
+              </div>
+              <div>
+                <span class="diff-old">禁军血滴密谍</span>
+                <span class="diff-new">枢密院玄甲暗卫</span>
+                <span style="font-size:12px;color:var(--ink-3);margin-left:8px;">（命中本地起点/番茄违禁词表，已匹配古风安全同义词）</span>
+              </div>
+              <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
+                <button class="ghost-btn" data-dismiss-morph type="button">忽略</button>
+                <button class="action-pill" data-accept-morph="sensitive" type="button">安全替换</button>
+              </div>
+            </div>
+          `;
+        }
+
+        return `
+          <div class="p-wrap" data-pwrap="${idx}">
+            ${dot}
+            <div class="p-editor" contenteditable="true" spellcheck="false" data-pedit="${idx}">${item.html}</div>
+            ${morphCard}
+          </div>
+        `;
+      }).join("");
+
+      sheet.innerHTML = `
+        <div class="ch-eyebrow">${data.eyebrow}</div>
+        <h1 class="ch-title" contenteditable="true" spellcheck="false">${data.title}</h1>
+        ${html}
+      `;
+
+      sheet.querySelectorAll(".p-editor").forEach(ed => {
+        ed.addEventListener("focus", () => {
+          state.activePara = Number(ed.getAttribute("data-pedit"));
+          drawSpectrogram();
+        });
+        ed.addEventListener("input", () => {
+          const chars = [...sheet.querySelectorAll(".p-editor")]
+            .reduce((acc, n) => acc + (n.textContent || "").trim().length, 0);
+          const count = 2180 + chars;
+          document.getElementById("wordCounterHud").textContent = `${count.toLocaleString()} 字 · 3,480 字/h`;
+          document.getElementById("ch42Count").textContent = count.toLocaleString();
+        });
+      });
+
+      sheet.querySelectorAll(".p-gutter-signal").forEach(dot => {
+        const wrap = dot.closest(".p-wrap");
+        dot.addEventListener("mouseenter", () => wrap.classList.add("peek-issue"));
+        dot.addEventListener("mouseleave", () => wrap.classList.remove("peek-issue"));
+        dot.addEventListener("click", () => {
+          state.openMorph = dot.getAttribute("data-open-morph");
+          renderProseSheet();
+        });
+      });
+
+      sheet.querySelectorAll("[data-issue]").forEach(sp => {
+        sp.addEventListener("click", () => {
+          if (!state.auditLens && !sp.closest(".peek-issue")) return;
+          state.openMorph = sp.getAttribute("data-issue");
+          renderProseSheet();
+        });
+      });
+
+      sheet.querySelectorAll("[data-dismiss-morph]").forEach(b => {
+        b.addEventListener("click", () => { state.openMorph = null; renderProseSheet(); });
+      });
+
+      sheet.querySelectorAll("[data-accept-morph]").forEach(b => {
+        b.addEventListener("click", () => {
+          const k = b.getAttribute("data-accept-morph");
+          if (k === "fact") state.factFixed = true;
+          if (k === "slop") state.slopFixed = true;
+          if (k === "sensitive") state.sensitiveFixed = true;
+          state.openMorph = null;
+          updateAuditDot();
+          renderProseSheet();
+          renderRightRail();
+          drawSpectrogram();
+          notify("已原位完成修正并记录快照");
+        });
+      });
+
+      const card = document.getElementById("entityHoverCard");
+      sheet.querySelectorAll(".tok-ent").forEach(el => {
+        el.addEventListener("mouseenter", () => {
+          const ent = ENTITIES.find(e => e.id === el.getAttribute("data-ent"));
+          if (!ent) return;
+          const s = snapAt(ent, state.scrubCh);
+          card.innerHTML = `
+            <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
+              <strong style="font-size:12.5px;">${ent.name}</strong>
+              <span style="font-family:var(--font-mono);font-size:10.5px;color:var(--accent);">${s.tag}</span>
+            </div>
+            <div style="font-size:12px;color:var(--ink-2);line-height:1.5;">${s.desc}</div>
+            ${ent.spoilerSecret ? `<div style="margin-top:6px;font-size:10.5px;color:var(--signal-secret);">🔒 已启用底牌防剧透隔离锁</div>` : ""}
+          `;
+          const r = el.getBoundingClientRect();
+          card.style.left = Math.min(r.left, window.innerWidth - 295) + "px";
+          card.style.top = (r.bottom + 8) + "px";
+          card.classList.add("show");
+        });
+        el.addEventListener("mouseleave", () => card.classList.remove("show"));
+      });
+    }
+
+    // =========================================================================
+    // 5. RIGHT RAIL (设定底牌 Spoiler Shield / 文风DNA / 指令轨 / 三门禁)
+    // =========================================================================
+    function updateAuditDot() {
+      const count = (state.factFixed ? 0 : 1) + (state.slopFixed ? 0 : 1) + (state.sensitiveFixed ? 0 : 1);
+      const el = document.getElementById("auditCountDot");
+      el.textContent = count;
+      el.style.color = count === 0 ? "var(--signal-ok)" : "var(--signal-conflict)";
+    }
+
+    function renderRightRail() {
+      const box = document.getElementById("rightRailBody");
+      updateAuditDot();
+
+      if (state.rightMode === "whisper") {
+        const ent = ENTITIES.find(e => e.id === state.selectedEntity) || ENTITIES[1];
+        const snap = snapAt(ent, state.scrubCh);
+        box.innerHTML = `
+          <div class="whisper-group">
+            <div class="whisper-title"><span>AI 可见时间轴设定</span><span class="tabular">@Ch.${state.scrubCh}</span></div>
+            <div style="font-size:14px;font-weight:600;margin-bottom:3px;">${ent.name} <span style="font-size:11px;font-weight:400;color:var(--ink-3);">${ent.role}</span></div>
+            <div style="font-size:12px;color:var(--ink-2);line-height:1.58;">${snap.desc}</div>
+
+            ${ent.spoilerSecret ? `
+              <div class="spoiler-shield-box">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                  <strong style="color:var(--signal-secret);">🔒 作者私密底牌 (Exclude from AI)</strong>
+                  <button class="ghost-btn" id="btnToggleShield" style="font-size:10.5px;padding:1px 6px;" type="button">
+                    ${state.spoilerShieldLocked ? "已隔离保护" : "已暴露(危险)"}
+                  </button>
+                </div>
+                <div style="color:var(--ink-2);">${ent.spoilerSecret}</div>
+              </div>
+            ` : ""}
+          </div>
+
+          <div class="whisper-group">
+            <div class="whisper-title"><span>确定性 Token 配额与级联账单</span><span class="tabular" style="font-family:var(--font-mono);">2,240 / 4,000</span></div>
+            <div style="font-size:11.5px;color:var(--ink-2);display:flex;flex-direction:column;gap:5px;" class="tabular">
+              <div style="display:flex;justify-content:space-between;"><span>主角保底预留 (Token Reservation)</span><span style="color:var(--signal-ok);">350 tok</span></div>
+              <div style="display:flex;justify-content:space-between;"><span>级联唤醒: 鱼符 → 镇北丙字营</span><span style="color:var(--ink-3);">520 tok</span></div>
+              <div style="display:flex;justify-content:space-between;"><span>三级记忆镜 (卷纲+近5章摘要)</span><span style="color:var(--ink-3);">730 tok</span></div>
+              <div style="display:flex;justify-content:space-between;"><span>个人文风 DNA 样章锚点</span><span style="color:var(--ink-3);">640 tok</span></div>
+            </div>
+          </div>
+        `;
+        const sb = document.getElementById("btnToggleShield");
+        if (sb) sb.addEventListener("click", () => {
+          state.spoilerShieldLocked = !state.spoilerShieldLocked;
+          renderRightRail();
+          notify(state.spoilerShieldLocked ? "已重新锁死底牌：AI 在 Ch.85 前绝不会提前剧透" : "警告：已向 AI 暴露后期反转底牌");
+        });
+        return;
+      }
+
+      if (state.rightMode === "styledna") {
+        const cur = STYLE_PROFILES[state.styleIdx];
+        box.innerHTML = `
+          <div class="whisper-group">
+            <div class="whisper-title"><span>个人文风基因库 (Style DNA)</span><span style="color:var(--signal-ok);">已锚定</span></div>
+            <p style="font-size:11.5px;color:var(--ink-3);line-height:1.5;margin-bottom:10px;">
+              从你自己最满意的 3,000 字代表作样章中本地萃取句法指纹，拒绝千篇一律的大模型公文腔：
+            </p>
+            <div style="display:flex;gap:6px;margin-bottom:10px;">
+              ${STYLE_PROFILES.map((sp, i) => `
+                <button class="action-pill" data-pick-style="${i}" style="${i === state.styleIdx ? "border-color:var(--accent);color:var(--accent);" : ""}" type="button">${sp.name}</button>
+              `).join("")}
+            </div>
+            <div style="padding:10px;border-radius:8px;background:var(--bg-stage);border:1px solid var(--line-hair);font-size:12px;line-height:1.6;">
+              <div class="tabular" style="display:flex;justify-content:space-between;color:var(--ink-3);font-size:11px;margin-bottom:6px;">
+                <span>平均句长 ${cur.avgLen}</span>
+                <span>对白占比 ${cur.dlgRatio}</span>
+              </div>
+              <div style="color:var(--ink-1);">“${cur.sample}”</div>
+            </div>
+          </div>
+
+          <div class="whisper-group">
+            <div class="whisper-title"><span>个人严禁 AI 破绽词表 (${state.bannedWords.length})</span></div>
+            <div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px;">
+              ${state.bannedWords.map(w => `<span class="quiet-chip">${w}</span>`).join("")}
+            </div>
+            <div style="display:flex;gap:6px;">
+              <input id="newBannedInput" placeholder="新增禁用套话词…" style="flex:1;padding:4px 8px;border-radius:5px;background:var(--bg-stage);border:1px solid var(--line-hair);font-size:11.5px;outline:none;" />
+              <button class="action-pill" id="btnAddBanned" type="button">添加</button>
+            </div>
+          </div>
+        `;
+        box.querySelectorAll("[data-pick-style]").forEach(b => {
+          b.addEventListener("click", () => {
+            state.styleIdx = Number(b.getAttribute("data-pick-style"));
+            document.getElementById("btnStyleQuick").textContent = `文风:${STYLE_PROFILES[state.styleIdx].name}`;
+            renderContextMentions();
+            renderRightRail();
+            notify(`已切换文风基因为「${STYLE_PROFILES[state.styleIdx].name}」`);
+          });
+        });
+        document.getElementById("btnAddBanned").addEventListener("click", () => {
+          const v = document.getElementById("newBannedInput").value.trim();
+          if (v) {
+            state.bannedWords.push(v);
+            renderRightRail();
+            notify(`已加入个人禁用词库：${v}`);
+          }
+        });
+        return;
+      }
+
+      if (state.rightMode === "thread") {
+        box.innerHTML = state.threadLogs.map((item, i) => `
+          <div class="thread-log-item">
+            <div style="font-size:12px;font-weight:550;color:var(--accent);">⌘ ${item.cmd}</div>
+            <div style="font-size:12px;color:var(--ink-2);line-height:1.55;">${item.res}</div>
+            ${item.canInsert ? `<div><button class="action-pill" data-reinsert="${i}" type="button">捞回正文末尾</button></div>` : ""}
+          </div>
+        `).join("");
+        box.querySelectorAll("[data-reinsert]").forEach(btn => {
+          btn.addEventListener("click", () => {
+            const log = state.threadLogs[Number(btn.getAttribute("data-reinsert"))];
+            state.extraParas.push(log.rawHtml || log.res);
+            switchStage("prose");
+            renderProseSheet();
+            drawSpectrogram();
+            notify("已从指令历史轨合入正文");
+          });
+        });
+        return;
+      }
+
+      // 3-Gate Audit Tab (Fact + POV / Style Entropy / Platform Sensitive Word)
+      let html = "";
+      if (state.factFixed && state.slopFixed && state.sensitiveFixed) {
+        html += `<div class="whisper-group"><strong style="color:var(--signal-ok);">三门禁全绿净空</strong><div style="font-size:12px;color:var(--ink-2);margin-top:4px;">设定一致性、POV 视角锁、文风 DNA 与平台敏感词均已达标，可一键净稿发布。</div></div>`;
+      }
+      if (!state.factFixed) {
+        html += `
+          <div class="whisper-group">
+            <div class="whisper-title"><span style="color:var(--signal-conflict);">1. 跨章吃书 &amp; POV 越界</span><span>第 2 段</span></div>
+            <div style="font-size:12px;color:var(--ink-2);line-height:1.52;margin-bottom:7px;">老崔左眼已失明、鱼符仅剩右半残片；且在「陆沉 3rd有限视角」下越界写出了老崔内心底牌。</div>
+            <button class="action-pill" id="btnFix1" type="button">展开原位修正</button>
+          </div>
+        `;
+      }
+      if (!state.slopFixed) {
+        html += `
+          <div class="whisper-group">
+            <div class="whisper-title"><span style="color:var(--signal-entropy);">2. 命中个人禁用 AI 套话</span><span>第 3 段</span></div>
+            <div style="font-size:12px;color:var(--ink-2);line-height:1.52;margin-bottom:7px;">连续命中“空气仿佛凝固 / 嘴角勾起弧度 / 不易察觉寒芒”。</div>
+            <button class="action-pill" id="btnFix2" type="button">按冷冽白描洗练</button>
+          </div>
+        `;
+      }
+      if (!state.sensitiveFixed) {
+        html += `
+          <div class="whisper-group">
+            <div class="whisper-title"><span style="color:var(--signal-secret);">3. 平台审核敏感词预警</span><span>第 4 段</span></div>
+            <div style="font-size:12px;color:var(--ink-2);line-height:1.52;margin-bottom:7px;">命中网文后台易卡审词「血滴密谍」，建议脱敏替换为「玄甲暗卫」。</div>
+            <button class="action-pill" id="btnFix3" type="button">一键安全脱敏</button>
+          </div>
+        `;
+      }
+      box.innerHTML = html;
+      const b1 = document.getElementById("btnFix1");
+      if (b1) b1.addEventListener("click", () => { switchStage("prose"); state.openMorph = "fact"; renderProseSheet(); });
+      const b2 = document.getElementById("btnFix2");
+      if (b2) b2.addEventListener("click", () => { switchStage("prose"); state.openMorph = "slop"; renderProseSheet(); });
+      const b3 = document.getElementById("btnFix3");
+      if (b3) b3.addEventListener("click", () => { switchStage("prose"); state.openMorph = "sensitive"; renderProseSheet(); });
+    }
+
+    // =========================================================================
+    // 6. APPEARANCE HEATMAP & RETCON IMPACT RADAR (Stage 03 Subview 2)
+    // =========================================================================
+    function renderHeatmap() {
+      const container = document.getElementById("heatmapRows");
+      container.innerHTML = ENTITIES.map(ent => {
+        const set = new Set(ent.appearances);
+        let cells = "";
+        for (let c = 1; c <= 42; c++) {
+          const on = set.has(c) ? (c === 12 || c === 42 ? "key" : "on") : "";
+          cells += `<span class="h-cell ${on}" title="${ent.name} · Ch.${c}"></span>`;
+        }
+        const lastCh = Math.max(...ent.appearances);
+        const gap = 42 - lastCh;
+        const statusHtml = gap >= 20
+          ? `<span style="color:var(--signal-entropy);font-size:11px;">断档 ${gap} 章未出场</span>`
+          : `<span style="color:var(--ink-3);font-size:11px;" class="tabular">累计 ${ent.appearances.length} 章</span>`;
+        return `
+          <div class="heat-row">
+            <strong style="font-size:12.5px;">${ent.name}</strong>
+            <div class="heat-cells">${cells}</div>
+            <div style="text-align:right;">${statusHtml}</div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    // =========================================================================
+    // 7. CANVASES (Spectrogram, Constellation, Auto-Expanding Time Thread)
+    // =========================================================================
+    function drawSpectrogram() {
+      const c = document.getElementById("spectrogramCanvas");
+      if (!c) return;
+      const r = c.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      const dpr = window.devicePixelRatio || 1;
+      c.width = Math.round(r.width * dpr);
+      c.height = Math.round(r.height * dpr);
+      const ctx = c.getContext("2d");
+      ctx.scale(dpr, dpr);
+
+      const w = r.width, h = r.height;
+      ctx.clearRect(0, 0, w, h);
+      const st = getComputedStyle(document.documentElement);
+      const accent = st.getPropertyValue("--accent").trim();
+      const line = st.getPropertyValue("--line-bezel").trim();
+
+      const list = buildChapterParagraphs().list;
+      const pts = list.map((p, i) => ({ x: 8 + p.tension * (w - 16), y: 62 + i * 92, p, i }));
+
+      ctx.strokeStyle = line;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(w / 2, 28);
+      ctx.lineTo(w / 2, h - 28);
+      ctx.stroke();
+
+      if (pts.length > 1) {
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 0; i < pts.length - 1; i++) {
+          const my = (pts[i].y + pts[i + 1].y) / 2;
+          ctx.bezierCurveTo(pts[i].x, my, pts[i + 1].x, my, pts[i + 1].x, pts[i + 1].y);
+        }
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      }
+      pts.forEach(pt => {
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, pt.i === state.activePara ? 4 : 2.3, 0, Math.PI * 2);
+        ctx.fillStyle = pt.i === state.activePara ? accent : line;
+        ctx.fill();
+      });
+      c.__pts = pts;
+    }
+
+    const nodes = ENTITIES.map((e, i) => ({ ...e, nx: e.x, ny: e.y, phase: i * 1.3 }));
+    let dragNode = null;
+    let hoverNode = null;
+
+    function renderConstellationCard() {
+      const ent = ENTITIES.find(e => e.id === state.selectedEntity) || ENTITIES[0];
+      const s = snapAt(ent, state.scrubCh);
+      document.getElementById("constellationCard").innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px;">
+          <strong style="font-size:14.5px;">${ent.name}</strong>
+          <span style="font-family:var(--font-mono);font-size:11px;color:var(--accent);">${s.tag}</span>
+        </div>
+        <div style="font-size:12px;color:var(--ink-2);line-height:1.58;margin-bottom:8px;">${s.desc}</div>
+        <div style="font-size:11px;color:var(--ink-3);border-top:1px solid var(--line-hair);padding-top:8px;">
+          总计登场 ${ent.appearances.length} 章 · 拖动下方时间轴回溯 1~42 章因果变化
+        </div>
+      `;
+    }
+
+    function animateConstellation(now) {
+      if (state.mode === "constellation" && state.graphSub === "stars") {
+        const c = document.getElementById("constellationCanvas");
+        const r = c.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) {
+          const dpr = window.devicePixelRatio || 1;
+          if (c.width !== Math.round(r.width * dpr) || c.height !== Math.round(r.height * dpr)) {
+            c.width = Math.round(r.width * dpr);
+            c.height = Math.round(r.height * dpr);
+          }
+          const ctx = c.getContext("2d");
+          ctx.save();
+          ctx.scale(dpr, dpr);
+          const w = r.width, h = r.height;
+          ctx.clearRect(0, 0, w, h);
+
+          const st = getComputedStyle(document.documentElement);
+          const ink1 = st.getPropertyValue("--ink-1").trim();
+          const ink2 = st.getPropertyValue("--ink-2").trim();
+          const ink3 = st.getPropertyValue("--ink-3").trim();
+          const accent = st.getPropertyValue("--accent").trim();
+          const ok = st.getPropertyValue("--signal-ok").trim();
+          const conflict = st.getPropertyValue("--signal-conflict").trim();
+          const ring = st.getPropertyValue("--grid-ring").trim();
+
+          [120, 230, 340].forEach(rad => {
+            ctx.strokeStyle = ring;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.arc(w * 0.47, h * 0.5, rad, 0, Math.PI * 2);
+            ctx.stroke();
+          });
+
+          const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+          nodes.forEach(n => {
+            n.px = n.nx * w + (n === dragNode || reduced ? 0 : Math.sin(now * 0.0008 + n.phase) * 3);
+            n.py = n.ny * h + (n === dragNode || reduced ? 0 : Math.cos(now * 0.0007 + n.phase) * 3);
+          });
+
+          const focusId = (hoverNode && hoverNode.id) || state.selectedEntity;
+          const activeEdges = EDGES.filter(e => (e.kind !== "sealed" || state.sealed42) && state.scrubCh >= e.minCh);
+          const connectedIds = new Set([focusId]);
+          activeEdges.forEach(e => {
+            if (e.from === focusId) connectedIds.add(e.to);
+            if (e.to === focusId) connectedIds.add(e.from);
+          });
+
+          activeEdges.forEach(e => {
+            const a = nodes.find(n => n.id === e.from);
+            const b = nodes.find(n => n.id === e.to);
+            if (!a || !b) return;
+            const isRel = e.from === focusId || e.to === focusId;
+            const expired = state.scrubCh > e.maxCh;
+            const mx = (a.px + b.px) / 2, my = (a.py + b.py) / 2 - 20;
+
+            ctx.beginPath();
+            ctx.moveTo(a.px, a.py);
+            ctx.quadraticCurveTo(mx, my, b.px, b.py);
+            ctx.strokeStyle = e.kind === "sealed" ? ok : (e.kind === "conflict" ? conflict : accent);
+            ctx.globalAlpha = isRel ? (expired ? 0.3 : 0.85) : 0.12;
+            ctx.lineWidth = isRel ? 1.8 : 1;
+            if (expired) ctx.setLineDash([4, 4]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.globalAlpha = 1;
+
+            if (isRel) {
+              ctx.font = `500 11px ${st.getPropertyValue("--font-ui")}`;
+              ctx.fillStyle = ink2;
+              ctx.textAlign = "center";
+              ctx.fillText(e.label, mx, my - 5);
+            }
+          });
+
+          nodes.forEach(n => {
+            const isFocus = n.id === focusId;
+            const isNeighbor = connectedIds.has(n.id);
+            const gone = n.id === "shenlao" && state.scrubCh >= 15;
+            const baseR = 7 * n.weight;
+
+            ctx.globalAlpha = isNeighbor ? 1 : 0.24;
+            if (isFocus) {
+              const g = ctx.createRadialGradient(n.px, n.py, 3, n.px, n.py, 32);
+              g.addColorStop(0, "rgba(216, 166, 110, 0.30)");
+              g.addColorStop(1, "transparent");
+              ctx.fillStyle = g;
+              ctx.beginPath();
+              ctx.arc(n.px, n.py, 32, 0, Math.PI * 2);
+              ctx.fill();
+            }
+
+            ctx.beginPath();
+            ctx.arc(n.px, n.py, isFocus ? baseR + 2 : baseR, 0, Math.PI * 2);
+            ctx.fillStyle = gone ? ink3 : accent;
+            ctx.fill();
+
+            ctx.font = `600 12.5px ${st.getPropertyValue("--font-ui")}`;
+            ctx.fillStyle = ink1;
+            ctx.textAlign = "center";
+            ctx.fillText(n.name, n.px, n.py + baseR + 16);
+
+            ctx.font = `500 10.5px ${st.getPropertyValue("--font-mono")}`;
+            ctx.fillStyle = ink3;
+            ctx.fillText(snapAt(n, state.scrubCh).tag, n.px, n.py + baseR + 30);
+            ctx.globalAlpha = 1;
+          });
+          ctx.restore();
+        }
+      }
+      requestAnimationFrame(animateConstellation);
+    }
+
+    function drawTimeline() {
+      const c = document.getElementById("timelineCanvas");
+      if (!c) return;
+      const r = c.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      const dpr = window.devicePixelRatio || 1;
+      c.width = Math.round(r.width * dpr);
+      c.height = Math.round(r.height * dpr);
+      const ctx = c.getContext("2d");
+      ctx.scale(dpr, dpr);
+
+      const w = r.width, h = r.height;
+      ctx.clearRect(0, 0, w, h);
+      const st = getComputedStyle(document.documentElement);
+      const accent = st.getPropertyValue("--accent").trim();
+      const ok = st.getPropertyValue("--signal-ok").trim();
+      const entropy = st.getPropertyValue("--signal-entropy").trim();
+      const bezel = st.getPropertyValue("--line-bezel").trim();
+      const ink3 = st.getPropertyValue("--ink-3").trim();
+
+      const pad = 14, total = 45;
+      const xAt = (ch) => pad + ((ch - 1) / (total - 1)) * (w - pad * 2);
+      const expanded = h > 46;
+
+      if (!expanded) {
+        const cy = h / 2;
+        ctx.strokeStyle = bezel;
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(pad, cy); ctx.lineTo(w - pad, cy); ctx.stroke();
+
+        const px = xAt(state.scrubCh);
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(pad, cy); ctx.lineTo(px, cy); ctx.stroke();
+
+        ctx.fillStyle = accent;
+        ctx.beginPath(); ctx.arc(px, cy, 3.8, 0, Math.PI * 2); ctx.fill();
+      } else {
+        const baseY = h - 18;
+        for (let ch = 1; ch <= total; ch++) {
+          const x = xAt(ch);
+          const maj = ch === 1 || ch % 5 === 0 || ch === 42;
+          ctx.strokeStyle = bezel;
+          ctx.lineWidth = maj ? 1.3 : 1;
+          ctx.beginPath(); ctx.moveTo(x, baseY); ctx.lineTo(x, baseY - (maj ? 9 : 4)); ctx.stroke();
+          if (maj) {
+            ctx.font = `500 9.5px ${st.getPropertyValue("--font-mono")}`;
+            ctx.fillStyle = ink3;
+            ctx.textAlign = "center";
+            ctx.fillText(String(ch).padStart(2, "0"), x, h - 4);
+          }
+        }
+
+        const list = [...ARCS];
+        if (state.sealed42) list.push({ start: 42, end: 45, status: "active" });
+        list.forEach((a, i) => {
+          const x1 = xAt(a.start), x2 = xAt(a.end);
+          ctx.beginPath();
+          ctx.moveTo(x1, baseY - 9);
+          ctx.quadraticCurveTo((x1 + x2) / 2, 10 + i * 6, x2, baseY - 9);
+          ctx.strokeStyle = a.status === "ok" ? ok : (a.status === "overdue" ? entropy : accent);
+          ctx.lineWidth = 1.6;
+          if (a.status === "overdue") ctx.setLineDash([4, 3]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        });
+
+        const px = xAt(state.scrubCh);
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(px, 6); ctx.lineTo(px, baseY + 2); ctx.stroke();
+      }
+      c.__pad = pad;
+      c.__total = total;
+    }
+
+    function setScrubChapter(ch) {
+      const maxAllowed = state.sealed42 ? 42 : 41;
+      const next = Math.max(1, Math.min(maxAllowed, Math.round(ch)));
+      if (next === state.scrubCh) return;
+      state.scrubCh = next;
+      document.getElementById("dockChReadout").textContent = `CH.${String(next).padStart(3, "0")}`;
+      document.getElementById("dockPhaseText").textContent =
+        next < 12 ? "霜华长剑期" : (next < 18 ? "断剑崖鱼符裂损" : (next < 42 ? "左手折脉 · 佩灰隼" : "茶寮鱼符已移交"));
+      renderCodexStream();
+      renderConstellationCard();
+      if (state.mode === "prose" && state.rightMode === "whisper") renderRightRail();
+      drawTimeline();
+    }
+
+    // =========================================================================
+    // 8. STAGE SWITCHING, PUBLISH CLEANER, NATIVE TTS & BINDINGS
+    // =========================================================================
+    function playDuel() {
+      const a = document.getElementById("duelTextA");
+      const b = document.getElementById("duelTextB");
+      a.textContent = ""; b.textContent = "";
+      let ia = 0, ib = 0;
+      clearInterval(window.__duelT);
+      window.__duelT = setInterval(() => {
+        ia = Math.min(DUEL_SAMPLES.A.length, ia + 3);
+        ib = Math.min(DUEL_SAMPLES.B.length, ib + 4);
+        a.textContent = DUEL_SAMPLES.A.slice(0, ia);
+        b.textContent = DUEL_SAMPLES.B.slice(0, ib);
+        if (ia >= DUEL_SAMPLES.A.length && ib >= DUEL_SAMPLES.B.length) clearInterval(window.__duelT);
+      }, 24);
+    }
+
+    const STAGE_ORDER = ["matrix", "prose", "constellation", "duel"];
+    function switchStage(next) {
+      if (state.mode === next) return;
+      const run = () => {
+        state.mode = next;
+        const idx = STAGE_ORDER.indexOf(next);
+        document.getElementById("modeGlider").style.transform = `translateX(${idx * 106}px)`;
+        document.querySelectorAll(".mode-btn").forEach(b => b.classList.toggle("active", b.getAttribute("data-mode") === next));
+        document.getElementById("paneMatrix").classList.toggle("active", next === "matrix");
+        document.getElementById("paneProse").classList.toggle("active", next === "prose");
+        document.getElementById("paneConstellation").classList.toggle("active", next === "constellation");
+        document.getElementById("paneDuel").classList.toggle("active", next === "duel");
+        document.getElementById("selectionPromptBar").classList.remove("open");
+
+        document.getElementById("timeDock").classList.toggle("pinned-open", next === "constellation");
+        setTimeout(drawTimeline, 340);
+
+        if (next === "prose") {
+          renderProseSheet();
+          requestAnimationFrame(drawSpectrogram);
+        } else if (next === "constellation") {
+          renderConstellationCard();
+          renderHeatmap();
+        } else if (next === "duel") {
+          playDuel();
+        }
+      };
+
+      if (document.startViewTransition && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        document.startViewTransition(run);
+      } else {
+        run();
+      }
+    }
+
+    // Build Clean Platform-Formatted Plain Text (2 Full-Width Spaces Indent!)
+    function buildCleanFormattedText() {
+      const paras = [...document.querySelectorAll("#proseSheet .p-editor")]
+        .map(n => (n.textContent || "").trim())
+        .filter(Boolean);
+      const title = (document.querySelector("#proseSheet .ch-title")?.textContent || "第四十二章 风雪夜归茶寮").trim();
+      return title + "\n\n" + paras.map(p => "　　" + p.replace(/"([^"]*)"/g, "“$1”")).join("\n\n");
+    }
+
+    function refreshPublishModal() {
+      const banner = document.getElementById("sensitiveBanner");
+      if (!state.sensitiveFixed) {
+        banner.style.background = "var(--signal-secret-soft)";
+        banner.style.color = "var(--signal-secret)";
+        banner.innerHTML = `
+          <span>检测到 1 处平台易卡审敏感词：「血滴密谍」</span>
+          <button class="action-pill" id="btnQuickDesensitize" type="button">一键脱敏为「玄甲暗卫」</button>
+        `;
+      } else {
+        banner.style.background = "var(--signal-ok-soft)";
+        banner.style.color = "var(--signal-ok)";
+        banner.innerHTML = `<span>本地平台敏感词库扫描通过（0 涉审风险词）</span><span>可安全直发</span>`;
+      }
+      document.getElementById("publishCleanPreview").textContent = buildCleanFormattedText();
+      const qd = document.getElementById("btnQuickDesensitize");
+      if (qd) qd.addEventListener("click", () => {
+        state.sensitiveFixed = true;
+        renderProseSheet();
+        renderRightRail();
+        refreshPublishModal();
+        notify("已完成敏感词安全替换并重新排版");
+      });
+    }
+
+    // Wire Matrix Jump & Braindump
+    document.getElementById("btnCrystallizeArc").addEventListener("click", () => {
+      notify("已根据脑洞更新第二卷「起·承·转·合」四段式卷纲与悬念钩子");
+    });
+    document.querySelectorAll("[data-jump-ch]").forEach(tr => {
+      tr.addEventListener("click", () => {
+        const ch = Number(tr.getAttribute("data-jump-ch"));
+        state.chapter = ch;
+        document.querySelectorAll("#chapterList .ch-row").forEach(r => r.classList.toggle("active", Number(r.getAttribute("data-ch")) === ch));
+        switchStage("prose");
+        notify(`已从剧情矩阵切入第 ${ch} 章写作舞台`);
+      });
+    });
+
+    // Wire POV Lock, Split View, Dialogue Focus, Audit Lens
+    document.getElementById("btnPovLock").addEventListener("click", (e) => {
+      state.povIdx = (state.povIdx + 1) % POV_OPTIONS.length;
+      e.currentTarget.textContent = `POV 锁：${POV_OPTIONS[state.povIdx]}`;
+      renderProseSheet();
+      notify(`本章视角已锁定为：${POV_OPTIONS[state.povIdx]}`);
+    });
+
+    document.getElementById("btnSplitViewToggle").addEventListener("click", (e) => {
+      state.splitOn = !state.splitOn;
+      document.getElementById("splitEditorDeck").classList.toggle("split-on", state.splitOn);
+      e.currentTarget.classList.toggle("active-toggle", state.splitOn);
+      if (state.splitOn) renderReferencePane();
+      setTimeout(drawSpectrogram, 320);
+    });
+
+    document.getElementById("btnCloseSplit").addEventListener("click", () => {
+      state.splitOn = false;
+      document.getElementById("splitEditorDeck").classList.remove("split-on");
+      document.getElementById("btnSplitViewToggle").classList.remove("active-toggle");
+    });
+
+    document.getElementById("refSourceSelect").addEventListener("change", (e) => {
+      state.refSource = e.target.value;
+      renderReferencePane();
+    });
+
+    document.getElementById("btnDialogueFocus").addEventListener("click", (e) => {
+      state.dialogueFocus = !state.dialogueFocus;
+      e.currentTarget.classList.toggle("active-toggle", state.dialogueFocus);
+      renderProseSheet();
+      notify(state.dialogueFocus ? "对白聚焦已开启：叙述压灰，仅高亮角色台词" : "已恢复全文正常显示");
+    });
+
+    document.getElementById("btnAuditLensToggle").addEventListener("click", (e) => {
+      state.auditLens = !state.auditLens;
+      e.currentTarget.classList.toggle("active-toggle", state.auditLens);
+      state.rightMode = state.auditLens ? "audit" : "whisper";
+      document.querySelectorAll(".rmode-btn").forEach(b => b.classList.toggle("active", b.getAttribute("data-rmode") === state.rightMode));
+      renderProseSheet();
+      renderRightRail();
+    });
+
+    // Native macOS Web Speech TTS Proofreading!
+    let speaking = false;
+    document.getElementById("btnTtsListen").addEventListener("click", (e) => {
+      if (!("speechSynthesis" in window)) {
+        notify("当前浏览器环境不支持原生语音合成");
+        return;
+      }
+      if (speaking) {
+        window.speechSynthesis.cancel();
+        speaking = false;
+        e.currentTarget.classList.remove("active-toggle");
+        e.currentTarget.textContent = "听稿";
+        return;
+      }
+      const text = [...document.querySelectorAll("#proseSheet .p-editor")].map(n => n.textContent).join("。");
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = "zh-CN";
+      utter.rate = 1.08;
+      utter.onend = () => {
+        speaking = false;
+        e.currentTarget.classList.remove("active-toggle");
+        e.currentTarget.textContent = "听稿";
+      };
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(utter);
+      speaking = true;
+      e.currentTarget.classList.add("active-toggle");
+      e.currentTarget.textContent = "停止听稿";
+      notify("正在调用系统原生语音朗读本章（最易听出拗口病句）");
+    });
+
+    // Publish Modal & Clipboard Copy
+    const pubModal = document.getElementById("publishModal");
+    if (!("closedBy" in HTMLDialogElement.prototype)) {
+      pubModal.addEventListener("click", (e) => { if (e.target === pubModal) pubModal.close(); });
+    }
+    document.getElementById("btnOpenPublishModal").addEventListener("click", () => {
+      refreshPublishModal();
+      pubModal.showModal();
+    });
+    document.getElementById("btnClosePublish").addEventListener("click", () => pubModal.close());
+    document.getElementById("btnCancelPublish").addEventListener("click", () => pubModal.close());
+    document.querySelectorAll("[data-plat]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("[data-plat]").forEach(b => {
+          b.style.borderColor = b === btn ? "var(--accent)" : "";
+          b.style.color = b === btn ? "var(--accent)" : "";
+        });
+        if (btn.getAttribute("data-plat") === "epub") {
+          notify("生产版将直接通过 Rust 本地编译生成标准 .docx 与 .epub 电子书");
+        } else {
+          refreshPublishModal();
+        }
+      });
+    });
+    document.getElementById("btnCopyCleanText").addEventListener("click", async () => {
+      const txt = buildCleanFormattedText();
+      try {
+        await navigator.clipboard.writeText(txt);
+        pubModal.close();
+        notify("纯净排版稿已复制到剪贴板！可直接切去起点/番茄后台 Cmd+V 粘贴");
+      } catch {
+        pubModal.close();
+        notify("已生成段首两全角空格纯净稿");
+      }
+    });
+
+    // Graph Subview & Retcon Radar
+    document.querySelectorAll("[data-gsub]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        state.graphSub = btn.getAttribute("data-gsub");
+        document.querySelectorAll("[data-gsub]").forEach(b => b.classList.toggle("active", b === btn));
+        const stars = state.graphSub === "stars";
+        document.getElementById("constellationCanvas").style.display = stars ? "block" : "none";
+        document.getElementById("constellationCard").style.display = stars ? "block" : "none";
+        document.getElementById("heatmapPanel").classList.toggle("active", !stars);
+        if (!stars) renderHeatmap();
+      });
+    });
+
+    document.getElementById("btnSimulateRetcon").addEventListener("click", () => {
+      document.getElementById("retconResultBox").innerHTML = `
+        <div style="padding:10px 12px;border-radius:8px;background:var(--bg-rail);border-left:2px solid var(--accent);color:var(--ink-1);">
+          <strong>Rust 引用索引扫描完毕（耗时 1.2ms）：共定位 6 个历史章节、11 处正文与伏笔引用需同步：</strong>
+          <div style="margin-top:6px;color:var(--ink-2);">
+            • <strong>Ch.07《暗格拾遗》第 14 段</strong>：“青铜鱼符冷光微闪” → 待联动替换<br/>
+            • <strong>Ch.12《断剑崖之约》第 08 段</strong>：“青铜鱼符左半枚崩碎” → 待联动替换<br/>
+            • <strong>Ch.42《风雪夜归茶寮》第 02、04 段</strong>：当前活跃草稿 2 处引用
+          </div>
+        </div>
+      `;
+    });
+
+    // Omni-Director Bar & Inline Selection Events
+    const directorInput = document.getElementById("directorInput");
+    const directorZone = document.getElementById("omniDirectorZone");
+    directorInput.addEventListener("focus", () => directorZone.classList.add("focused"));
+    document.addEventListener("pointerdown", (e) => {
+      if (!e.target.closest("#omniDirectorZone")) directorZone.classList.remove("focused");
+    });
+
+    document.getElementById("omniComposerForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const val = directorInput.value.trim();
+      if (!val) { directorZone.classList.add("focused"); directorInput.focus(); return; }
+      executeDirectorCommand(val);
+      directorInput.value = "";
+    });
+
+    document.querySelectorAll("[data-quick-cmd]").forEach(chip => {
+      chip.addEventListener("click", () => executeDirectorCommand(chip.getAttribute("data-quick-cmd")));
+    });
+
+    document.getElementById("btnAddMention").addEventListener("click", () => {
+      const pool = ["陆沉·左手折脉", "沈老·Ch.15鬼市遗言", "第二卷总纲"];
+      const next = pool.find(p => !state.mentions.includes(p));
+      if (next) { state.mentions.push(next); renderContextMentions(); directorInput.focus(); }
+      else notify("核心设定已全部挂载");
+    });
+
+    document.getElementById("btnStyleQuick").addEventListener("click", () => {
+      state.rightMode = "styledna";
+      document.querySelectorAll(".rmode-btn").forEach(b => b.classList.toggle("active", b.getAttribute("data-rmode") === "styledna"));
+      renderRightRail();
+    });
+
+    document.getElementById("btnCycleModel").addEventListener("click", (e) => {
+      state.modelIdx = (state.modelIdx + 1) % state.models.length;
+      e.currentTarget.textContent = state.models[state.modelIdx];
+      notify(`主力写作模型已切换为 ${state.models[state.modelIdx]}`);
+    });
+
+    document.getElementById("btnDismissProposal").addEventListener("click", () => {
+      document.getElementById("directorDrawer").classList.remove("open");
+    });
+    document.getElementById("btnSendProposalDuel").addEventListener("click", () => {
+      document.getElementById("directorDrawer").classList.remove("open");
+      switchStage("duel");
+    });
+    document.getElementById("btnInsertProposal").addEventListener("click", () => {
+      document.getElementById("directorDrawer").classList.remove("open");
+      if (state.pendingActionKind === "fix_p2") {
+        state.customP2 = state.pendingProposal;
+        state.factFixed = true;
+        renderProseSheet(); renderRightRail(); drawSpectrogram();
+        notify("已替换第 2 段并消除吃书与 POV 越界");
+      } else if (state.pendingActionKind === "query") {
+        state.rightMode = "thread";
+        document.querySelectorAll(".rmode-btn").forEach(b => b.classList.toggle("active", b.getAttribute("data-rmode") === "thread"));
+        renderRightRail();
+      } else {
+        state.chapter = 42;
+        state.extraParas.push(state.pendingProposal);
+        renderProseSheet(); drawSpectrogram();
+        const vp = document.getElementById("proseViewport");
+        vp.scrollTo({ top: vp.scrollHeight, behavior: "smooth" });
+        notify("推演段落已合入正文末尾");
+      }
+    });
+
+    // Selection Inline Bar
+    let lastSelectedParaIdx = 1;
+    let lastSelectedText = "";
+    document.addEventListener("selectionchange", () => {
+      const bar = document.getElementById("selectionPromptBar");
+      if (document.activeElement === document.getElementById("selInlineInput")) return;
+      if (state.mode !== "prose") { bar.classList.remove("open"); return; }
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !sel.toString().trim()) { bar.classList.remove("open"); return; }
+      const anchorEl = sel.anchorNode && (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement);
+      const pEdit = anchorEl && anchorEl.closest("[data-pedit]");
+      if (!pEdit) { bar.classList.remove("open"); return; }
+      lastSelectedParaIdx = Number(pEdit.getAttribute("data-pedit"));
+      lastSelectedText = sel.toString().trim();
+      const rect = sel.getRangeAt(0).getBoundingClientRect();
+      if (!rect.width) return;
+      bar.style.left = Math.max(230, Math.min(window.innerWidth - 230, rect.left + rect.width / 2)) + "px";
+      bar.style.top = Math.max(54, rect.top - 46) + "px";
+      bar.classList.add("open");
+    });
+
+    document.getElementById("btnSelFiveSense").addEventListener("click", () => {
+      document.getElementById("selectionPromptBar").classList.remove("open");
+      executeDirectorCommand("五感扩写（Describe）：强化北境风雪茶寮的听觉、触觉与炭火气味");
+    });
+    document.getElementById("btnSelDeSlop").addEventListener("click", () => {
+      document.getElementById("selectionPromptBar").classList.remove("open");
+      state.openMorph = "slop";
+      renderProseSheet();
+    });
+    document.getElementById("btnSelToScrap").addEventListener("click", () => {
+      document.getElementById("selectionPromptBar").classList.remove("open");
+      if (lastSelectedText) {
+        state.scraps.unshift(`【废稿片段 · Ch.${state.chapter} 摘录】${lastSelectedText}`);
+        state.splitOn = true;
+        state.refSource = "scrapyard";
+        document.getElementById("refSourceSelect").value = "scrapyard";
+        document.getElementById("splitEditorDeck").classList.add("split-on");
+        document.getElementById("btnSplitViewToggle").classList.add("active-toggle");
+        renderReferencePane();
+        notify("已收入左侧「废稿回收站」，随时可复用");
+      }
+    });
+
+    document.getElementById("selectionPromptBar").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const inp = document.getElementById("selInlineInput");
+      const val = inp.value.trim();
+      if (!val) return;
+      document.getElementById("selectionPromptBar").classList.remove("open");
+      inp.value = "";
+      const ed = document.querySelector(`[data-pedit="${lastSelectedParaIdx}"]`);
+      if (ed) {
+        ed.innerHTML = `老崔擦碗的手停在半空，灰布遮住的左眼朝向暗处，仅剩的右眼顺着茶雾锁死那半枚残符——（已按「${val}」精修）。`;
+        if (lastSelectedParaIdx === 1) state.factFixed = true;
+        updateAuditDot(); renderRightRail();
+        notify(`已按「${val}」原位改写第 ${lastSelectedParaIdx + 1} 段`);
+      }
+    });
+
+    // Standard Nav & Modals
+    document.querySelectorAll(".mode-btn").forEach(b => b.addEventListener("click", () => switchStage(b.getAttribute("data-mode"))));
+    document.getElementById("btnMemorySummaryToast").addEventListener("click", () => {
+      notify("三级记忆镜：卷一摘要(600字) + Ch.37~41 逐章浓缩摘要 + Ch.41 结尾原文已自动装填");
+    });
+
+    document.getElementById("btnToggleBeatDeck").addEventListener("click", (e) => {
+      state.beatsExpanded = !state.beatsExpanded;
+      document.getElementById("beatWhisperBar").classList.toggle("expanded", state.beatsExpanded);
+      e.currentTarget.classList.toggle("active-toggle", state.beatsExpanded);
+      requestAnimationFrame(drawSpectrogram);
+    });
+
+    document.querySelectorAll(".rmode-btn").forEach(b => {
+      b.addEventListener("click", () => {
+        state.rightMode = b.getAttribute("data-rmode");
+        document.querySelectorAll(".rmode-btn").forEach(x => x.classList.toggle("active", x === b));
+        renderRightRail();
+      });
+    });
+
+    document.querySelectorAll("#chapterList .ch-row").forEach(row => {
+      row.addEventListener("click", () => {
+        document.querySelectorAll("#chapterList .ch-row").forEach(r => r.classList.remove("active"));
+        row.classList.add("active");
+        state.chapter = Number(row.getAttribute("data-ch"));
+        state.openMorph = null;
+        if (state.mode !== "prose") switchStage("prose");
+        else { renderProseSheet(); drawSpectrogram(); }
+      });
+    });
+
+    document.getElementById("btnReplayDuel").addEventListener("click", playDuel);
+    document.querySelectorAll("[data-pick-duel]").forEach(b => {
+      b.addEventListener("click", () => {
+        const k = b.getAttribute("data-pick-duel");
+        state.p4Text = DUEL_SAMPLES[k];
+        state.sensitiveFixed = true;
+        state.chapter = 42;
+        switchStage("prose");
+        notify(`已合入版本 ${k}`);
+      });
+    });
+
+    document.getElementById("spectrogramCanvas").addEventListener("click", (e) => {
+      const pts = e.currentTarget.__pts;
+      if (!pts) return;
+      const y = e.clientY - e.currentTarget.getBoundingClientRect().top;
+      let best = pts[0];
+      for (const p of pts) if (Math.abs(p.y - y) < Math.abs(best.y - y)) best = p;
+      if (best) {
+        state.activePara = best.i;
+        drawSpectrogram();
+        const ed = document.querySelector(`[data-pedit="${best.i}"]`);
+        if (ed) ed.focus();
+      }
+    });
+
+    const cc = document.getElementById("constellationCanvas");
+    cc.addEventListener("pointerdown", (e) => {
+      const r = cc.getBoundingClientRect();
+      const hit = nodes.find(n => Math.hypot((n.px || 0) - (e.clientX - r.left), (n.py || 0) - (e.clientY - r.top)) < 24);
+      if (hit) {
+        dragNode = hit; state.selectedEntity = hit.id;
+        renderCodexStream(); renderConstellationCard();
+        cc.setPointerCapture(e.pointerId);
+      }
+    });
+    cc.addEventListener("pointermove", (e) => {
+      const r = cc.getBoundingClientRect();
+      const mx = e.clientX - r.left, my = e.clientY - r.top;
+      if (dragNode) {
+        dragNode.nx = Math.max(0.08, Math.min(0.88, mx / r.width));
+        dragNode.ny = Math.max(0.12, Math.min(0.88, my / r.height));
+      } else {
+        hoverNode = nodes.find(n => Math.hypot((n.px || 0) - mx, (n.py || 0) - my) < 24) || null;
+      }
+    });
+    cc.addEventListener("lostpointercapture", () => { dragNode = null; });
+
+    const dock = document.getElementById("timeDock");
+    dock.addEventListener("transitionend", drawTimeline);
+    const tc = document.getElementById("timelineCanvas");
+    let isScrubbing = false;
+    function scrubAt(e) {
+      const r = tc.getBoundingClientRect();
+      const pad = tc.__pad || 14;
+      const ratio = Math.max(0, Math.min(1, (e.clientX - r.left - pad) / (r.width - pad * 2)));
+      setScrubChapter(1 + ratio * ((tc.__total || 45) - 1));
+    }
+    tc.addEventListener("pointerdown", (e) => { isScrubbing = true; tc.setPointerCapture(e.pointerId); scrubAt(e); });
+    tc.addEventListener("pointermove", (e) => { if (isScrubbing) scrubAt(e); });
+    tc.addEventListener("lostpointercapture", () => { isScrubbing = false; });
+
+    document.getElementById("btnThemeMode").addEventListener("click", () => {
+      const root = document.documentElement;
+      const next = root.getAttribute("data-theme") === "obsidian" ? "platinum" : "obsidian";
+      root.setAttribute("data-theme", next);
+      document.getElementById("themeBtnLabel").textContent = next === "obsidian" ? "铂金" : "石墨";
+      drawSpectrogram(); drawTimeline();
+    });
+
+    document.getElementById("btnZenMode").addEventListener("click", (e) => {
+      state.zen = !state.zen;
+      document.getElementById("workspaceDeck").classList.toggle("zen", state.zen);
+      e.currentTarget.classList.toggle("active-toggle", state.zen);
+      setTimeout(() => { drawSpectrogram(); drawTimeline(); }, 370);
+    });
+
+    const sealModal = document.getElementById("sealModal");
+    if (!("closedBy" in HTMLDialogElement.prototype)) {
+      sealModal.addEventListener("click", (e) => { if (e.target === sealModal) sealModal.close(); });
+    }
+    document.getElementById("btnOpenSealModal").addEventListener("click", () => {
+      const b = document.getElementById("sealStatusBanner");
+      const clean = state.factFixed && state.slopFixed && state.sensitiveFixed;
+      b.style.background = clean ? "var(--signal-ok-soft)" : "var(--signal-entropy-soft)";
+      b.style.color = clean ? "var(--signal-ok)" : "var(--signal-entropy)";
+      b.textContent = clean
+        ? "三门禁终检全绿：0 跨章吃书 · 0 POV 越界 · 0 涉审敏感词"
+        : "提示：尚有温和审校建议未处理，你仍可作为主创直接封章。";
+      sealModal.showModal();
+    });
+    document.getElementById("btnCloseSealModal").addEventListener("click", () => sealModal.close());
+    document.getElementById("btnCancelSealModal").addEventListener("click", () => sealModal.close());
+    document.getElementById("btnConfirmSealModal").addEventListener("click", () => {
+      if (document.getElementById("chkCommitYufu").checked) {
+        const yufu = ENTITIES.find(e => e.id === "yufu");
+        if (!yufu.states.some(s => s.ch === 42)) {
+          yufu.states.push({ ch: 42, tag: "Ch.42 移交老崔", desc: "右半枚残片已交望江茶寮崔掌柜核验暗记。" });
+        }
+      }
+      state.sealed42 = true; state.maxCh = 42; state.selectedEntity = "yufu";
+      setScrubChapter(42);
+      document.getElementById("sealBtnText").textContent = "已封章";
+      sealModal.close();
+      state.graphSub = "stars";
+      switchStage("constellation");
+      notify("第 42 章已封存 · 120 字章摘要已并入三级记忆镜，星图新因果已点亮");
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "1") { e.preventDefault(); switchStage("matrix"); }
+      if ((e.metaKey || e.ctrlKey) && e.key === "2") { e.preventDefault(); switchStage("prose"); }
+      if ((e.metaKey || e.ctrlKey) && e.key === "3") { e.preventDefault(); switchStage("constellation"); }
+      if ((e.metaKey || e.ctrlKey) && e.key === "4") { e.preventDefault(); switchStage("duel"); }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (state.mode !== "prose") switchStage("prose");
+        directorZone.classList.add("focused");
+        directorInput.focus();
+      }
+      if (e.key === "Escape") {
+        if (document.getElementById("directorDrawer").classList.contains("open")) {
+          document.getElementById("directorDrawer").classList.remove("open"); return;
+        }
+        if (directorZone.classList.contains("focused")) {
+          directorZone.classList.remove("focused"); directorInput.blur(); return;
+        }
+        if (state.openMorph) { state.openMorph = null; renderProseSheet(); }
+      }
+      if (e.key === "Enter" && !e.shiftKey && document.getElementById("directorDrawer").classList.contains("open") && document.activeElement !== directorInput) {
+        e.preventDefault();
+        document.getElementById("btnInsertProposal").click();
+      }
+      if (state.openMorph && e.key === "Tab") {
+        e.preventDefault();
+        const btn = document.querySelector("[data-accept-morph]");
+        if (btn) btn.click();
+      }
+    });
+
+    window.addEventListener("resize", () => { drawSpectrogram(); drawTimeline(); });
+
+    // Boot
+    renderContextMentions();
+    renderCodexStream();
+    renderProseSheet();
+    renderRightRail();
+    renderConstellationCard();
+    requestAnimationFrame(() => {
+      drawSpectrogram();
+      drawTimeline();
+      requestAnimationFrame(animateConstellation);
+    });
+  </script>
+</body>
+</html>

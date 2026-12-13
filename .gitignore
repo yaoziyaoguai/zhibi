@@ -1,0 +1,11 @@
+node_modules/
+dist/
+out/
+coverage/
+.DS_Store
+.project-workflow/
+.zhibi/state.db
+.zhibi/state.db-wal
+.zhibi/state.db-shm
+*.corrupt-*.bak
+*.tmp-*

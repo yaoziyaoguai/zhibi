@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "paths": {
+    "packages/": "核心深模块引擎与跨进程契约 (@zhibi/engine)",
+    "apps/": "Electron 桌面工作台壳层与 React/CM6 界面 (@zhibi/desktop)",
+    "docs/": "当前状态记录、架构宪章与归档交互原型",
+    "README.md": "安装、启动与验证说明",
+    "AGENTS.md": "项目协作约束与当前记录入口",
+    "devco-repository.json": "仓库增量维护与归属规则",
+    ".gitignore": "本地生成物与运行库忽略规则",
+    "package.json": "工作区根脚本与引擎约束",
+    "pnpm-workspace.yaml": "Monorepo 包工作区声明",
+    "pnpm-lock.yaml": "精确依赖锁文件",
+    "tsconfig.base.json": "严格 TypeScript 公共编译配置",
+    "zhibi_architecture_audit.md": "前序架构对抗审计历史记录"
+  },
+  "required": [
+    "README.md",
+    "AGENTS.md",
+    "docs/CURRENT.md",
+    "docs/architecture/HARNESS_ARCHITECTURE.md"
+  ],
+  "links": [
+    "README.md",
+    "AGENTS.md",
+    "docs/CURRENT.md"
+  ],
+  "check_anchors": true,
+  "updates": [],
+  "ignore": [
+    ".project-workflow/",
+    "node_modules/"
+  ]
+}

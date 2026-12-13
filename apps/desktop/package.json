@@ -1,0 +1,31 @@
+{
+  "name": "@zhibi/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/main/index.js",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "build": "pnpm --filter @zhibi/book build && pnpm --filter @zhibi/narrative build && pnpm --filter @zhibi/cloud build && pnpm --filter @zhibi/engine build && node scripts/build.mjs",
+    "test": "vitest run",
+    "start": "electron ./dist/main/index.js"
+  },
+  "dependencies": {
+    "@codemirror/collab": "^6.1.1",
+    "@codemirror/commands": "^6.8.1",
+    "@codemirror/state": "^6.5.2",
+    "@codemirror/view": "^6.36.5",
+    "@zhibi/book": "workspace:*",
+    "@zhibi/cloud": "workspace:*",
+    "@zhibi/engine": "workspace:*",
+    "@zhibi/narrative": "workspace:*",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@electron/rebuild": "^4.2.1",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "electron": "^45.7.0"
+  }
+}

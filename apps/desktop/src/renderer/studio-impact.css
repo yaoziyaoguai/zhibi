@@ -1,0 +1,37 @@
+.impact-actions { flex-wrap: wrap; gap: 3px; }
+.impact-actions > .zstudio-link { color: var(--accent); white-space: nowrap; }
+.impact-preview {
+  width: min(810px, 92vw);
+  max-height: 86vh;
+  padding: 22px 26px;
+  color: var(--ink-1);
+  font: 14px/1.55 var(--font-ui);
+  text-transform: none;
+  letter-spacing: normal;
+  border: 1px solid var(--line-bezel);
+  border-radius: 12px;
+  background: var(--bg-stage);
+}
+.impact-preview[open] { display: flex; flex-direction: column; gap: 16px; }
+.impact-preview::backdrop { background: rgb(0 0 0 / 55%); }
+.impact-preview header, .impact-preview form, .impact-links {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+.impact-preview h2 { font-size: 20px; margin: 0; }
+.impact-preview form { align-items: flex-end; }
+.impact-preview label { display: grid; flex: 1; min-width: 0; gap: 5px; color: var(--ink-2); font-size: 12px; }
+.impact-preview .text-input { min-width: 0; width: 100%; color: var(--ink-1); }
+.impact-preview select:focus-visible { outline: 2px solid var(--line-focus); }
+.impact-report { overflow-y: auto; scrollbar-width: thin; padding-right: 6px; }
+.impact-report header strong { flex: none; font-weight: 500; color: var(--ink-2); }
+.impact-report header button { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; color: var(--accent); }
+.impact-report h3 { margin: 14px 0 0; padding: 7px 10px; background: var(--bg-elevated); font-size: 14px; }
+.impact-report article {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px 12px;
+  padding: 12px 10px; border-bottom: 1px solid var(--line-hair); overflow-wrap: anywhere;
+}
+.impact-evidence { color: var(--ink-3); font-size: 12px; }
+.impact-evidence span { color: var(--accent); margin-right: 12px; }
+.impact-report [data-direct="false"] span { color: var(--ink-2); }
+.impact-report blockquote { grid-column: 1; margin: 0; font: 16px/1.65 "Songti SC", serif; color: var(--ink-prose); }
+.impact-links { grid-row: 1 / 3; grid-column: 2; }

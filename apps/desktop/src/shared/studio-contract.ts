@@ -1,0 +1,385 @@
+import type { BookPoint, BookPovSpec, BookQuoteRef } from "@zhibi/book/client";
+import type { CreativeLens, DiscussionExpertise } from "./creative-lenses.js";
+
+export interface ExactSpan {
+  readonly from: number;
+  readonly to: number;
+  readonly quote: string;
+  readonly prefix: string;
+  readonly suffix: string;
+}
+
+export interface OfficialTarget {
+  readonly kind: "chapter";
+  readonly chapterId: string;
+  readonly title: string;
+  readonly fileHashHex: string;
+  readonly checkoutToken: string;
+  readonly editSessionId: string;
+  readonly editSeq: number;
+  readonly span: ExactSpan | null;
+  readonly cursor?: number;
+}
+
+export interface AppendTarget {
+  readonly kind: "append";
+  readonly volumeId: string;
+  readonly volumeTitle: string;
+  readonly title: string;
+  readonly authorTitle?: true;
+  readonly previous: { readonly chapterId: string; readonly title: string; readonly fileHashHex: string; readonly checkoutToken: string } | null;
+}
+
+export type WritingTarget = OfficialTarget | AppendTarget;
+export type StudioIntent = "discuss" | "draft" | "revise" | "review";
+export type ReviewMode = "blind" | "continuity" | "facts";
+export const polishLabels = { dialogue: "对白精修", senses: "五感扩写", plain: "去套话", style: "个人文风" } as const;
+export type Polish = keyof typeof polishLabels;
+
+export interface SceneChoice {
+  readonly pov?: BookPovSpec | null;
+  readonly worldAsOf?: BookPoint;
+  readonly styleId?: string;
+}
+
+export interface CandidateRef { readonly id: string; readonly version: number }
+export interface DecisionRef { readonly topicId: string; readonly id: string; readonly version: number }
+
+export interface PlotLine {
+  readonly name: string;
+  readonly relation: string;
+  readonly choice: string;
+  readonly consequence: string;
+}
+
+export interface PlotChapter {
+  readonly title: string;
+  readonly lines: readonly PlotLine[];
+  readonly meeting: string;
+  readonly seed: string;
+  readonly scenes: readonly string[];
+}
+
+export interface AuthorPremise {
+  readonly topicId: string;
+  readonly messageId: string;
+  readonly text: string;
+}
+
+export interface VoiceSample {
+  readonly text: string;
+  readonly technique: string;
+}
+
+// 只提取明确、成对引用的原句。选用哪个样段仍需作者在读到的那一侧确认。
+export function quotedLine(instruction: string) {
+  const match = /(?:^|(?<=[，,。！!?？；;\s]))(?:请|要|必须|务必)?(?:逐字|原样)?保留[：: ]*(?:“([^”\n]+)”|「([^」\n]+)」|‘([^’\n]+)’|『([^』\n]+)』|"([^"\n]+)")/u.exec(instruction);
+  if (!match) return;
+  return { keep: match.slice(1).find((part) => part !== undefined)!, start: match.index, end: match.index + match[0].length };
+}
+
+export function voiceFeedback(text: string) {
+  const choice = /^(?:请)?(?:用|选|采用|按)\s*(?:第?([一二12])(?:种写法|版|段)|([AB])(?:\s*版)?)(?:[。！,，\s]+|$)/iu.exec(text.trim());
+  const side = choice ? (/[一1A]/iu.test(choice[1] ?? choice[2]!) ? 0 : 1) : undefined;
+  const rest = text.trim().slice(choice?.[0].length ?? 0);
+  const line = quotedLine(rest);
+  const preference = line ? rest.slice(0, line.start).trimEnd().replace(/[，,]$/u, "") + rest.slice(line.end).replace(/^[。！,，\s]+/u, "") : rest;
+  return { side, keep: line?.keep, preference };
+}
+
+export interface ChapterBrief {
+  readonly change: string;
+  readonly cost: string;
+  readonly visible: string;
+  readonly preference: string;
+  readonly keep: string;
+  readonly sample?: { readonly messageId: string; readonly index: 0 | 1 };
+}
+
+export interface BriefRevision extends ChapterBrief {
+  readonly version: number;
+  readonly target: WritingTarget;
+  readonly decisions: readonly DecisionRef[];
+  readonly premises: readonly AuthorPremise[];
+}
+
+export type DecisionDestination = Pick<OfficialTarget, "kind" | "chapterId"> |
+  (Pick<AppendTarget, "kind" | "volumeId"> & { readonly previous: { readonly chapterId: string } | null });
+
+export function sameRefs(a: readonly DecisionRef[], b: readonly DecisionRef[]) {
+  return a.length === b.length && a.every((ref, i) => b[i]?.topicId === ref.topicId && sameCandidate(ref, b[i]!));
+}
+
+export function currentBrief(topic: StudioTopic, target: DecisionDestination | null, decisions: readonly DecisionRef[]) {
+  return topic.briefs?.findLast((item) => sameChapter(item.target, target) && sameRefs(item.decisions, decisions));
+}
+
+export function sameChapter(a: DecisionDestination | null, b: DecisionDestination | null): boolean {
+  if (a === null || b === null) return a === b;
+  if (a.kind === "chapter") return b.kind === "chapter" && a.chapterId === b.chapterId;
+  return b.kind === "append" && a.volumeId === b.volumeId && a.previous?.chapterId === b.previous?.chapterId;
+}
+
+export interface DirectionOption {
+  readonly sceneSources?: readonly (readonly string[])[];
+  readonly plot?: PlotChapter;
+  readonly id: string;
+  readonly title: string;
+  readonly consequence: string;
+  readonly scenes: readonly string[];
+  readonly clue?: string;
+  readonly secret?: string;
+}
+
+export interface StudioMessage {
+  readonly samples?: readonly VoiceSample[];
+  readonly id: string;
+  readonly role: "author" | "assistant";
+  readonly text: string;
+  readonly expertise?: DiscussionExpertise;
+  readonly replyTo?: string;
+  readonly restricted?: true;
+  readonly premiseEdit?: string | null;
+  readonly premises?: readonly AuthorPremise[];
+  readonly outline?: string;
+  readonly options: readonly DirectionOption[];
+  readonly target: WritingTarget | null;
+}
+
+export interface StudioDecision {
+  readonly ref: DecisionRef;
+  readonly option: DirectionOption;
+  readonly messageId: string;
+  readonly target: WritingTarget | null;
+}
+
+export interface StudioMaterial {
+  readonly handoff?: "tail" | "fact";
+  readonly key: string;
+  readonly label: string;
+  readonly text: string;
+  readonly source: (BookQuoteRef & { readonly fileHashHex: string }) | null;
+  readonly sourceOffset?: number;
+  readonly removable: boolean;
+}
+
+export interface StudioTaskInput {
+  readonly audition?: true;
+  readonly continuation?: true;
+  readonly pickup?: string;
+  readonly expectedRevision: number;
+  readonly intent: StudioIntent;
+  readonly instruction: string;
+  readonly target: WritingTarget | null;
+  readonly profileId: string;
+  readonly profileVersion?: number;
+  readonly decisions: readonly DecisionRef[];
+  readonly candidate?: CandidateRef;
+  readonly parents?: readonly CandidateRef[];
+  readonly span?: ExactSpan;
+  readonly opinionId?: string;
+  readonly reviewMode?: ReviewMode;
+  readonly messageId?: string;
+  readonly optionMessageId?: string;
+  readonly lenses?: readonly CreativeLens[];
+  readonly scene?: SceneChoice;
+  readonly omitted?: readonly string[];
+  readonly sources?: readonly (BookQuoteRef & { readonly fileHashHex: string })[];
+  readonly reviewedMaterials?: readonly string[];
+  readonly allowDraft?: boolean;
+  readonly polish?: Polish;
+  readonly matrix?: true;
+  readonly useCurrent?: true;
+  readonly contextId?: string;
+  readonly restricted?: true;
+}
+
+export interface StudioTask extends StudioTaskInput {
+  readonly briefVersion?: number;
+  readonly keep?: string;
+  readonly premises?: readonly AuthorPremise[];
+  readonly selection?: { readonly decisions: readonly DecisionRef[]; readonly materials: readonly StudioMaterial[] };
+  readonly id: string;
+  readonly topicId: string;
+}
+
+export interface StudioCandidate {
+  readonly briefVersion?: number;
+  readonly keep?: string;
+  readonly ref: CandidateRef;
+  readonly title: string;
+  readonly text: string;
+  readonly target: WritingTarget;
+  readonly parents: readonly CandidateRef[];
+  readonly decisions: readonly DecisionRef[];
+  readonly runId: string;
+  readonly scene: SceneChoice;
+  readonly premises?: readonly AuthorPremise[];
+  readonly retained?: readonly { readonly fromU16: number; readonly toU16: number }[];
+  readonly replacement: string | null;
+  readonly revision?: { readonly span: ExactSpan; readonly insert: string };
+  readonly at: number;
+}
+
+export interface StudioOpinion {
+  readonly id: string;
+  readonly candidate: CandidateRef | null;
+  readonly target: WritingTarget | null;
+  readonly kind: ReviewMode;
+  readonly text: string;
+  readonly span: ExactSpan;
+  readonly evidence: StudioMaterial | null;
+  readonly assessment?: "conflict" | "mystery" | "deception" | "uncertain";
+}
+
+export interface StudioUsage {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheReadTokens: number;
+  readonly cacheWriteTokens: number;
+  readonly totalTokens: number;
+}
+
+export type RunOutcome = "completed" | "cancelled" | "failed";
+
+export interface StudioRun {
+  readonly id: string;
+  readonly task: StudioTask;
+  readonly state: "running" | RunOutcome;
+  readonly phase: "grounding" | "streaming" | "tool" | "finished";
+  readonly preview: string;
+  readonly message: string | null;
+  readonly usage: StudioUsage | null;
+  readonly materials: readonly StudioMaterial[];
+  readonly result: CandidateRef | null;
+  readonly opinionIds: readonly string[];
+  readonly at: number;
+}
+
+export interface StudioAdoption {
+  readonly candidate: CandidateRef;
+  readonly chapterId: string;
+  readonly editSessionId: string;
+  readonly saveId: string;
+  readonly editSeq: number;
+  readonly fileHashHex: string;
+  readonly at: number;
+}
+
+export interface StudioTopicSummary {
+  readonly id: string;
+  readonly title: string;
+  readonly revision: number;
+  readonly chapterIds: readonly string[];
+  readonly updatedAt: number;
+}
+
+export interface StudioTopic extends StudioTopicSummary {
+  readonly briefs?: readonly BriefRevision[];
+  readonly privateNote?: string;
+  readonly messages: readonly StudioMessage[];
+  readonly decisions: readonly StudioDecision[];
+  readonly selectedDecisions: readonly DecisionRef[];
+  readonly candidates: readonly StudioCandidate[];
+  readonly opinions: readonly StudioOpinion[];
+  readonly runs: readonly StudioRun[];
+  readonly adoptions: readonly StudioAdoption[];
+}
+
+export type TopicEdit =
+  | { readonly kind: "privateNote"; readonly topicId: string; readonly expectedRevision: number; readonly text: string }
+  | { readonly kind: "setBrief"; readonly topicId: string; readonly expectedRevision: number;
+      readonly target: WritingTarget; readonly brief: ChapterBrief; readonly contextId?: string }
+  | { readonly kind: "create"; readonly title: string }
+  | { readonly kind: "selectDirection"; readonly topicId: string; readonly expectedRevision: number;
+      readonly messageId: string; readonly optionId: string; readonly scenes: readonly string[]; readonly target: WritingTarget | null; readonly plot?: PlotChapter }
+  | { readonly kind: "setPremise"; readonly topicId: string; readonly expectedRevision: number; readonly messageId: string; readonly text: string | null }
+  | { readonly kind: "editCandidate"; readonly topicId: string; readonly expectedRevision: number;
+      readonly candidate: CandidateRef; readonly text: string }
+  | { readonly kind: "selectDecisions"; readonly topicId: string; readonly expectedRevision: number; readonly decisions: readonly DecisionRef[] };
+
+export interface StudioPreview {
+  readonly openThreads?: readonly string[];
+  readonly decisions?: readonly DecisionRef[];
+  readonly lenses?: readonly CreativeLens[];
+  readonly materials: readonly StudioMaterial[];
+  readonly notices: readonly string[];
+  readonly blocked: boolean;
+  readonly segments?: readonly ExactSpan[];
+}
+
+export type StudioCommand =
+  | { readonly method: "listTopics" }
+  | { readonly method: "readTopic"; readonly params: { readonly topicId: string } | { readonly preview: StudioTaskInput; readonly topicId: string | null } }
+  | { readonly method: "editTopic"; readonly params: TopicEdit }
+  | { readonly method: "run"; readonly params: { readonly topicId: string; readonly task: StudioTaskInput } }
+  | { readonly method: "cancel"; readonly params: { readonly runId: string } };
+
+export type StudioRequest = StudioCommand & { readonly type: "studio_req"; readonly reqId: string; readonly mountId: string };
+export type StudioResponse =
+  | { readonly type: "studio_ok"; readonly reqId: string; readonly result: unknown }
+  | { readonly type: "studio_err"; readonly reqId: string; readonly code: string; readonly message: string; readonly current?: StudioTopic };
+
+export type StudioRunNotice =
+  | { readonly event: "phase"; readonly phase: StudioRun["phase"]; readonly draftOption?: number }
+  | { readonly event: "delta"; readonly text: string }
+  | { readonly event: "usage"; readonly usage: StudioUsage | null }
+  | { readonly event: "terminal"; readonly state: RunOutcome; readonly message: string | null; readonly result: CandidateRef | null };
+
+export type StudioRunEvent = StudioRunNotice & { readonly type: "studio_event"; readonly mountId: string; readonly topicId: string; readonly runId: string };
+
+export type AdoptionLink =
+  | { readonly kind: "create"; readonly topicId: string; readonly candidate: CandidateRef }
+  | { readonly kind: "save"; readonly topicId: string; readonly candidate: CandidateRef; readonly target: OfficialTarget };
+
+export function adoptionCreationId(ref: CandidateRef): string {
+  return `studio-create-${ref.id}-${ref.version}`;
+}
+
+export function sameCandidate(a: CandidateRef, b: CandidateRef): boolean {
+  return a.id === b.id && a.version === b.version;
+}
+
+export function targetLabel(target: WritingTarget | null): string {
+  if (target === null) return "不限定章节";
+  if (target.kind === "chapter") return `《${target.title}》${target.span === null ? "" : " · 选区"}`;
+  const end = target.volumeTitle.endsWith("卷") ? "末" : "卷末";
+  return `${target.volumeTitle}${end}${target.previous === null ? " · 起点" : ` · 接《${target.previous.title}》之后`}`;
+}
+
+export function exactSpan(text: string, from: number, to: number): ExactSpan {
+  return { from, to, quote: text.slice(from, to),
+    prefix: text.slice(Math.max(0, from - 32), from).replace(/^[\udc00-\udfff]/u, ""),
+    suffix: text.slice(to, to + 32).replace(/[\ud800-\udbff]$/u, "") };
+}
+
+/** 只提示起草时实际引用的前章原句。相似句、指定保留的开头和旧快照不作建议。 */
+export function repeatedOpening({ target, text, keep }: Pick<StudioCandidate, "target" | "text" | "keep">,
+  materials: readonly StudioMaterial[]): ExactSpan | null {
+  if (target.kind !== "append" || !target.previous) return null;
+  const start = text.trimStart();
+  let length = 0;
+  for (const { source, text: excerpt } of materials) {
+    if (source?.chapter !== target.previous.chapterId || source.fileHashHex !== target.previous.fileHashHex ||
+      source.quote !== excerpt) continue;
+    const quote = excerpt.trim();
+    if (quote.length > length && /[。！？!?…][”’」』]?$/u.test(quote) && start.startsWith(quote) &&
+      Array.from(quote).length >= 8) length = quote.length;
+  }
+  if (length === 0) return null;
+  const rest = start.slice(length).replace(/^(?:[ \t]*\n)+/u, "");
+  const end = text.length - rest.length;
+  if (!rest.trim() || (keep && text.indexOf(keep) >= 0 && text.indexOf(keep) < end)) return null;
+  return exactSpan(text, 0, end);
+}
+
+/** 坐标用于同版。跨版本只用唯一且完整的邻文恢复任意选区。 */
+export function locateSpan(text: string, span: ExactSpan, sameVersion: boolean): { from: number; to: number } | null {
+  if (span.quote.length === 0) return null;
+  const anchor = span.prefix + span.quote + span.suffix;
+  const start = text.indexOf(anchor);
+  if (start < 0 || text.indexOf(anchor, start + 1) !== -1) return null;
+  const from = start + span.prefix.length;
+  const to = from + span.quote.length;
+  return sameVersion && (from !== span.from || to !== span.to) ? null : { from, to };
+}

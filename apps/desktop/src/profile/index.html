@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'"
+    />
+    <title>模型档案 · 执笔</title>
+    <link rel="stylesheet" href="./app.css" />
+    <script src="./app.js" defer></script>
+  </head>
+  <body>
+    <div class="profile-shell">
+      <header class="profile-header">
+        <div class="header-copy">
+          <h1>模型档案</h1>
+          <p class="header-subtitle">为不同模型取便于辨认的名字，随时停用或恢复。</p>
+        </div>
+        <div class="trust-badge" title="密钥仅通过系统安全凭据库在本机加密，保存档案不触发任何网络连接">
+          <svg class="trust-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M8 1.5A3.25 3.25 0 0 0 4.75 4.75V6.5h-.5A1.75 1.75 0 0 0 2.5 8.25v4.5c0 .966.784 1.75 1.75 1.75h7.5a1.75 1.75 0 0 0 1.75-1.75v-4.5A1.75 1.75 0 0 0 11.75 6.5h-.5V4.75A3.25 3.25 0 0 0 8 1.5Zm2 5V4.75a2 2 0 1 0-4 0V6.5h4Z"
+            />
+          </svg>
+          <span>密钥仅本机加密 · 保存不联网</span>
+        </div>
+      </header>
+
+      <section id="profile-corrupt-banner" class="corrupt-banner" role="alert" hidden>
+        <div class="corrupt-banner-body">
+          <strong>档案元数据异常，已暂停全部模型投递</strong>
+          <p id="profile-corrupt-detail" class="corrupt-banner-detail"></p>
+          <p class="corrupt-banner-note">
+            为防止误投到错误模型，当前已暂停新建、改名、启停与发送；已加密的密钥文件未被改动。请检查本机应用数据目录中的档案元数据文件后刷新。
+          </p>
+        </div>
+        <button id="profile-corrupt-refresh" type="button" class="btn-subtle btn-compact">重新读取</button>
+      </section>
+
+      <main class="profile-workspace">
+        <section id="profile-list-pane" class="pane pane-list" aria-labelledby="profile-list-heading">
+          <div class="pane-header">
+            <div class="pane-title-row">
+              <h2 id="profile-list-heading">已保存档案</h2>
+              <span id="profile-count" class="count-pill" aria-live="polite">0 份</span>
+            </div>
+            <button id="profile-refresh" type="button" class="btn-ghost btn-compact" aria-label="刷新已保存档案列表">
+              刷新
+            </button>
+          </div>
+
+          <p id="profile-list-notice" class="list-notice" role="status" aria-live="polite" hidden></p>
+          <div id="profile-loading" class="list-placeholder" hidden>正在读取已保存档案…</div>
+
+          <div id="profile-empty" class="empty-card" hidden>
+            <p class="empty-title">还没有保存的模型档案</p>
+            <p class="empty-desc">
+              在右侧填写服务商、模型 ID 与 API 密钥即可保存。给常用档案起个顺手的名字，写章时更好认。
+            </p>
+          </div>
+
+          <ul id="profile-list" class="profile-list" aria-label="已保存的模型档案"></ul>
+
+          <p class="reassurance-note">
+            停用档案可随时恢复，不会删除本机加密密钥，也不会改动已绑定端点或模型。
+          </p>
+        </section>
+
+        <section id="profile-create-pane" class="pane pane-create" aria-labelledby="profile-create-heading">
+          <div class="create-card">
+            <div class="pane-header pane-header-stack">
+              <h2 id="profile-create-heading">新建模型档案</h2>
+              <p class="pane-caption">保存后立即同步到左侧列表，密钥永不回显。</p>
+            </div>
+
+            <form id="profile-form" autocomplete="off" novalidate>
+              <div class="field">
+                <label class="field-label" for="profile-alias">
+                  <span>档案别名</span>
+                  <span class="field-optional">选填</span>
+                </label>
+                <input
+                  id="profile-alias"
+                  type="text"
+                  autocomplete="off"
+                  spellcheck="false"
+                  maxlength="80"
+                  placeholder="例如：主力写章 / 科幻推演，留空用默认名"
+                  aria-describedby="profile-alias-hint"
+                  autofocus
+                />
+                <p id="profile-alias-hint" class="field-hint" data-tone="hint"></p>
+              </div>
+
+              <div class="field">
+                <label class="field-label" for="profile-kind">模型服务</label>
+                <select id="profile-kind">
+                  <option value="openai">OpenAI</option>
+                  <option value="anthropic">Anthropic</option>
+                  <option value="compatible">OpenAI 兼容网关</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label class="field-label" for="profile-endpoint">API 基础地址</label>
+                <input
+                  id="profile-endpoint"
+                  type="url"
+                  aria-describedby="profile-origin"
+                  spellcheck="false"
+                  autocapitalize="off"
+                  maxlength="2048"
+                  readonly
+                />
+                <p id="profile-origin" class="origin" hidden></p>
+              </div>
+
+              <div class="field">
+                <label class="field-label" for="profile-model">模型 ID</label>
+                <input
+                  id="profile-model"
+                  type="text"
+                  spellcheck="false"
+                  autocapitalize="off"
+                  maxlength="256"
+                  placeholder="例如：gpt-4.1 / claude-sonnet-4-5"
+                  required
+                />
+              </div>
+
+              <div id="profile-reasoning-row" class="field" hidden>
+                <label class="field-label" for="profile-reasoning">推理强度</label>
+                <select id="profile-reasoning">
+                  <option value="">服务默认</option>
+                  <option value="max">MAX</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label class="field-label" for="profile-key">
+                  <span>API 密钥</span>
+                  <span class="field-optional">切换服务或提交即清空</span>
+                </label>
+                <input
+                  id="profile-key"
+                  type="password"
+                  autocomplete="off"
+                  spellcheck="false"
+                  maxlength="4096"
+                  placeholder="输入服务商提供的 API Key"
+                  required
+                />
+              </div>
+
+              <details class="limits-disclosure">
+                <summary>令牌上限</summary>
+                <div class="limits">
+                  <label class="field-label-stack" for="profile-context-window">
+                    <span>上下文</span>
+                    <input id="profile-context-window" type="number" min="2" step="1" value="32000" required />
+                  </label>
+                  <label class="field-label-stack" for="profile-max-output-tokens">
+                    <span>单次输出（含推理）</span>
+                    <input id="profile-max-output-tokens" type="number" min="1" step="1" value="4096" required />
+                  </label>
+                </div>
+              </details>
+
+              <p id="profile-status" role="status" aria-live="polite"></p>
+
+              <footer class="form-footer">
+                <button id="profile-close" type="button" class="btn-ghost">关闭</button>
+                <div class="form-footer-actions">
+                  <button id="profile-save" type="submit" class="btn-secondary">保存档案</button>
+                  <button id="profile-return" type="submit" class="btn-primary">保存并回到书稿</button>
+                </div>
+              </footer>
+            </form>
+          </div>
+        </section>
+      </main>
+    </div>
+  </body>
+</html>

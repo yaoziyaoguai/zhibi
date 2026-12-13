@@ -1,0 +1,179 @@
+import { lookup } from "node:dns";
+import { Agent, request as httpsRequest } from "node:https";
+import { BlockList, isIP, type LookupFunction } from "node:net";
+import { Readable } from "node:stream";
+import type { BoundProfile } from "./index.js";
+
+interface ProviderEndpoint {
+  baseUrl: string;
+  url: URL;
+  api: "openai-completions" | "openai-responses" | "anthropic-messages";
+}
+
+const NONPUBLIC_V4 = new BlockList();
+for (const [address, prefix] of [
+  ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
+  ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.0.2.0", 24],
+  ["192.88.99.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["198.51.100.0", 24],
+  ["203.0.113.0", 24], ["224.0.0.0", 3],
+] as const) {
+  NONPUBLIC_V4.addSubnet(address, prefix);
+}
+const GLOBAL_UNICAST_V6 = new BlockList();
+GLOBAL_UNICAST_V6.addSubnet("2000::", 3, "ipv6");
+const SPECIAL_V6 = new BlockList();
+for (const [address, prefix] of [["2001::", 23], ["2001:db8::", 32], ["2002::", 16], ["3fff::", 20]] as const) {
+  SPECIAL_V6.addSubnet(address, prefix, "ipv6");
+}
+
+function isPublicAddress(address: string): boolean {
+  const family = isIP(address);
+  if (family === 4) return !NONPUBLIC_V4.check(address);
+  return family === 6 && GLOBAL_UNICAST_V6.check(address, "ipv6") && !SPECIAL_V6.check(address, "ipv6");
+}
+
+// 在实际 TCP 拨号的 lookup 回调交付已校验的地址，不做先查后连的第二次解析。
+const publicLookup: LookupFunction = (hostname, options, callback) => {
+  lookup(hostname, { all: true }, (error, addresses) => {
+    if (error !== null || addresses.length === 0 || addresses.some(({ address }) => !isPublicAddress(address))) {
+      callback(new Error("Provider hostname did not resolve to public addresses"), []);
+    } else if (options.all === true) {
+      callback(null, addresses);
+    } else {
+      const first = addresses[0]!;
+      callback(null, first.address, first.family);
+    }
+  });
+};
+
+export function resolveEndpoint(profile: BoundProfile): ProviderEndpoint | null {
+  const { kind, baseUrl } = profile;
+  if (!/^https:\/\/[^/?#@]+(?:\/[^?#]*)?$/iu.test(baseUrl) || /[\s\\\u0000-\u001f\u007f]/u.test(baseUrl)) return null;
+  const base = URL.parse(baseUrl);
+  if (base === null) return null;
+  const path = base.pathname.replace(/\/+$/u, "");
+  if (kind === "openai") {
+    if (base.origin !== "https://api.openai.com" || path !== "/v1") return null;
+  } else if (kind === "anthropic") {
+    if (base.origin !== "https://api.anthropic.com" || path !== "") return null;
+  } else {
+    if (kind !== "compatible" || /\/chat\/completions$/iu.test(path)) return null;
+    const hostname = base.hostname.startsWith("[") ? base.hostname.slice(1, -1) : base.hostname;
+    if (isIP(hostname) !== 0) {
+      // IP 字面量不经过 Node 的 lookup。
+      if (!isPublicAddress(hostname)) return null;
+    } else if (!hostname.includes(".") || /(?:^|\.)(?:localhost|localdomain|local|internal|lan|home|home\.arpa)$/u.test(hostname)
+      || !hostname.split(".").every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(label))) {
+      return null;
+    }
+  }
+  const canonical = `${base.origin}${path}`;
+  // GPT 6.2 Sol 的函数调用走 Responses。兼容网关沿用 Chat Completions。
+  if (kind === "openai" && profile.model === "gpt-6.2-sol") {
+    return { baseUrl: canonical, url: new URL(`${canonical}/responses`), api: "openai-responses" };
+  }
+  if (kind === "anthropic") return { baseUrl: canonical, url: new URL(`${canonical}/v1/messages?beta=true`), api: "anthropic-messages" };
+  return { baseUrl: canonical, url: new URL(`${canonical}/chat/completions`), api: "openai-completions" };
+}
+
+const DIRECT_AGENT = new Agent({ keepAlive: false });
+const SSE_CONTENT_TYPE = "text/event-stream";
+let openAiAgent: Agent | undefined;
+
+function agentFor(url: URL): Agent {
+  const proxy = process.env.ZHIBI_OPENAI_PROXY;
+  if (url.origin !== "https://api.openai.com" || proxy === undefined) return DIRECT_AGENT;
+  const [major, minor] = process.versions.node.split(".");
+  const version = Number(major);
+  const minorVersion = Number(minor);
+  if (!(version === 22 && minorVersion >= 21 || version === 24 && minorVersion >= 5 || version > 24)) {
+    throw new Error("Node runtime does not support the configured HTTPS proxy");
+  }
+  const options = { keepAlive: false, proxyEnv: { HTTPS_PROXY: proxy, NO_PROXY: process.env.ZHIBI_OPENAI_NO_PROXY } };
+  return (openAiAgent ??= new Agent(options));
+}
+
+function isEventStream(contentType: string | null | undefined): boolean {
+  return contentType?.split(";", 1)[0]?.trim().toLowerCase() === SSE_CONTENT_TYPE;
+}
+
+function directRequest(url: URL, headers: Headers, body: string, signal: AbortSignal): Promise<ReadableStream> {
+  return new Promise((resolve, reject) => {
+    const outgoing = httpsRequest(url, {
+      method: "POST",
+      headers: Object.fromEntries(headers),
+      signal,
+      agent: agentFor(url),
+      lookup: publicLookup,
+      rejectUnauthorized: true,
+    }, (incoming) => {
+      const encoding = incoming.headers["content-encoding"];
+      if (incoming.statusCode !== 200 || !isEventStream(incoming.headers["content-type"])
+        || (encoding !== undefined && encoding !== "identity")) {
+        incoming.destroy();
+        reject(new Error("Provider response rejected"));
+        return;
+      }
+      resolve(Readable.toWeb(incoming));
+    });
+    outgoing.once("error", reject).end(body);
+  });
+}
+
+export function scopedFetch(
+  endpoint: ProviderEndpoint,
+  profile: BoundProfile,
+  roundSignal: AbortSignal,
+  transport: typeof globalThis.fetch | undefined,
+): typeof globalThis.fetch {
+  const { kind, apiKey } = profile;
+  let dispatched = false;
+  return async (input, init) => {
+    const requestedUrl = input instanceof Request ? input.url : String(input);
+    if (dispatched || requestedUrl !== endpoint.url.href || init?.method?.toUpperCase() !== "POST"
+      || typeof init.body !== "string") {
+      throw new Error("Unexpected SDK provider request");
+    }
+    dispatched = true;
+    const signal = init.signal == null ? roundSignal : AbortSignal.any([roundSignal, init.signal]);
+    signal.throwIfAborted();
+    const body = init.body;
+    const headers = new Headers({
+      accept: SSE_CONTENT_TYPE,
+      "accept-encoding": "identity",
+      "content-type": "application/json",
+      "content-length": String(Buffer.byteLength(body)),
+    });
+    // 不转发 SDK 默认头、环境注入头或 Cookie，只在已绑定的请求上注入凭据。
+    if (kind === "anthropic") {
+      headers.set("x-api-key", apiKey);
+      headers.set("anthropic-version", "2023-06-01");
+    } else {
+      headers.set("authorization", `Bearer ${apiKey}`);
+    }
+    const send = async () => {
+      if (transport === undefined) return directRequest(endpoint.url, headers, body, signal);
+      const response = await transport(endpoint.url.href, { method: "POST", headers, body, signal, redirect: "error" });
+      const stream = response.body;
+      if (response.status !== 200 || response.redirected || (response.url !== "" && response.url !== endpoint.url.href)
+        || !isEventStream(response.headers.get("content-type")) || stream === null) {
+        if (stream !== null) await stream.cancel();
+        throw new Error("Provider response rejected");
+      }
+      return stream;
+    };
+    const cancelled = new Promise<never>((_, reject) => {
+      signal.addEventListener("abort", () => reject(new Error("Provider request aborted")), { once: true });
+    });
+    let stream: ReadableStream;
+    try {
+      stream = await Promise.race([send(), cancelled]);
+    } catch {
+      // HTTP 与 Fetch 错误可能回显请求内容、凭据或任意远端文本；不可交给 SDK 日志。
+      throw new Error("Provider transport failed");
+    }
+    return new Response(stream.pipeThrough(new TransformStream(), { signal }), {
+      headers: { "content-type": SSE_CONTENT_TYPE },
+    });
+  };
+}
