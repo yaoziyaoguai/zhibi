@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="218" viewBox="0 0 1080 218" role="img" aria-labelledby="title desc">
+  <title id="title">执笔 Zhibi</title>
+  <desc id="desc">中文小说创作工作台。沿用应用书架的笔尖、群山与渡舟。</desc>
+  <defs>
+    <linearGradient id="sky" x2="1" y2="0">
+      <stop stop-color="#14191c"/>
+      <stop offset=".47" stop-color="#1e2a2c"/>
+      <stop offset="1" stop-color="#405050"/>
+    </linearGradient>
+    <radialGradient id="haze">
+      <stop stop-color="#ffc780" stop-opacity=".59"/>
+      <stop offset=".42" stop-color="#f0ba71" stop-opacity=".2"/>
+      <stop offset="1" stop-color="#f6c587" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sun" x2="0" y2="1">
+      <stop stop-color="#fff1bd"/>
+      <stop offset="1" stop-color="#e8a45c"/>
+    </linearGradient>
+    <linearGradient id="lake" x2="0" y2="1">
+      <stop stop-color="#496361"/>
+      <stop offset="1" stop-color="#19272c"/>
+    </linearGradient>
+    <linearGradient id="fade" x2="1" y2="0">
+      <stop offset=".23" stop-color="#14191c"/>
+      <stop offset=".63" stop-color="#14191c" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="frame"><rect width="1080" height="218" rx="16"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <path fill="url(#sky)" d="M0 0h1080v218H0z"/>
+    <ellipse cx="826" cy="95" rx="335" ry="172" fill="url(#haze)"/>
+    <circle cx="826" cy="80" r="45" fill="url(#sun)" opacity=".09"/>
+    <circle cx="826" cy="80" r="37" fill="url(#sun)"/>
+    <path fill="#a6aea0" opacity=".42" d="M310 151Q402 144 445 131T532 114Q552 111 594 92T654 88Q694 100 732 96T802 101Q850 106 901 76T972 66Q1010 84 1080 54V164H310Z"/>
+    <path fill="#57726e" d="M360 158C460 158 502 110 547 120S610 116 656 100S741 125 791 117S865 87 898 93S984 69 1010 58Q1049 40 1080 47V169H360Z"/>
+    <path fill="#365452" d="M200 163Q304 143 389 149C492 150 543 91 615 115S729 135 776 128C865 113 878 87 929 98S1026 51 1080 66V169H200Z"/>
+    <path fill="#243e3f" d="M260 163C424 173 502 114 597 135S751 148 820 136C873 128 907 104 942 114C998 129 1050 78 1080 77V172H260Z"/>
+    <path d="M780 142C863 135 904 104 942 114C998 129 1050 78 1080 77" fill="none" stroke="#eec88e" stroke-width="1" opacity=".58"/>
+    <path fill="url(#lake)" d="M0 152H1080V218H0Z"/>
+    <ellipse cx="825" cy="153" rx="232" ry="39" fill="url(#haze)" opacity=".67"/>
+    <path fill="#192f31" d="M1080 103C1048 99 1016 133 990 131S958 141 928 145S896 153 844 157L1080 159Z"/>
+    <path fill="#192a2b" d="M260 130C464 107 480 110 551 132Q585 144 700 154L253 161Z"/>
+    <g fill="none" stroke-linecap="round">
+      <path stroke="#fce2ae" opacity=".82" d="M764 154h111m-108 4h43m11 0h40m-91 4h60m9 0h9m-82 6h35m9 0h26m-42 5h29m-51 4h32m7 0h34m-45 5h21m-50 5h38"/>
+      <path stroke="#debf89" opacity=".55" d="M607 159h90m-62 8h105m19 0h9m120 1h92m-139 7h73m-18 11h37m-298 8h97m31 0h69m32 0h57m-13 9h65m-252 0h108m-25 7h32"/>
+      <path stroke="#81a19d" opacity=".63" d="M430 166h159m-85 9h133m-57 6h22m321-17h157m-87 5h58M627 202h33m206 9h88M369 195h177"/>
+      <path stroke="#f4d3a5" stroke-width="1.65" d="M619 66q7-6 15 1q5-10 17-11m6-16q6-4 12 3q4-8 12-8m-90 47q6-4 10 1q4-7 10-7m74-21q5-3 8 2q3-6 8-6"/>
+    </g>
+    <g transform="translate(696 134)">
+      <path d="M-33 45q35 7 74-1l-12 7h-51z" fill="#141f20"/>
+      <path d="M-33 45q35 7 74-1M7 46V0" fill="none" stroke="#f3c586" stroke-width="1.6"/>
+      <path d="M4 3Q-12 15-15 39H4Z" fill="#f9d298"/>
+      <path d="M11 12Q23 24 24 39H11Z" fill="#dda964"/>
+      <path d="M-53 54h114m-85 4h56" stroke="#edc58a" opacity=".65"/>
+    </g>
+    <path fill="#162326" d="M1080 150Q1030 163 1012 175T952 190Q928 200 902 201T802 218H1080Z"/>
+    <path fill="#141f22" d="M0 158C260 144 352 147 460 178Q496 191 586 202T714 218H0Z"/>
+    <path fill="url(#fade)" d="M0 0h1080v218H0z"/>
+  </g>
+  <g fill="#eeb677" transform="translate(55 57) scale(1.63)">
+    <path d="M3 28 6 13l11-6 8 8-6 11-13 3 8-8a3 3 0 1 0-2.5-2.5Z"/>
+    <path d="M19 5 24 0l8 8-5 5Z" opacity=".72"/>
+  </g>
+  <text x="131" y="109" font-family="Songti SC, STSong, SimSun, Noto Serif CJK SC, serif" font-weight="700" font-size="70" letter-spacing="8" fill="#fbf1df">执笔</text>
+  <text x="309" y="102" font-family="Georgia, serif" font-size="30" letter-spacing="6" fill="#f2c990">ZHIBI</text>
+  <text x="59" y="165" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="24" letter-spacing="5" fill="#e4dfd6">中文小说创作工作台</text>
+</svg>

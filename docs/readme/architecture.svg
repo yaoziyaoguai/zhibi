@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="900" viewBox="0 0 1080 900" role="img" aria-labelledby="title desc">
+  <title id="title">执笔的桌面架构与数据流</title>
+  <desc id="desc">主进程为写作窗口交接单书端口，向工作进程私下提供模型档案。书稿请求交给文件仓和索引线程。创作会话只读前文，叙事模块逐轮核对可用材料，云端适配器收发模型请求。正式写入由编辑器发起。</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto-start-reverse" viewBox="0 0 8 8">
+      <path d="M1 1 7 4 1 7" fill="none" stroke="#82999e" stroke-width="1.35" stroke-linejoin="round"/>
+    </marker>
+    <marker id="ink" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto-start-reverse" viewBox="0 0 8 8">
+      <path d="M1 1 7 4 1 7" fill="none" stroke="#80cbbd" stroke-width="1.35" stroke-linejoin="round"/>
+    </marker>
+    <marker id="gold" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto-start-reverse" viewBox="0 0 8 8">
+      <path d="M1 1 7 4 1 7" fill="none" stroke="#dfae74" stroke-width="1.35" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      text { font: 20px "PingFang SC","Microsoft YaHei",sans-serif; fill: #d3dcd9 }
+      .name { font-size: 24px; font-weight: 600; fill: #f8f2e7 }
+      .label { font-size: 18px; fill: #c3d0d2 }
+      .code { font: 18px "SFMono-Regular",Consolas,monospace }
+      .teal { fill: #92dbca }
+      .gold { fill: #f1c184 }
+      .center { text-anchor: middle }
+      .card { fill: #222c30; stroke: #405155; stroke-width: 1.5 }
+      .book { fill: #1b302f; stroke: #46766e; stroke-width: 1.5 }
+      .studio { fill: #322c26; stroke: #866542; stroke-width: 1.5 }
+      .line { fill: none; stroke: #82999e; stroke-width: 2.2; marker-end: url(#arrow) }
+      .files { fill: none; stroke: #80cbbd; stroke-width: 2.2; marker-end: url(#ink) }
+      .ai { fill: none; stroke: #dfae74; stroke-width: 2.2; marker-end: url(#gold) }
+      .icon { stroke: currentColor; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; fill: none }
+    </style>
+  </defs>
+  <rect width="1080" height="900" rx="16" fill="#12191c"/>
+
+  <!-- 两个桌面进程。Preload 只暴露固定入口，正文与创作消息走单书端口。 -->
+  <rect class="card" x="30" y="26" width="428" height="120" rx="12"/>
+  <g class="icon" color="#92dbca" transform="translate(57 53)">
+    <rect x="0" y="0" width="32" height="24" rx="3"/>
+    <path d="M1 7H31M10 8V23M16 25v6m-7 0h14"/>
+  </g>
+  <text class="name" x="108" y="76">写作窗口 · Renderer</text>
+  <text x="57" y="116">React 工作台与 CodeMirror 6 正文</text>
+  <rect class="card" x="622" y="26" width="428" height="120" rx="12"/>
+  <g class="icon" color="#f1c184" transform="translate(649 49)">
+    <path d="M15 0 29 6v9q0 12-14 19Q1 27 1 15V6Z"/>
+    <path d="m9 16 5 5 8-10"/>
+  </g>
+  <text class="name" x="699" y="76">主进程 · Main</text>
+  <text x="649" y="116">书库、配置窗口与 safeStorage</text>
+  <path class="line" d="M465 86H615" marker-start="url(#arrow)"/>
+  <text class="code center" x="540" y="69">Preload</text>
+  <text class="label center" x="540" y="115">开书与设置</text>
+
+  <rect x="30" y="222" width="1020" height="498" rx="14" fill="#192125" stroke="#536266" stroke-width="1.5"/>
+  <path class="line" d="M244 153V216" marker-start="url(#arrow)"/>
+  <text x="266" y="191">单书端口 · MessagePort</text>
+  <path class="line" d="M836 147V216" stroke-dasharray="5 5"/>
+  <text x="816" y="191" text-anchor="end">私有通道 · 模型档案</text>
+  <text class="name" x="58" y="265">当前书的工作进程</text>
+  <text class="code" x="288" y="264">Utility Process</text>
+  <text class="label" x="1019" y="264" text-anchor="end">按挂载标识分流请求与回执</text>
+  <path d="M57 286H1023" stroke="#516166" stroke-width="1.5"/>
+
+  <!-- 左侧是受控读写，右侧是创作会话。读原文的箭头只表达读取权限。 -->
+  <path class="files" d="M105 295V346" marker-start="url(#ink)"/>
+  <text class="code teal" x="130" y="326">workspace_req</text>
+  <path class="ai" d="M623 295V346" marker-start="url(#gold)"/>
+  <text class="code gold" x="648" y="326">studio_req</text>
+  <rect class="book" x="56" y="352" width="378" height="342" rx="12"/>
+  <text class="name teal" x="82" y="397">书稿与检索</text>
+  <text class="code teal" x="407" y="396" text-anchor="end">@zhibi/book</text>
+  <path d="M82 417H408M82 550H408" stroke="#43635e"/>
+  <text class="name" x="82" y="454">文件仓</text>
+  <text x="82" y="492">读写章节和设定，检测外部改动</text>
+  <text x="82" y="524">保存后返回文件哈希与编辑序号</text>
+  <text class="name" x="82" y="591">索引线程 · Worker</text>
+  <text x="82" y="631">异步更新全文索引</text>
+  <text x="82" y="663">检索结果附带来源和版本</text>
+
+  <rect class="studio" x="572" y="352" width="379" height="102" rx="12"/>
+  <text class="name gold" x="596" y="393">创作会话 · StudioSession</text>
+  <text x="596" y="430">主题、决定、候选版本与审稿意见</text>
+  <path class="files" d="M571 403H441"/>
+  <text class="label teal center" x="503" y="385">只读取材</text>
+  <text class="label center" x="503" y="432">原文与检索</text>
+
+  <path class="ai" d="M762 455V484"/>
+  <rect class="studio" x="572" y="490" width="379" height="84" rx="12"/>
+  <text class="code gold" x="596" y="524">@zhibi/narrative</text>
+  <text x="596" y="554">逐轮核对时点、视角和原句</text>
+  <path class="ai" d="M762 575V604"/>
+  <rect class="studio" x="572" y="610" width="379" height="84" rx="12"/>
+  <text class="code gold" x="596" y="644">@zhibi/cloud</text>
+  <text x="596" y="674">模型协议、流式响应、停止和用量</text>
+  <path class="ai" d="M952 652H999V405H958"/>
+  <rect x="970" y="495" width="58" height="72" fill="#192125"/>
+  <text class="label center gold" x="999" y="524">流式</text>
+  <text class="label center gold" x="999" y="550">返回</text>
+
+  <path class="files" d="M245 701V774" marker-start="url(#ink)"/>
+  <text class="teal" x="269" y="756">文件与索引</text>
+  <path class="ai" d="M762 701V774" marker-start="url(#gold)"/>
+  <text class="gold" x="786" y="756">获准请求与模型响应</text>
+  <rect class="book" x="30" y="780" width="486" height="94" rx="12"/>
+  <g class="icon" color="#92dbca" transform="translate(59 810)">
+    <path d="M0 4h13l4 5h17v21H0ZM0 14h34"/>
+  </g>
+  <text class="name teal" x="115" y="820">本机书目录</text>
+  <text x="115" y="852">Markdown、YAML 和 SQLite 缓存</text>
+  <rect class="studio" x="546" y="780" width="504" height="94" rx="12"/>
+  <g class="icon" color="#f1c184" transform="translate(576 809)">
+    <path d="M8 29a8 8 0 0 1 0-16 12 12 0 0 1 23 2 7 7 0 0 1 0 14H8Z"/>
+  </g>
+  <text class="name gold" x="633" y="820">在线模型</text>
+  <text x="633" y="852">OpenAI、Anthropic 或兼容网关</text>
+</svg>
