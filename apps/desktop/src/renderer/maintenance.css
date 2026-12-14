@@ -204,6 +204,7 @@
 
 .maintenance-chapters li {
   padding-block: 5px;
+  flex-wrap: wrap;
 }
 
 .maintenance-chapters li + li {
@@ -220,11 +221,72 @@
   color: var(--ink-1);
 }
 
+.maintenance-chapter-volume {
+  flex-shrink: 0;
+}
+
+.maintenance-chapter-title {
+  margin-inline-end: auto;
+  min-width: 0;
+}
+
 .maintenance-order {
-  margin-inline-start: auto;
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
   font-size: 12.5px;
+}
+
+.maintenance-jump-btn {
+  height: 26px;
+  min-height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--accent);
+  border-color: transparent;
+  flex-shrink: 0;
+}
+
+.maintenance-jump-btn:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.maintenance-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.maintenance-row > span {
+  min-width: 0;
+  flex: 1;
+}
+
+.maintenance-inline-jump {
+  flex-shrink: 0;
+  border: 0;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.maintenance-inline-jump:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+
+.maintenance-warning .maintenance-inline-jump {
+  color: inherit;
+}
+
+.maintenance-warning .maintenance-inline-jump:hover:not(:disabled) {
+  background: color-mix(in srgb, currentColor 12%, transparent);
 }
 
 .maintenance dl {

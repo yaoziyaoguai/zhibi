@@ -11,9 +11,9 @@ import type { BookChapterDocument, BookCreateChapterRequest, BookCreateChapterRe
 } from "../../../packages/zhibi-book/src/types.js";
 import { desktopEvidence, desktopRoot, launchDesktopWindow, repoRoot, type DesktopHarness, type TripwireEvent } from "./support/desktop-harness.js";
 import {
-  chord, clickWindow, epochNow, inputEvents, insertText, installRendererObserver, measureInput, openBook,
+  chord, clickWindow, epochNow, failWithDiagnostics, focusWritingWindow, inputEvents, insertText, installRendererObserver, measureInput, openBook,
   openChapter, placeCaret, readSaveState, replaceTitle, requestOnPort, requestOpenBook, waitBody,
-  waitReceipt, waitSaveState, windowCommand, writeControl,
+  registerDiagnosticDir, waitReceipt, waitSaveState, windowCommand, writeControl,
 } from "./support/m12-window.js";
 
 const bom = Buffer.from([0xef, 0xbb, 0xbf]);
@@ -103,10 +103,9 @@ async function launch(sample: Sample, label: string, positiveNetworkUrl?: string
     dialogQueueFile: path.join(controlDir, "dialog-queue.json"), m12: { controlDir, homeDir, positiveNetworkUrl },
   });
   running.add(app);
+  registerDiagnosticDir(app, evidenceDir);
   const network = await installRendererObserver(app);
-  windowCommand(controlDir, "focus");
-  await app.waitFor(async () => app.readMainTripwire().some((event) => event.kind === "m12_window_command" && event.command === "focus") &&
-    await app.evalJs<boolean>(`document.hasFocus() && document.visibilityState === "visible"`), "隔离窗口获得焦点且可见");
+  await focusWritingWindow(app, { requestOnLaunch: true, label: "隔离窗口获得焦点且可见" });
   expect(app.readMainTripwire().find((event) => event.kind === "tripwire_start")?.pid).toBe(app.child.pid);
   return { app, controlDir, network };
 }
@@ -828,8 +827,12 @@ async function exerciseWriteFailure(sample: Sample, code: "ENOSPC" | "EACCES") {
 
 async function leaveWindowForExternalChange({ app, controlDir }: WindowRun) {
   windowCommand(controlDir, "blur");
-  await app.waitFor(async () => app.readMainTripwire().some((event) => event.kind === "m12_window_blur") &&
-    await app.evalJs<boolean>("!document.hasFocus() && document.visibilityState === 'hidden'"), "真实窗口失焦并隐藏");
+  try {
+    await app.waitFor(async () => app.readMainTripwire().some((event) => event.kind === "m12_window_blur") &&
+      await app.evalJs<boolean>("!document.hasFocus() && document.visibilityState === 'hidden'"), "真实窗口失焦并隐藏");
+  } catch (error) {
+    throw await failWithDiagnostics(app, "leaveWindowForExternalChange", error);
+  }
 }
 
 async function exerciseCleanRemoval(sample: Sample) {

@@ -564,7 +564,12 @@ describe("profile-window DOM 视图（mountProfileView）无头交互与零明�
       expect(card.querySelector(".provider-badge")?.textContent).toBe("兼容网关");
       expect(card.querySelector(".profile-name")?.textContent).toBe("星港一号");
       expect(card.querySelector(".profile-default-name")?.textContent).toContain("兼容网关 1");
-      expect(card.querySelector(".status-pill")?.collectAllTextAndAttributes()).toContain("可用");
+      const statusPillText = card.querySelector(".status-pill")?.collectAllTextAndAttributes() ?? "";
+      expect(statusPillText).toContain("已启用");
+      expect(statusPillText).not.toMatch(/可用|已验证/u);
+      const activeNote = card.querySelector(".card-note")?.textContent ?? "";
+      expect(activeNote).toContain("将在实际发送时核验本机凭据与连接");
+      expect(activeNote).not.toMatch(/可用|已验证/u);
 
       // 无删除按钮
       const allButtons = doc.root.querySelectorAll("button");
@@ -634,6 +639,90 @@ describe("profile-window DOM 视图（mountProfileView）无头交互与零明�
       expect(listDomDump).not.toContain(FICTIONAL_ENDPOINT_1);
       expect(listDomDump).not.toContain(FICTIONAL_MODEL_1);
       expect(listDomDump).not.toContain("gpt-sync-clear");
+    } finally {
+      mounted.destroy();
+    }
+  });
+
+  it("ZB-06 状态文案正反例：列表加载零解密，启用态标「已启用」不暗示已验证，解密失败后显示可行动「不可用」且不泄露系统异常", async () => {
+    // 1. 纯状态元信息核对
+    const activeMeta = getProfileStatusMeta("active");
+    expect(activeMeta.label).toBe("已启用");
+    expect(activeMeta.tone).toBe("ok");
+    expect(activeMeta.note).toBeTruthy();
+    expect(activeMeta.note).toContain("实际发送时核验本机凭据");
+    expect(`${activeMeta.label} ${activeMeta.note}`).not.toMatch(/可用|已验证/u);
+
+    const unavailableMeta = getProfileStatusMeta("unavailable");
+    expect(unavailableMeta.label).toBe("不可用");
+    expect(unavailableMeta.tone).toBe("conflict");
+    expect(unavailableMeta.note).toContain("不同构建或系统钥匙串已变更");
+    expect(unavailableMeta.note).toContain("请新建并重新保存一份档案");
+    expect(unavailableMeta.note).not.toMatch(/Error:|Exception|\/Users\/|\/var\/|keychain\.db/i);
+
+    expect(getProfileStatusMeta("disabled").label).toBe("已停用");
+    expect(getProfileStatusMeta("corrupt").label).toBe("元数据异常");
+
+    // 2. 正例（未解密前置状态）：即使本机密文来自其他构建导致解密会抛错，列表加载也不得提前解密，且仅标「已启用」
+    const userData = makeUserData();
+    const storage = createFakeStorage();
+    const store = new ProfileStore(userData, storage, "darwin");
+    store.add({
+      kind: "compatible",
+      baseUrl: FICTIONAL_ENDPOINT_1,
+      model: FICTIONAL_MODEL_1,
+      apiKey: FICTIONAL_SECRET_1,
+      contextWindow: 32000,
+      maxOutputTokens: 4096,
+      alias: "跨构建样本",
+    });
+
+    const rawOsError = "OSStatus -25300 /Users/author/Library/Keychains/login.keychain-db";
+    storage.decryptString.mockImplementation(() => {
+      throw new Error(rawOsError);
+    });
+
+    const doc = new MockDocument();
+    const mounted = mountProfileView(doc as unknown as Document, bridgeFromStore(store), vi.fn());
+    try {
+      await vi.waitFor(() => {
+        expect(doc.querySelector("#profile-list")!.children.length).toBe(1);
+      });
+      // 列表与渲染严禁触发 safeStorage 解密
+      expect(storage.decryptString).toHaveBeenCalledTimes(0);
+
+      const listEl = doc.querySelector("#profile-list")!;
+      const activeCard = listEl.children[0]!;
+      expect(activeCard.dataset.state).toBe("active");
+      const activePill = activeCard.querySelector(".status-pill")?.collectAllTextAndAttributes() ?? "";
+      expect(activePill).toContain("已启用");
+      expect(activePill).not.toMatch(/可用|已验证/u);
+      const activeCardNote = activeCard.querySelector(".card-note");
+      expect(activeCardNote?.dataset.tone).toBe("ok");
+      expect(activeCardNote?.textContent).toContain("实际发送时核验本机凭据");
+      expect(activeCardNote?.textContent).not.toMatch(/可用|已验证/u);
+
+      // 3. 反例（实际发送触发解密失败后）：状态变为「不可用」，给出重存引导，列表刷新仍不重复解密且零系统异常/路径/密钥泄露
+      const resolved = store.resolve("compatible-1");
+      expect(resolved.profile).toBeNull();
+      expect(resolved.reason).toBe("unavailable");
+      expect(storage.decryptString).toHaveBeenCalledTimes(1);
+
+      await mounted.controller.load();
+      expect(storage.decryptString).toHaveBeenCalledTimes(1);
+
+      const unavailableCard = listEl.children[0]!;
+      expect(unavailableCard.dataset.state).toBe("unavailable");
+      expect(unavailableCard.querySelector(".status-pill")?.collectAllTextAndAttributes()).toContain("不可用");
+      const conflictNote = unavailableCard.querySelector(".card-note");
+      expect(conflictNote?.dataset.tone).toBe("conflict");
+      expect(conflictNote?.textContent).toContain("不同构建或系统钥匙串已变更");
+      expect(conflictNote?.textContent).toContain("请新建并重新保存一份档案");
+
+      const fullDom = doc.root.collectAllTextAndAttributes();
+      expect(fullDom).not.toContain(rawOsError);
+      expect(fullDom).not.toContain("login.keychain-db");
+      expect(fullDom).not.toContain(FICTIONAL_SECRET_1);
     } finally {
       mounted.destroy();
     }

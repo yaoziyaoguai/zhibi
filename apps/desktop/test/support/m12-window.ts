@@ -6,7 +6,10 @@ import type { WorkspacePortResponse } from "../../../../packages/zhibi-book/src/
 
 const editorSelector = '[data-testid="chapter-body"] .cm-content';
 const trackedMethods = ["read", "save", "createChapter", "recover", "preserveDraft", "readRecovery", "listRecoveries"];
+const diagnosticDirs = new WeakMap<DesktopHarness, string>();
+const diagnosedErrors = new WeakSet<Error>();
 export const epochNow = () => performance.timeOrigin + performance.now();
+export const registerDiagnosticDir = (app: DesktopHarness, phaseDir: string) => diagnosticDirs.set(app, phaseDir);
 
 export async function installRendererObserver(app: DesktopHarness) {
   const network: Array<{ url: string; type: unknown; epochMs: number }> = [];
@@ -16,11 +19,46 @@ export async function installRendererObserver(app: DesktopHarness) {
   });
   await app.sendCdp("Network.enable");
   await app.evalJs(`(() => {
-    const m12 = window.__m12 = { ports: [], sent: [], receipts: [], events: [], states: [], frame: null };
+    const m12 = window.__m12 = { ports: [], sent: [], receipts: [], events: [], states: [], focus: [], frame: null };
     const now = () => performance.timeOrigin + performance.now();
     const eventTime = (event) => performance.timeOrigin + event.timeStamp;
-    const dataOf = frame => ({ reqId: frame.reqId, method: frame.method, saveId: frame.params?.saveId,
-      editSeq: frame.params?.editSeq, recoverySaveId: frame.params?.recoverySaveId, epochMs: now() });
+    const activeTestId = () => {
+      const el = document.activeElement;
+      if (!(el instanceof Element)) return null;
+      return el.matches(${JSON.stringify(editorSelector)}) ? 'chapter-body.cm-content' : (el.closest('[data-testid]')?.dataset.testid ?? el.tagName.toLowerCase());
+    };
+    const recordFocus = (event) => m12.focus.push({
+      event, hasFocus: document.hasFocus(), visibilityState: document.visibilityState,
+      activeTestId: activeTestId(), width: innerWidth, height: innerHeight, epochMs: now(),
+    });
+    recordFocus('observer_init');
+    window.addEventListener('focus', () => recordFocus('window_focus'), true);
+    window.addEventListener('blur', () => recordFocus('window_blur'), true);
+    document.addEventListener('visibilitychange', () => recordFocus('visibilitychange'), true);
+    // 仅白名单归类键盘编辑键与输入事件类别，严禁记录普通字符、敏感按键或输入法组合内容。
+    const editKindOf = (type, event) => {
+      if (type === 'keydown') {
+        const k = event.key, code = event.code, low = typeof k === 'string' ? k.toLowerCase() : '', cmd = Boolean(event.metaKey || event.ctrlKey);
+        if (k === 'Backspace' || code === 'Backspace') return 'Backspace';
+        if (k === 'Delete' || code === 'Delete') return 'Delete';
+        if (k === 'Enter' || code === 'Enter' || code === 'NumpadEnter') return 'Enter';
+        if (event.ctrlKey && !event.metaKey && !event.altKey && (low === 'h' || low === 'd')) return low === 'h' ? 'ctrl-backspace' : 'ctrl-delete';
+        if (cmd && low === 'z') return event.shiftKey ? 'redo-shortcut' : 'undo-shortcut';
+        if (cmd && !event.shiftKey && low === 'y') return 'redo-shortcut';
+        if (cmd && !event.shiftKey && (low === 's' || low === 'x' || low === 'v')) return low === 's' ? 'save-shortcut' : low === 'x' ? 'cut-shortcut' : 'paste-shortcut';
+        return undefined;
+      }
+      if (type === 'beforeinput' || type === 'input') {
+        return typeof event.inputType === 'string' && /^(?:delete|insert|history)[A-Za-z]{0,32}$/.test(event.inputType) ? event.inputType : undefined;
+      }
+      return type.startsWith('composition') ? type : undefined;
+    };
+    const dataOf = frame => ({
+      reqId: frame.reqId, method: frame.method, chapterId: frame.params?.chapterId,
+      saveId: frame.params?.saveId, editSessionId: frame.params?.editSessionId,
+      editSeq: frame.params?.editSeq, expectedFileHash: frame.params?.expectedFileHash,
+      recoverySaveId: frame.params?.recoverySaveId, epochMs: now(),
+    });
     window.addEventListener('message', event => {
       if (event.data?.type !== 'zhibi:workspace-port-transfer') return;
       const port = event.ports[0];
@@ -36,10 +74,12 @@ export async function installRendererObserver(app: DesktopHarness) {
         const { result } = data;
         m12.receipts.push({
           ...sent, receivedEpochMs: now(), type: data.type, errorCode: data.code,
-          saveId: result?.saveId ?? sent.saveId, editSeq: result?.editSeq ?? sent.editSeq,
+          chapterId: result?.chapterId ?? result?.id ?? sent.chapterId,
+          saveId: result?.saveId ?? sent.saveId, editSessionId: result?.editSessionId ?? sent.editSessionId,
+          editSeq: result?.editSeq ?? sent.editSeq, expectedFileHash: result?.expectedFileHash ?? sent.expectedFileHash,
           status: result?.status, ack: result?.ack, targetHashHex: result?.targetHashHex,
           source: result?.source, reasonCode: result?.reasonCode,
-          chapterId: result?.id, checkoutToken: result?.checkoutToken, fileHashHex: result?.fileHashHex,
+          checkoutToken: result?.checkoutToken, fileHashHex: result?.fileHashHex,
         });
       });
     }, true);
@@ -49,9 +89,11 @@ export async function installRendererObserver(app: DesktopHarness) {
         const editor = event.target.closest(${JSON.stringify(editorSelector)});
         const id = event.target.closest('[data-testid]')?.dataset.testid;
         if (!editor && id !== 'chapter-title-input' && id !== 'save-chapter' && type !== 'keydown') return;
+        const isPassword = event.target instanceof HTMLInputElement && event.target.type === 'password';
         m12.events.push({ type, id, editor: Boolean(editor), trust: event.isTrusted,
           key: event.key, meta: event.metaKey, inputType: event.inputType, composing: event.isComposing,
-          data: event.data, epochMs: eventTime(event) });
+          data: event.data, editKind: isPassword ? undefined : editKindOf(type, event),
+          activeTestId: activeTestId(), epochMs: eventTime(event) });
       }, true);
     }
     new MutationObserver(records => {
@@ -99,32 +141,87 @@ export async function openChapter(app: DesktopHarness, chapterId: string) {
     await app.evalJs<boolean>(`Boolean(document.querySelector(${JSON.stringify(editorSelector)}))`), `CM6 章节 ${chapterId}`);
 }
 
-export async function focusWritingWindow(app: DesktopHarness) {
-  // 配置窗销毁、系统切窗可能紧接着抢走焦点。只在当前隔离窗口内重试一次，仍要求真实可见。
+function requestNativeFocus(app: DesktopHarness) {
+  if (!app.controlDir) throw new Error("当前窗口没有隔离控制目录");
+  windowCommand(app.controlDir, "focus");
+}
+
+export async function syncWindowFocus(app: DesktopHarness) {
+  requestNativeFocus(app);
+  await app.sendCdp("Page.bringToFront");
+}
+
+export async function focusWritingWindow(
+  app: DesktopHarness,
+  options: {
+    readonly label?: string;
+    readonly viewport?: { readonly width: number; readonly height: number };
+    readonly frame?: readonly [number, number];
+    readonly requestOnLaunch?: boolean;
+  } = {},
+) {
+  // 配置窗销毁、改尺寸或系统切窗可能紧接着抢走焦点。在原等待内同步真实焦点，仍要求真实可见与焦点。
+  const label = options.label ?? "写作窗口真实可见且获得焦点";
+  const viewport = options.viewport;
   let attempts = 0;
   let retryAt = 0;
-  await app.waitFor(async () => {
-    if (await app.evalJs<boolean>('document.visibilityState === "visible" && document.hasFocus()')) return true;
-    if (attempts < 2 && Date.now() >= retryAt) {
-      if (!app.controlDir) throw new Error("当前窗口没有隔离控制目录");
-      windowCommand(app.controlDir, "focus");
+  try {
+    // 启动验收后还要用 window.hide() 检查失焦。CDP 置前会干扰该页后续的可见性观测。
+    if (options.requestOnLaunch) {
+      requestNativeFocus(app);
       attempts++;
-      retryAt = Date.now() + 2000;
+      retryAt = Date.now() + 1000;
     }
-    return false;
-  }, "写作窗口真实可见且获得焦点");
+    await app.waitFor(async () => {
+      if (options.requestOnLaunch && !app.readMainTripwire().some((row) =>
+        row.kind === "m12_window_command" && row.command === "focus")) return false;
+      const state = await app.evalJs<{ visible: boolean; hasFocus: boolean; width: number; height: number }>(
+        `({ visible: document.visibilityState === "visible", hasFocus: document.hasFocus(), width: innerWidth, height: innerHeight })`,
+      );
+      if (state.visible && state.hasFocus && (viewport === undefined || (state.width === viewport.width && state.height === viewport.height))) {
+        return true;
+      }
+      if ((!state.visible || !state.hasFocus) && attempts < 4 && Date.now() >= retryAt) {
+        if (options.requestOnLaunch) requestNativeFocus(app);
+        else await syncWindowFocus(app);
+        attempts++;
+        retryAt = Date.now() + 1000;
+      }
+      return false;
+    }, label);
+  } catch (error) {
+    throw await failWithDiagnostics(app, "focusWritingWindow", error, {
+      attempts,
+      ...(viewport ? { expectedViewport: viewport } : {}),
+      ...(options.frame ? { expectedFrame: options.frame } : {}),
+    });
+  }
 }
 
 export async function waitForEditorFrames(app: DesktopHarness) {
-  // 隐藏时 Chromium 会暂停 rAF。让驱动在等帧期间仍可复核焦点，不能阻塞在一次 CDP 求值里。
+  // 隐藏时 Chromium 会暂停 rAF。在单次等待内复核焦点与两帧完成，避免嵌套叠加超时。
   await app.evalJs(`(() => {
     const marker = window.__m12.editorFrames = { ready: false };
     requestAnimationFrame(() => requestAnimationFrame(() => { marker.ready = true; }));
   })()`);
-  await app.waitFor(async () => {
-    await focusWritingWindow(app);
-    return app.evalJs<boolean>("window.__m12.editorFrames.ready && document.hasFocus() && document.visibilityState === 'visible'");
-  }, "前台编辑器完成两帧定位");
+  let attempts = 0;
+  let retryAt = 0;
+  try {
+    await app.waitFor(async () => {
+      const state = await app.evalJs<{ ready: boolean; visible: boolean; hasFocus: boolean }>(
+        `({ ready: Boolean(window.__m12.editorFrames.ready), visible: document.visibilityState === "visible", hasFocus: document.hasFocus() })`,
+      );
+      if (state.ready && state.visible && state.hasFocus) return true;
+      if ((!state.visible || !state.hasFocus) && attempts < 4 && Date.now() >= retryAt) {
+        await syncWindowFocus(app);
+        attempts++;
+        retryAt = Date.now() + 1000;
+      }
+      return false;
+    }, "前台编辑器完成两帧定位");
+  } catch (error) {
+    throw await failWithDiagnostics(app, "waitForEditorFrames", error, { attempts });
+  }
 }
 
 export async function placeCaret(app: DesktopHarness, where: "start" | "end" = "end") {
@@ -183,7 +280,87 @@ export async function readSaveState(app: DesktopHarness) {
 }
 
 export async function waitSaveState(app: DesktopHarness, state: string) {
-  await app.waitFor(async () => await readSaveState(app) === state, `保存状态 ${state}`);
+  try {
+    await app.waitFor(async () => await readSaveState(app) === state, `保存状态 ${state}`);
+  } catch (error) {
+    throw await failWithDiagnostics(app, "waitSaveState", error, { expectedState: state });
+  }
+}
+
+/** 失败时按需从已有 window.__m12 与 studioTrace 提取严格脱敏摘要，严禁输出正文、原字符、敏感路径或原始异常文本。 */
+export async function failWithDiagnostics(
+  app: DesktopHarness,
+  source: string,
+  error: unknown,
+  context: Record<string, unknown> = {},
+): Promise<Error> {
+  const base = error instanceof Error ? error : new Error(String(error));
+  if (diagnosedErrors.has(base) && Object.keys(context).length === 0) return base;
+  let renderer: Record<string, unknown> = { rendererUnavailable: true };
+  if (app.child.exitCode === null && app.child.signalCode === null) {
+    renderer = await app.evalJs<Record<string, unknown>>(`(() => {
+      const m12 = window.__m12, st = window.studioTrace;
+      const methods = new Set(['save', 'createChapter']);
+      const active = document.activeElement;
+      const activeTestId = !(active instanceof Element) ? null
+        : active.matches(${JSON.stringify(editorSelector)}) ? 'chapter-body.cm-content'
+        : (active.closest('[data-testid]')?.dataset.testid ?? active.tagName.toLowerCase());
+      return {
+        window: {
+          hasFocus: document.hasFocus(), visibilityState: document.visibilityState, activeTestId,
+          saveState: document.querySelector('[data-testid="save-status"]')?.dataset.state ?? null,
+          docId: document.querySelector('[data-testid="doc-id"]')?.textContent ?? null,
+          width: innerWidth, height: innerHeight, epochMs: performance.timeOrigin + performance.now(),
+        },
+        requests: (m12?.sent ?? []).filter(r => methods.has(r.method)).slice(-10).map(r => ({
+          reqId: r.reqId, method: r.method, chapterId: r.chapterId ?? null, saveId: r.saveId ?? null,
+          editSessionId: r.editSessionId ?? null, editSeq: r.editSeq ?? null,
+          expectedFileHash: r.expectedFileHash ?? null, epochMs: r.epochMs,
+        })),
+        receipts: (m12?.receipts ?? []).filter(r => methods.has(r.method)).slice(-10).map(r => ({
+          reqId: r.reqId, method: r.method, chapterId: r.chapterId ?? null, saveId: r.saveId ?? null,
+          editSessionId: r.editSessionId ?? null, editSeq: r.editSeq ?? null,
+          expectedFileHash: r.expectedFileHash ?? null, targetHashHex: r.targetHashHex ?? r.fileHashHex ?? null,
+          status: r.status ?? null, ack: r.ack ?? null, type: r.type, errorCode: r.errorCode ?? null,
+          epochMs: r.epochMs, receivedEpochMs: r.receivedEpochMs,
+        })),
+        saves: (st?.saves ?? []).slice(-10).map(s => ({
+          chapterId: s.chapterId, saveId: s.saveId, editSessionId: s.editSessionId ?? null,
+          editSeq: s.editSeq, expectedFileHash: s.expectedFileHash, targetHashHex: s.targetHashHex,
+          status: s.status, reasonCode: s.reasonCode, ack: s.ack,
+        })),
+        editEvents: (m12?.events ?? []).filter(e => e.editKind !== undefined).slice(-15).map(e => ({
+          type: e.type, editKind: e.editKind,
+          ...(e.type === 'beforeinput' || e.type === 'input' ? { inputType: e.editKind } : {}),
+          composing: Boolean(e.composing), trust: Boolean(e.trust),
+          editor: Boolean(e.editor), activeTestId: e.activeTestId ?? null, epochMs: e.epochMs,
+        })),
+        focus: (m12?.focus ?? []).slice(-12),
+        states: (m12?.states ?? []).slice(-12),
+      };
+    })()`).catch(() => ({ rendererUnavailable: true }));
+  }
+  const mainKinds = new Set(["m12_window_focus", "m12_window_blur", "m12_window_command", "studio_window_size"]);
+  const mainEvents = app.readMainTripwire().filter((row) => mainKinds.has(row.kind)).slice(-12).map((row) => ({
+    kind: row.kind, ts: row.ts ?? null, command: row.command ?? null, frame: row.frame ?? null, content: row.content ?? null,
+  }));
+  const diag = { capturedAt: new Date().toISOString(), source, context, ...renderer, mainEvents };
+  const phaseDir = diagnosticDirs.get(app);
+  if (phaseDir !== undefined && fs.existsSync(phaseDir)) {
+    const file = path.join(phaseDir, "save-diagnostics.json");
+    const prior = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown> : null;
+    const previousRecords = prior === null
+      ? []
+      : [...(Array.isArray(prior.previousRecords) ? prior.previousRecords : []), { ...prior, previousRecords: undefined }];
+    const payload = previousRecords.length > 0 ? { ...diag, previousRecords } : diag;
+    fs.writeFileSync(file, JSON.stringify(payload, null, 2), "utf8");
+  }
+  const note = diagnosedErrors.has(base)
+    ? `\n[${source} 补充脱敏上下文] ${JSON.stringify(context)}`
+    : `\n[脱敏诊断摘要] ${JSON.stringify(diag)}`;
+  const wrapped = new Error(`${base.message}${note}`, { cause: base });
+  diagnosedErrors.add(wrapped);
+  return wrapped;
 }
 
 export async function requestOnPort<T>(app: DesktopHarness, method: string, params: unknown): Promise<T> {
@@ -233,6 +410,8 @@ export interface InputObservation {
   readonly type: string;
   readonly data?: string;
   readonly inputType?: string;
+  readonly editKind?: string;
+  readonly activeTestId?: string | null;
   readonly trust: boolean;
   readonly editor: boolean;
   readonly epochMs: number;
@@ -246,7 +425,9 @@ export interface ReceiptObservation {
   readonly reqId: string;
   readonly method: string;
   readonly saveId: string;
+  readonly editSessionId?: string;
   readonly editSeq: number;
+  readonly expectedFileHash?: string;
   readonly epochMs: number;
   readonly receivedEpochMs: number;
   readonly status?: string;

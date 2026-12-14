@@ -719,11 +719,43 @@ button {
   border-radius: 4px;
 }
 
-.thread-anchor summary span {
-  margin-left: 8px;
+.thread-summary-head {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  width: calc(100% - 16px);
+  vertical-align: top;
+}
+
+.thread-summary-chapter {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thread-summary-status {
+  flex-shrink: 0;
   font-size: 11.5px;
   font-weight: 400;
   color: var(--ink-3);
+}
+
+.thread-summary-note {
+  display: block;
+  margin-top: 2px;
+  padding-left: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ink-2);
+}
+
+.thread-anchor[open] .thread-summary-note {
+  display: none;
 }
 
 .thread-anchor p {
@@ -786,6 +818,14 @@ button {
   color: var(--ink-2);
   font-size: 14px;
   line-height: 1.65;
+}
+
+.empty-stage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
 }
 
 .empty-stage h1,
@@ -887,6 +927,12 @@ button {
   line-height: 1.6;
   color: var(--ink-1);
   font-weight: 500;
+}
+
+.fact-timeline {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink-2);
 }
 
 .notice-box {

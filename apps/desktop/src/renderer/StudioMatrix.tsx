@@ -55,7 +55,7 @@ export function StudioMatrix({ message, topic, busy, target, onUse }: {
     <div className="zstudio-plot-pair"><label>交会点<input value={chapter.meeting} onChange={(e) => setEditing({ ...chapter, meeting: e.target.value })} /></label>
       <label>伏笔<input value={chapter.seed} onChange={(e) => setEditing({ ...chapter, seed: e.target.value })} /></label></div>
     <div className="zstudio-scene-editor"><ol>{chapter.scenes.map((scene, i) => <li key={i}>
-      <input aria-label={`场景 ${i + 1}`} data-testid="matrix-scene" value={scene} onChange={(e) => setEditing({ ...chapter,
+      <textarea rows={2} aria-label={`场景 ${i + 1}`} data-testid="matrix-scene" value={scene} onChange={(e) => setEditing({ ...chapter,
         scenes: chapter.scenes.map((s, n) => n === i ? e.target.value : s) })} />
       <button className="btn btn-ghost" type="button" data-testid="matrix-up" disabled={busy || i === 0} aria-label="上移" onClick={() => reorder(i, i - 1)}>↑</button>
       <button className="btn btn-ghost" type="button" disabled={busy || i === chapter.scenes.length - 1} aria-label="下移" onClick={() => reorder(i, i + 1)}>↓</button>

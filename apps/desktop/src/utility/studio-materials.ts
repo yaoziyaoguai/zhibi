@@ -3,7 +3,7 @@ import { resolveBookQuote, type BookChapterDocument, type BookEntityDocument, ty
   type BookQuoteHit, type BookRepository, type BookWorkspaceListing } from "@zhibi/book";
 import { comparePositions, compile, isObservableAction, observationRanges, privateFragmentCheck, resolvePoint, resolveQuote, selectionBoundaries, viewAt, type CompileResult, type NarrativeDiagnostic,
   type NarrativeSnapshot, type NarrativeSource, type NarrativeTarget, type NarrativeToolTurn,
-  type QuoteEvidence, type SceneObservation, type TaskObject } from "@zhibi/narrative";
+  type QuoteEvidence, type SceneObservation, type TaskObject, type TextRange } from "@zhibi/narrative";
 import { exactSpan, locateSpan, sameCandidate, type AppendTarget, type AuthorPremise, type BriefRevision, type StudioCandidate, type StudioDecision,
   type Polish, type StudioMaterial, type StudioMessage, type StudioOpinion, type StudioPreview, type StudioTaskInput } from "../shared/studio-contract.js";
 import { StudioError } from "./studio-input.js";
@@ -60,18 +60,180 @@ function snapshot(repo: BookRepository, listing: BookWorkspaceListing) {
   } satisfies NarrativeSnapshot;
 }
 
+const QUOTE_SPAN_BOUNDARY = /[\n。！？!?；;]/u;
+const TRAILING_CLOSERS = /^[”’」』）】]+$/u;
+const ONLY_CLOSERS_OR_SPACE = /^[”’」』）】\s]+$/u;
+
+interface ObservationUnitMatch {
+  readonly unit: TextRange;
+  readonly trimmed: TextRange;
+  readonly trimmedQuote: string;
+}
+
+interface ChapterObservationCache {
+  readonly doc: BookChapterDocument;
+  readonly units: readonly TextRange[];
+}
+
 export function evidenceFromHit(hit: BookQuoteHit): QuoteEvidence {
   return { ref: { chapter: hit.chapterId, quote: hit.quote, prefix: hit.prefix, suffix: hit.suffix }, fileHashHex: hit.fileHashHex,
     range: { fromU16: hit.fromU16, toU16: hit.toU16 } };
 }
 
-function evidenceKey({ ref, fileHashHex, range }: QuoteEvidence) {
-  return `source:${createHash("sha256").update(JSON.stringify([ref.chapter, fileHashHex, range.fromU16, range.toU16, ref.quote])).digest("hex")}`;
+function evidenceKeyFor(chapter: string, fileHashHex: string, range: TextRange, quote: string): string {
+  return `source:${createHash("sha256").update(JSON.stringify([chapter, fileHashHex, range.fromU16, range.toU16, quote])).digest("hex")}`;
 }
 
-export async function findSource(index: BookIndex, query: string, materials: readonly StudioMaterial[]) {
+function evidenceKey({ ref, fileHashHex, range }: QuoteEvidence): string {
+  return evidenceKeyFor(ref.chapter, fileHashHex, range, ref.quote);
+}
+
+function validOffset(body: string, offset: number): boolean {
+  if (!Number.isInteger(offset) || offset < 0 || offset > body.length) return false;
+  const at = body.charCodeAt(offset);
+  const before = body.charCodeAt(offset - 1);
+  return !(at >= 0xdc00 && at <= 0xdfff && before >= 0xd800 && before <= 0xdbff);
+}
+
+function validTextRange(body: string, { fromU16, toU16 }: TextRange): boolean {
+  return fromU16 < toU16 && validOffset(body, fromU16) && validOffset(body, toU16);
+}
+
+function matchSingleObservation(body: string, units: readonly TextRange[], range: TextRange): ObservationUnitMatch | null {
+  if (!validTextRange(body, range)) return null;
+  const selected = body.slice(range.fromU16, range.toU16);
+  const trimmedQuote = selected.trim();
+  if (!trimmedQuote || selected.includes("\n")) return null;
+  const trimmedFrom = range.fromU16 + selected.length - selected.trimStart().length;
+  const trimmedTo = trimmedFrom + trimmedQuote.length;
+  for (const unit of units) {
+    if (unit.toU16 <= trimmedFrom) continue;
+    const sentence = body.slice(unit.fromU16, unit.toU16);
+    if (sentence.includes("\n")) return null;
+    const unitTrimmed = sentence.trim();
+    const unitTrimmedFrom = unit.fromU16 + sentence.length - sentence.trimStart().length;
+    if (unitTrimmed === trimmedQuote && unitTrimmedFrom === trimmedFrom) {
+      return { unit, trimmed: { fromU16: trimmedFrom, toU16: trimmedTo }, trimmedQuote };
+    }
+    return null;
+  }
+  return null;
+}
+
+function matchEvidenceObservation(entry: ChapterObservationCache | null, evidence: QuoteEvidence): ObservationUnitMatch | null {
+  if (entry === null || entry.doc.fileHashHex !== evidence.fileHashHex) return null;
+  const { fromU16, toU16 } = evidence.range;
+  if (!validTextRange(entry.doc.body, evidence.range)) return null;
+  if (entry.doc.body.slice(fromU16, toU16) !== evidence.ref.quote) return null;
+  return matchSingleObservation(entry.doc.body, entry.units, evidence.range);
+}
+
+function canonicalObservationKey(entry: ChapterObservationCache | null, evidence: QuoteEvidence): string | null {
+  const matched = matchEvidenceObservation(entry, evidence);
+  return matched === null ? null : evidenceKeyFor(evidence.ref.chapter, evidence.fileHashHex, matched.trimmed, matched.trimmedQuote);
+}
+
+/**
+ * 将真实索引 quoteForSpan 产出的边界截断命中（如漏掉句末右引号、引号内分句、或带上前句句末右引号）
+ * 严格对齐为唯一包络的单句 observationRanges 单元。
+ * 过期哈希、跨句块或任意短片段一律原样返回，交由叙事编译器按原有规则拦截。
+ */
+function alignQuoteEvidence(entry: ChapterObservationCache | null, evidence: QuoteEvidence): QuoteEvidence {
+  if (entry === null || entry.doc.fileHashHex !== evidence.fileHashHex) return evidence;
+  const { doc, units } = entry;
+  const { fromU16: from, toU16: to } = evidence.range;
+  if (!validTextRange(doc.body, evidence.range)) return evidence;
+  if (doc.body.slice(from, to) !== evidence.ref.quote || evidence.ref.quote.includes("\n")) return evidence;
+  if (matchSingleObservation(doc.body, units, evidence.range) !== null) return evidence;
+
+  // 仅处理严格满足 quoteForSpan 起止边界的索引命中，绝不把任意短片段扩成整句。
+  const validLeft = from === 0 || QUOTE_SPAN_BOUNDARY.test(doc.body.charAt(from - 1));
+  const validRight = to === doc.body.length || doc.body.charAt(to) === "\n" || QUOTE_SPAN_BOUNDARY.test(doc.body.charAt(to - 1));
+  if (!validLeft || !validRight) return evidence;
+
+  const overlapping = units.filter((unit) => unit.fromU16 < to && from < unit.toU16);
+  let target: TextRange | null = null;
+  if (overlapping.length === 1) {
+    const unit = overlapping[0]!;
+    if (unit.fromU16 <= from && to <= unit.toU16 && !ONLY_CLOSERS_OR_SPACE.test(evidence.ref.quote)) {
+      target = unit;
+    }
+  } else if (overlapping.length === 2) {
+    const [prev, curr] = overlapping as [TextRange, TextRange];
+    const leading = doc.body.slice(from, prev.toU16);
+    const bodyPart = doc.body.slice(curr.fromU16, to);
+    if (
+      prev.fromU16 < from &&
+      prev.toU16 === curr.fromU16 &&
+      to <= curr.toU16 &&
+      TRAILING_CLOSERS.test(leading) &&
+      bodyPart.length > 0 &&
+      !ONLY_CLOSERS_OR_SPACE.test(bodyPart)
+    ) {
+      target = curr;
+    }
+  }
+  if (target === null) return evidence;
+
+  const alignedQuote = doc.body.slice(target.fromU16, target.toU16);
+  if (alignedQuote.includes("\n") || alignedQuote.trim().length === 0) return evidence;
+  const { prefix, suffix } = exactSpan(doc.body, target.fromU16, target.toU16);
+  const ref = { chapter: doc.id, quote: alignedQuote, prefix, suffix };
+  const resolved = resolveBookQuote(doc.body, ref);
+  if (resolved?.fromU16 !== target.fromU16 || resolved.toU16 !== target.toU16) return evidence;
+  return { ref, fileHashHex: doc.fileHashHex, range: { fromU16: target.fromU16, toU16: target.toU16 } };
+}
+
+function alignQuoteHit(entry: ChapterObservationCache | null, hit: BookQuoteHit): BookQuoteHit {
+  if (entry === null) return hit;
+  const raw = evidenceFromHit(hit);
+  const aligned = alignQuoteEvidence(entry, raw);
+  if (aligned === raw) return hit;
+  return {
+    ...hit,
+    fromU16: aligned.range.fromU16,
+    toU16: aligned.range.toU16,
+    quote: aligned.ref.quote,
+    prefix: aligned.ref.prefix ?? "",
+    suffix: aligned.ref.suffix ?? "",
+  };
+}
+
+function lookupChapterCache(
+  chapters: ReadonlyMap<string, BookChapterDocument> | undefined,
+  chapterId: string,
+  cache: Map<string, ChapterObservationCache | null>,
+): ChapterObservationCache | null {
+  if (chapters === undefined) return null;
+  if (cache.has(chapterId)) return cache.get(chapterId)!;
+  const doc = chapters.get(chapterId);
+  const entry = doc === undefined ? null : { doc, units: [...observationRanges(doc.body)] };
+  cache.set(chapterId, entry);
+  return entry;
+}
+
+export async function findSource(
+  index: BookIndex,
+  query: string,
+  materials: readonly StudioMaterial[],
+  chapters?: ReadonlyMap<string, BookChapterDocument>,
+) {
+  const chapterCache = new Map<string, ChapterObservationCache | null>();
+  const entryFor = (chapterId: string) => lookupChapterCache(chapters, chapterId, chapterCache);
+
   const exact = await index.find({ kind: "text", query });
-  if (exact.hits.length || exact.notice !== null || exact.progress.state !== "ready") return exact.hits;
+  if (exact.hits.length || exact.notice !== null || exact.progress.state !== "ready") {
+    if (!exact.hits.length || chapters === undefined) return exact.hits;
+    const unique = new Map<string, BookQuoteHit>();
+    for (const rawHit of exact.hits) {
+      const entry = entryFor(rawHit.chapterId);
+      const hit = alignQuoteHit(entry, rawHit);
+      const ev = evidenceFromHit(hit);
+      const key = canonicalObservationKey(entry, ev) ?? evidenceKey(ev);
+      if (!unique.has(key)) unique.set(key, hit);
+    }
+    return [...unique.values()];
+  }
 
   // 模型有时把几个关键词拼在一次调用里。只拆查已获准原句里的词，实际命中仍须按本轮权限重新编译。
   const parts = [...new Set(query.trim().split(/[\s、，,；;]+/u))].filter(Boolean);
@@ -79,19 +241,46 @@ export async function findSource(index: BookIndex, query: string, materials: rea
   const quotes = materials.filter((m) => m.key.startsWith("source:") && m.source?.quote === m.text);
   const terms = parts.filter((word) => Array.from(word).length >= 2 && quotes.some((m) => m.text.includes(word)))
     .sort((a, b) => b.length - a.length).slice(0, 4);
+  const allowedKeys = new Set(quotes.map((m) => m.key));
+  if (chapters !== undefined) {
+    for (const m of quotes) {
+      if (!m.source || m.sourceOffset === undefined) continue;
+      const entry = entryFor(m.source.chapter);
+      const canonical = canonicalObservationKey(entry, {
+        ref: { chapter: m.source.chapter, quote: m.source.quote, prefix: m.source.prefix, suffix: m.source.suffix },
+        fileHashHex: m.source.fileHashHex,
+        range: { fromU16: m.sourceOffset, toU16: m.sourceOffset + m.source.quote.length },
+      });
+      if (canonical !== null) allowedKeys.add(canonical);
+    }
+  }
   const found = new Map<string, BookQuoteHit>();
   for (const word of terms) {
     const matches = await index.find({ kind: "text", query: word });
     if (matches.notice !== null || matches.progress.state !== "ready") return [];
-    for (const hit of matches.hits) {
-      const key = evidenceKey(evidenceFromHit(hit));
-      if (quotes.some((m) => m.key === key)) found.set(key, hit);
+    for (const rawHit of matches.hits) {
+      const entry = entryFor(rawHit.chapterId);
+      const hit = alignQuoteHit(entry, rawHit);
+      const ev = evidenceFromHit(hit);
+      const exactKey = evidenceKey(ev);
+      const canonical = canonicalObservationKey(entry, ev);
+      if (allowedKeys.has(exactKey) || (canonical !== null && allowedKeys.has(canonical))) {
+        const dedupKey = canonical ?? exactKey;
+        if (!found.has(dedupKey)) found.set(dedupKey, hit);
+      }
     }
   }
   return [...found.values()];
 }
 
-function tailSentences(document: BookChapterDocument, continuation = false): QuoteEvidence[] {
+const pureDialogue = /^(?:“[^“”\n]{1,160}”|「[^「」\n]{1,160}」|『[^『』\n]{1,160}』)$/u;
+
+function isNarrativeAction(quote: string): boolean {
+  const trimmed = quote.trim();
+  return !pureDialogue.test(trimmed) && isObservableAction(trimmed);
+}
+
+function tailSentences(document: BookChapterDocument, expanded = false): QuoteEvidence[] {
   const eligible: QuoteEvidence[] = [];
   const tail = Math.max(0, document.body.length - 6_000);
   const from = tail === 0 ? 0 : document.body.indexOf("\n", tail) + 1;
@@ -106,12 +295,43 @@ function tailSentences(document: BookChapterDocument, continuation = false): Quo
     if (resolveBookQuote(document.body, ref)?.fromU16 !== start) continue;
     eligible.push({ ref, fileHashHex: document.fileHashHex, range: { fromU16: start, toU16: end } });
   }
-  if (!continuation) return eligible.slice(-SOURCE_CAP);
-  // 兼取近期场面的起因和结果。中段的可见动作与对白单独留位，不被收尾的环境句挤走。
+  if (!expanded) {
+    if (eligible.length <= SOURCE_CAP) return eligible;
+    // 在总量上限内优先为尾段的物理动作与状态落定句留位，避免大量纯短对白挤走动作结果。
+    // 所选候选保持原文先后顺序，最终仍全部交由叙事编译器逐句复核权限。
+    const picked = new Set<number>();
+    const actionLimit = Math.ceil((SOURCE_CAP * 2) / 3);
+    for (let i = eligible.length - 1; i >= 0 && picked.size < actionLimit; i -= 1) {
+      if (isNarrativeAction(eligible[i]!.ref.quote)) picked.add(i);
+    }
+    for (let i = eligible.length - 1; i >= 0 && picked.size < SOURCE_CAP; i -= 1) {
+      picked.add(i);
+    }
+    return [...picked].sort((a, b) => a - b).map((i) => eligible[i]!);
+  }
+  // 兼取近期场面的起因和结果。中后段的物理动作与状态落定句优先留位，不被大量纯短对白或环境句挤走。
   // 此处只扩充候选池，最终仍以本轮视角、时点、公开范围和作者移除为准。
   if (eligible.length <= 24) return eligible;
-  const middle = eligible.slice(8, -16).filter(({ ref }) => isObservableAction(ref.quote)).slice(-SOURCE_CAP);
-  return [...eligible.slice(0, 8), ...middle, ...eligible.slice(-16)];
+  const headCap = 8;
+  const tailCap = 16;
+  const totalCap = headCap + SOURCE_CAP + tailCap;
+  const picked = new Set<number>();
+  for (let i = 0; i < headCap; i += 1) picked.add(i);
+  const actionLimit = headCap + 20;
+  for (let i = eligible.length - 1; i >= headCap && picked.size < actionLimit; i -= 1) {
+    if (isNarrativeAction(eligible[i]!.ref.quote)) picked.add(i);
+  }
+  const recentFloor = Math.max(headCap, eligible.length - tailCap);
+  for (let i = eligible.length - 1; i >= recentFloor && picked.size < totalCap; i -= 1) {
+    picked.add(i);
+  }
+  for (let i = eligible.length - 1; i >= headCap && picked.size < totalCap; i -= 1) {
+    if (isObservableAction(eligible[i]!.ref.quote)) picked.add(i);
+  }
+  for (let i = eligible.length - 1; i >= headCap && picked.size < totalCap; i -= 1) {
+    picked.add(i);
+  }
+  return [...picked].sort((a, b) => a - b).map((i) => eligible[i]!);
 }
 
 async function relatedMentions(index: BookIndex, listing: BookWorkspaceListing, document: BookChapterDocument, instruction: string) {
@@ -177,6 +397,7 @@ export interface Grounded {
   readonly preview: StudioPreview;
   readonly object: TaskObject | null;
   readonly objectBody: string | null;
+  readonly chapters: ReadonlyMap<string, BookChapterDocument>;
 }
 
 export async function groundTask(repo: BookRepository, index: BookIndex, input: GroundingInput): Promise<Grounded> {
@@ -187,24 +408,59 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
   const sources: NarrativeSource[] = [];
   let choices: SceneChoices = [];
   const observations: SceneObservation[] = [];
+  const observedKeys = new Set<string>();
   const evidence = new Map<string, QuoteEvidence>();
   const removed = new Set(task.omitted?.map((key) => key.replace(/\|[a-f0-9]{64}$/u, "")));
   const examined = new Set(task.reviewedMaterials);
   const notices = new Set<string>();
+  const chapterById = new Map(rawBook.chapters.map((doc) => [doc.id, doc]));
+  const chapterUnitsCache = new Map<string, ChapterObservationCache | null>();
   let position: NarrativeTarget = { kind: "discussion" };
   let previous: BookChapterDocument | null = null;
   let official: BookChapterDocument | null = null;
+  let chapterReviewDiscussion = false;
   let object: TaskObject | null = null;
   let segments: ReturnType<typeof exactSpan>[] | undefined;
 
+  function chapterEntry(chapterId: string): ChapterObservationCache | null {
+    return lookupChapterCache(chapterById, chapterId, chapterUnitsCache);
+  }
+
+  function alignEvidence(source: QuoteEvidence): QuoteEvidence {
+    return alignQuoteEvidence(chapterEntry(source.ref.chapter), source);
+  }
+
+  function sourceKey(source: QuoteEvidence): string {
+    return canonicalObservationKey(chapterEntry(source.ref.chapter), source) ?? evidenceKey(source);
+  }
+
+  function isRemoved(source: QuoteEvidence): boolean {
+    if (removed.has(evidenceKey(source))) return true;
+    const entry = chapterEntry(source.ref.chapter);
+    const matched = matchEvidenceObservation(entry, source);
+    if (matched === null || entry === null) return false;
+    const canonicalKey = evidenceKeyFor(source.ref.chapter, source.fileHashHex, matched.trimmed, matched.trimmedQuote);
+    if (removed.has(canonicalKey)) return true;
+    const unitQuote = entry.doc.body.slice(matched.unit.fromU16, matched.unit.toU16);
+    const unitKey = evidenceKeyFor(source.ref.chapter, source.fileHashHex, matched.unit, unitQuote);
+    return removed.has(unitKey);
+  }
+
+  function addObservation(source: QuoteEvidence) {
+    const key = evidenceKey(source);
+    if (observedKeys.has(key)) return;
+    observedKeys.add(key);
+    observations.push({ evidence: source, audience: "inferred", restricted });
+  }
+
   function quote(source: QuoteEvidence, role: "context" | "search" | "style-example", required = false) {
-    const id = evidenceKey(source);
-    if (removed.has(id) || evidence.has(id)) return;
+    const id = sourceKey(source);
+    if (isRemoved(source) || evidence.has(id)) return;
     evidence.set(id, source);
     sources.push({ id, role, evidence: source, required, priority: role === "context" ? 15 : 5 });
     // 作者点名的原句不可无声丢弃，但点名本身不能把他人的内心话变成公开观察。
     if (!strict || examined.has(id)) {
-      observations.push({ evidence: source, audience: "inferred", restricted });
+      addObservation(source);
     }
   }
 
@@ -224,8 +480,12 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
     }
     if (target.cursor !== undefined && target.cursor > official.body.length) throw new StudioError("TARGET_CHANGED", "光标已变化。");
     const offsetU16 = target.span?.from ?? target.cursor;
-    position = offsetU16 === undefined ? { kind: "chapter", chapterId: target.chapterId }
-      : { kind: "position", chapterId: target.chapterId, offsetU16 };
+    // 整章回顾讨论（无选区、无光标、非起草/试写）阅读截止到本章末；整章起草、审稿与选区/光标保持原界限。
+    chapterReviewDiscussion = target.span === null && target.cursor === undefined &&
+      task.intent === "discuss" && !task.allowDraft && !task.audition;
+    position = offsetU16 !== undefined ? { kind: "position", chapterId: target.chapterId, offsetU16 }
+      : chapterReviewDiscussion ? { kind: "position", chapterId: target.chapterId, offsetU16: official.body.length }
+      : { kind: "chapter", chapterId: target.chapterId };
     const previousIndex = listing.chapters.findIndex((entry) => entry.id === target.chapterId) - 1;
     const entry = listing.chapters[previousIndex];
     if (entry !== undefined) previous = chapterDocument(repo, entry.id);
@@ -275,10 +535,10 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
   };
   const book = { ...rawBook, privateNotes: [...rawBook.privateNotes, ...input.privateNotes, ...excluded, ...stale] };
   const revisedPremises = input.changedLine || withdrawn.length > 0 || [...removed].some((key) => key.startsWith("author:"));
-  const tail = previous && !blind ? tailSentences(previous, task.continuation) : [];
+  const tail = previous && !blind ? tailSentences(previous, Boolean(task.continuation || task.reviewMode === "continuity")) : [];
   if (task.pickup !== undefined) {
-    const selected = tail.find((item) => evidenceKey(item) === task.pickup);
-    if (!selected || removed.has(task.pickup)) throw new StudioError("TARGET_CHANGED", "接续原句已变化或移除，请重新选择起点。");
+    const selected = tail.find((item) => sourceKey(item) === task.pickup || evidenceKey(item) === task.pickup);
+    if (!selected || removed.has(task.pickup) || isRemoved(selected)) throw new StudioError("TARGET_CHANGED", "接续原句已变化或移除，请重新选择起点。");
     quote(selected, "context", true);
   }
   for (const requested of task.sources ?? []) {
@@ -292,10 +552,17 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
   if (task.intent !== "review" || task.reviewMode === "continuity") {
     if (previous !== null) {
       for (const source of tail) quote(source, "context");
-      for (const source of await relatedMentions(index, listing, previous, task.instruction)) quote(source, "search");
+      for (const raw of await relatedMentions(index, listing, previous, task.instruction)) {
+        if (!isRemoved(raw)) quote(alignEvidence(raw), "search");
+      }
     }
     if (official !== null && target?.kind === "chapter" && target.cursor !== undefined) {
       for (const source of tailSentences({ ...official, body: official.body.slice(0, target.cursor) })) quote(source, "context");
+    } else if (official !== null && chapterReviewDiscussion) {
+      for (const source of tailSentences(official, true)) quote(source, "context");
+      for (const raw of await relatedMentions(index, listing, official, task.instruction)) {
+        if (!isRemoved(raw)) quote(alignEvidence(raw), "search");
+      }
     }
   }
 
@@ -434,11 +701,17 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
   }
 
   const turns = input.turns?.map(({ calls, results }) => ({ calls, results: results.map(({ id, sources }) => ({ id,
-    sources: sources.filter((item) => !removed.has(evidenceKey(item.evidence))),
+    sources: sources.flatMap((item) => {
+      if (removed.has(item.id) || isRemoved(item.evidence)) return [];
+      const aligned = alignEvidence(item.evidence);
+      if (isRemoved(aligned)) return [];
+      return [{ ...item, evidence: aligned }];
+    }),
   })) }));
   for (const turn of turns ?? []) for (const result of turn.results) for (const source of result.sources) {
     evidence.set(source.id, source.evidence);
-    // 工具命中本身不追加观察授权；由本轮复核过的同一条原句提供资格。
+    // 查据命中不直接越权放行，仅作为推断观察候选交由编译器逐条复核原件、单句边界、W/R/POV 与保密范围。
+    if (!blind) addObservation(source.evidence);
   }
 
   const tools = !blind && !input.finalRound && listing.chapters.length > 0;
@@ -482,7 +755,7 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
   }
   for (const diagnostic of compileResult.diagnostics) notices.add(description[diagnostic.code]);
   const objectBody = object === null ? null : object.kind === "candidate" ? object.body : official!.body;
-  return { object, objectBody, compileResult, premises, choices, preview: { materials, decisions: task.decisions, lenses: task.lenses, notices: [...notices],
+  return { object, objectBody, compileResult, premises, choices, chapters: chapterById, preview: { materials, decisions: task.decisions, lenses: task.lenses, notices: [...notices],
     ...(openThreads.length ? { openThreads } : {}),
     blocked: compileResult.kind === "blocked" || segments !== undefined,
     ...(segments === undefined ? {} : { segments }) } };

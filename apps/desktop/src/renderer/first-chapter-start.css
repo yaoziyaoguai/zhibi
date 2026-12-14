@@ -1,0 +1,528 @@
+/* 首章实操：书架「带我写第一章」入口按钮与内联两步起步视图 */
+
+/* 欢迎题头标题旁的主入口按钮（不增高题头、不遮挡山水插画与三路径） */
+.shelf-heading[data-onboarding="true"] .first-start-title-row {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  max-width: min(640px, 74%);
+  margin: 0 0 6px;
+}
+
+.shelf-heading[data-onboarding="true"] .first-start-title-row h1 {
+  margin: 0;
+}
+
+.first-start-btn.btn-primary {
+  height: 34px;
+  padding: 0 13px 0 12px;
+  border-radius: 8px;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  flex-shrink: 0;
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 26%, transparent);
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 160ms ease, transform 120ms ease;
+}
+
+.first-start-btn.btn-primary:hover:not(:disabled) {
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 34%, transparent);
+}
+
+.first-start-btn .ink-icon:last-child {
+  transition: transform 140ms ease;
+}
+
+.first-start-btn:hover:not(:disabled) .ink-icon:last-child {
+  transform: translateX(2px);
+}
+
+/* 独立双步内联视图 */
+.first-start-flow {
+  max-width: 720px;
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.first-start-head {
+  isolation: isolate;
+  position: relative;
+  padding: clamp(6px, 1.4vh, 14px) 0 clamp(14px, 2.2vh, 22px);
+  border-bottom: 1px solid var(--line-hair);
+}
+
+.first-start-head::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: -1px;
+  width: 36px;
+  height: 1px;
+  background: var(--accent);
+  opacity: 0.78;
+}
+
+.first-start-head .shelf-landscape {
+  top: auto;
+  bottom: -2px;
+  right: 6px;
+  width: auto;
+  height: 104px;
+  mask-image: linear-gradient(90deg, transparent, black 30%, black 92%, transparent),
+    linear-gradient(0deg, transparent, black 16%);
+  mask-composite: intersect;
+}
+
+.first-start-topbar {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.first-start-progress {
+  display: flex;
+  align-items: center;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  color: var(--ink-3);
+  font: 500 12.5px/1.4 var(--font-ui);
+  white-space: nowrap;
+}
+
+.first-start-progress li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.first-start-progress li + li::before {
+  content: "";
+  width: clamp(16px, 2vw, 28px);
+  margin: 0 5px 0 11px;
+  height: 1px;
+  background: var(--line-bezel);
+}
+
+.first-start-progress li > span {
+  display: grid;
+  place-items: center;
+  width: 21px;
+  height: 21px;
+  border: 1px solid var(--line-bezel);
+  border-radius: 50%;
+  font-size: 11px;
+}
+
+.first-start-progress [aria-current] {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.first-start-progress [aria-current] > span {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.first-start-progress [data-passed="true"] > span {
+  background: var(--reference-soft);
+  color: var(--reference);
+  border-color: transparent;
+}
+
+.first-start-exit.btn-ghost {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  background: color-mix(in srgb, var(--bg-stage) 76%, transparent);
+  backdrop-filter: blur(4px);
+}
+
+.first-start-exit.btn-ghost:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--ink-1);
+}
+
+.first-start-head h1 {
+  position: relative;
+  z-index: 1;
+  margin: 0 0 6px;
+  max-width: min(500px, 74%);
+  color: var(--ink-1);
+  font: 600 clamp(25px, 3vw, 34px)/1.28 var(--font-title);
+  letter-spacing: 0.05em;
+}
+
+.first-start-question {
+  position: relative;
+  z-index: 1;
+  margin: 0;
+  max-width: min(520px, 78%);
+  color: var(--ink-2);
+  font: 400 14px/1.65 var(--font-ui);
+}
+
+/* 主交互卡片 */
+.first-start-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 22px 24px;
+  border-radius: 14px;
+  border: 1px solid var(--line-hair);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-soft);
+}
+
+/* 第 1 步：想法输入区 */
+.first-start-idea-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.first-start-field-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.first-start-field-title {
+  color: var(--ink-2);
+  font: 500 13px/1.4 var(--font-ui);
+}
+
+.first-start-counter {
+  color: var(--ink-3);
+  font: 400 11.5px/1.3 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.first-start-textarea {
+  width: 100%;
+  min-height: 168px;
+  max-height: 290px;
+  padding: 13px 15px;
+  border-radius: 10px;
+  border: 1px solid var(--line-bezel);
+  background: var(--bg-stage);
+  color: var(--ink-1);
+  font: 400 14.5px/1.75 var(--font-ui);
+  resize: vertical;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-bezel) transparent;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.first-start-textarea:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--ink-3) 55%, transparent);
+}
+
+.first-start-textarea:focus {
+  border-color: var(--line-focus);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.first-start-textarea:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 1px;
+  border-color: var(--line-focus);
+}
+
+.first-start-textarea::placeholder {
+  color: var(--ink-3);
+}
+
+.first-start-assist-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.first-start-example-btn.btn {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--line-hair));
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease;
+}
+
+.first-start-example-btn.btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  border-color: var(--accent);
+}
+
+.first-start-example-btn.btn:disabled {
+  border-color: var(--line-hair);
+  background: var(--surface-subtle);
+  color: var(--ink-3);
+  opacity: 0.65;
+}
+
+.first-start-shortcut-hint {
+  color: var(--ink-3);
+  font: 400 12px/1.45 var(--font-ui);
+}
+
+/* 第 2 步：想法预览与位置/书名表单 */
+.first-start-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 11px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--line-hair);
+  border-left: 2.5px solid var(--accent);
+  background: var(--surface-subtle);
+}
+
+.first-start-preview-label {
+  color: var(--ink-3);
+  font: 500 11.5px/1.3 var(--font-ui);
+  letter-spacing: 0.04em;
+}
+
+.first-start-preview-text {
+  margin: 0;
+  color: var(--ink-1);
+  font: 400 13.5px/1.6 var(--font-ui);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.first-start-fields {
+  display: grid;
+  gap: 14px;
+}
+
+.first-start-location {
+  display: flex;
+  align-items: end;
+  gap: 8px;
+  min-width: 0;
+}
+
+.first-start-card .field-group {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.first-start-card .field-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.first-start-card .field-label span {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--ink-3);
+}
+
+.first-start-card .text-input {
+  width: 100%;
+  height: 36px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid var(--line-bezel);
+  background: var(--bg-stage);
+  color: var(--ink-1);
+  font: 12.5px var(--font-ui);
+}
+
+.first-start-card .text-input:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--ink-3) 55%, transparent);
+}
+
+.first-start-card .text-input:focus {
+  border-color: var(--line-focus);
+}
+
+.first-start-card .text-input:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 1px;
+  border-color: var(--line-focus);
+}
+
+.first-start-card .text-input::placeholder {
+  color: var(--ink-3);
+}
+
+.first-start-location .btn {
+  height: 36px;
+  padding: 0 13px;
+  border-radius: 7px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.first-start-card .error-banner {
+  overflow-wrap: anywhere;
+}
+
+/* 底部动作栏 */
+.first-start-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line-hair);
+}
+
+.first-start-actions[data-step="1"] {
+  justify-content: flex-end;
+}
+
+.first-start-actions .btn {
+  height: 36px;
+  padding: 0 15px;
+  border-radius: 8px;
+  white-space: nowrap;
+}
+
+.first-start-primary.btn-primary {
+  height: 38px;
+  padding: 0 18px;
+  font-size: 13.5px;
+}
+
+.first-start-footnote {
+  margin: -4px 0 0;
+}
+
+/* 紧凑视口（1000×660）自适应 */
+@media (max-width: 1080px), (max-height: 720px) {
+  .book-shelf[data-home="true"] .shelf-heading[data-onboarding="true"] .first-start-title-row {
+    margin-bottom: 4px;
+    gap: 6px 12px;
+  }
+
+  .book-shelf[data-home="true"] .shelf-heading[data-onboarding="true"] .first-start-title-row h1 {
+    margin-bottom: 0;
+  }
+
+  .first-start-btn.btn-primary {
+    height: 32px;
+    padding: 0 12px 0 11px;
+    font-size: 13px;
+  }
+
+  .first-start-flow {
+    gap: 13px;
+  }
+
+  .first-start-head {
+    padding: 2px 0 12px;
+  }
+
+  .first-start-head .shelf-landscape {
+    height: 79px;
+  }
+
+  .first-start-topbar {
+    margin-bottom: 8px;
+  }
+
+  .first-start-head h1 {
+    font-size: 26px;
+    margin-bottom: 4px;
+  }
+
+  .first-start-question {
+    font-size: 13px;
+  }
+
+  .first-start-card {
+    padding: 16px 20px;
+    gap: 12px;
+    border-radius: 12px;
+  }
+
+  .first-start-textarea {
+    min-height: 128px;
+    max-height: 220px;
+    padding: 11px 13px;
+    font-size: 14px;
+    line-height: 1.68;
+  }
+
+  .first-start-preview {
+    padding: 9px 12px;
+  }
+
+  .first-start-fields {
+    gap: 11px;
+  }
+
+  .first-start-actions {
+    padding-top: 4px;
+  }
+
+  .first-start-primary.btn-primary {
+    height: 36px;
+    padding: 0 16px;
+  }
+}
+
+@media (max-width: 760px) {
+  .shelf-heading[data-onboarding="true"] .first-start-title-row,
+  .first-start-head h1,
+  .first-start-question {
+    max-width: none;
+  }
+
+  .first-start-head .shelf-landscape {
+    opacity: 0.4;
+  }
+
+  .first-start-location {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .first-start-btn.btn-primary,
+  .first-start-btn .ink-icon:last-child,
+  .first-start-textarea,
+  .first-start-example-btn.btn,
+  .first-start-card .text-input,
+  .first-start-card .btn {
+    transition: none;
+  }
+
+  .first-start-btn:hover:not(:disabled) .ink-icon:last-child {
+    transform: none;
+  }
+}

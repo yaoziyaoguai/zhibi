@@ -8,7 +8,7 @@
   "environment": "macOS 15.5 arm64，APFS disk3s1，Electron 45.7.0。实窗使用仓库外虚构样书及独立 userData，离线回读副本在本轮隔离目录。Apple 简体拼音父输入源未启用。",
   "verification": {
     "level": "integration",
-    "reason": "目标 18 书架与工作台，构建 c903adbfd94b。全量 376 项通过、2 项默认跳过，另跑外框 39 项和前台长书通过。实窗对照、请求反例及耐久回执见本轮证据。原生组字未验，商业云仅有此前构建记录，网关和作者留稿待验。",
+    "reason": "目标 18 首章实操与章尾取材复验，构建 4bdf3dcb8895。全仓 508 项通过，2 项默认跳过。长书前台另跑通过，首章实操四个实窗覆盖手写、受控起草、采纳手改与冷开续章。未复验原生组字、商业云或网关，作者留稿待本人判断。",
     "freshness": "content",
     "repository_policy": "devco-repository.json",
     "repository_scope": "m1-a",
@@ -58,20 +58,20 @@
 
 **目标 18 · 从一句话到两章。** 这次用同一个主题走完直写、选方向、改前提、挑写法、保留原句、局改、采纳、手改和冷开续写。已有三本用指定 OpenAI 档案写出的虚构样书。题材自由选择，栖港是按需启用专业辅助的一个例子。[试用与修复](#目标-18-实连试用与交互审计) · [本地反例](#目标-18-从一句话到两章) · [仍需验证](#下一步)
 
-**2026-12-14 · 书架与写作界面**　[实窗前后对照](../.project-workflow/m1-4-m1-5/visual-cmMId7/compare.html) · [本轮证据](#目标-18-书架与写作工作台视觉复核)。本页的 `.project-workflow` 链接、虚构书架与试用启动命令仅供验收机回读，未随源码发布。新克隆按[快速启动](../README.md#环境要求与快速启动)构建，用 `pnpm --filter @zhibi/desktop start` 打开日常书架。
+**2026-12-14 · 带我写第一章**　[提交前试用](#目标-18-提交前试用) · [首章实操与复验](#目标-18-首章实操) · [试用书架](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/ferry-recent-1380-9i3km4gt/ferry-recent/00-shelf.png) · [九本虚构样书](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/books18/inventory.json) · [已启动的试用窗口](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/window.json)。首次点击「带我写第一章」，也可以直接写、聊或打开已有书。跳过后，在首页点顶栏「新手引导」→「重新选择起步方式」。保留[上一版三条起步路径](#目标-18-首次使用引导)。
 
-**这次先试三项工作台功能**　[联合验收和适用边界](#目标-18-档案伴写和卷章维护) · [共同执行包](../.project-workflow/m1-4-m1-5-execution.md#试用修复与工作台联合决策) · [试用书架清单](../.project-workflow/m1-4-m1-5/visual-cmMId7/books18/inventory.json)
+**2026-12-14 · 从空书到下一章**　[实窗前后对照](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/compare.html) · [逐项复核与验收](#目标-18-通用创作与新手体验复核) · [联合执行包](../.project-workflow/m1-4-m1-5-execution.md#再试用后的通用修复与上手) · [九本虚构书](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/books18/inventory.json)。本页的 `.project-workflow` 链接和试用书架仅在验收机上可用。新克隆按[快速启动](../README.md#环境要求与快速启动)构建，用 `pnpm --filter @zhibi/desktop start` 开日常书架。
 
 ```sh
 cd "$HOME/work_space/zhibi"
-pnpm --filter @zhibi/desktop start --user-data-dir="$PWD/.project-workflow/m1-4-m1-5/visual-cmMId7/books18/userData"
+pnpm --filter @zhibi/desktop start --user-data-dir="$PWD/.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/books18/userData"
 ```
 
-1. 打开《渡口的铜扣》→《靠岸以前》，选“一枚旧铜扣”→「精修选区」→「五感扩写」→「预览取材」。宽窗可以对照左边原稿，试着切换「讨论」「审稿」「查前文」。窄窗按 Esc 收起预览或伴写，再点「回到伴写」。
-2. 回到原稿再选“一枚旧铜扣”→「埋伏笔」，写“半个澄字”并预览、确认。在《迟到的船》选“那枚铜扣”，展开左侧伏笔，点「在选区回收」。尝试把第二章前移到第一章之前，看看时间冲突。取消后可撤销回收、再预览调序。目录箭头和聚焦章名后按 ⌥↑ / ⌥↓ 都能试。
-3. 「模型档案」可以新增、改名、停用与恢复。这个书架初始没有模型档案，试前两步无需接入模型。想用自己的档案，在仓库根执行 `pnpm --filter @zhibi/desktop start` 回日常书架。修改档案不会替作者发送请求。
+1. 「带我写第一章」→ 输入自己的想法或点「试填示例」→「选保存位置」→ 选一个新的空文件夹 →「新建一本书」→「我自己写」。在下方正文写开头，点「写变化」，写出人物的反应，再点「写结尾」。正文保存后点「完成第一章」→「完成引导」。从左栏回读，从上方「写下一章」继续。试用书架没有模型档案，手写全程离线。已配好模型时也可选「预览取材」，核对后亲自发送，读完点「采用为新章」，再亲手改一句。
+2. 想看改稿，用《渡口的铜扣》→《靠岸以前》，选“一枚旧铜扣”→「精修选区」→「五感扩写」→「预览取材」。回原稿还可选它「埋伏笔」，在《迟到的船》选“那枚铜扣”回收。把第二章前移看看时间冲突，取消后仍可回到原句。
+3. 想看跨章和旧稿，读《修表摊》第二章，打开「主题记录」→「创作笔记」找 D2《打烊》，回到讨论比较同场两种写法。「写下一章」能预览实际接续依据。换《戏园散场》看大纲、运行记录，再到《江岸夜话》展开另一个方向，确认前原决定保留。
 
-《渡口的铜扣》是本轮另写的三章练习稿，供试改。另八本是上轮受控运行的独立回读副本。读《修表摊》时可点「主题记录」找 D2《打烊》，再回到讨论比较两个样段。受控稿件只验证流程与版本关系。
+《渡口的铜扣》是可改的三章练习稿。余下八本来自本次受控运行的独立副本。日常书架和试用书架分开，受控稿件供核对流程与版本关系，无法评价模型的写作品质。
 
 **回看上轮问题**　在仓库根启动下方书架。点《最后一袋底片》→「排版」→「温纸」和 20 号，读《七点以前》末段，再读《门槛》里梁姨拿钥匙的动作。选一句看就地出现的精修入口。进「主题记录」对照 B 与 B2 的押金句。要复现当初的整章审稿，改用第二个书架，在主题中选 B →「审稿」→「连续性审校」→「预览取材」。可用[当时的完整审稿指令](#原试用审稿指令)复核。这两份是从同一本虚构样书分离的两个时点，无模型档案，供离线复核。[本轮证据](#目标-18-独立试用复核与工作台修复) · [联合执行包](../.project-workflow/m1-4-m1-5-execution.md#试用修复与工作台联合决策)
 
@@ -236,6 +236,75 @@ pnpm --filter @zhibi/desktop start --user-data-dir="$HOME/work_space/zhibi-read1
 - frontmatter 中的 `repository_scope` 沿用现存仓库基线标识 `m1-a`。此标识用于比较文件归属。当前产品切片按 M1.1 至 M1.6 编号。Git 提交、推送遵循任务授权。
 
 ## 最近验证
+
+### 目标 18 提交前试用
+
+**2026-12-14**　[最终构建](../.project-workflow/m1-4-m1-5/release-confirm-bHuH5S/build.json) `4bdf3dcb8895`。与[初试构建](../.project-workflow/m1-4-m1-5/release-trial-49jnuQ/build.json)相比，21 份产物中只有创作进程代码和两份源码映射变化。首章实操使用项目 Electron 驱动，打开[四个独立前台窗口](../.project-workflow/m1-4-m1-5/release-confirm-bHuH5S/review/verified.json)，外框 1000×660 和 1380×880。通用桌面控制工具两次未取得窗口。改用 CDP 向真实编辑器输入正文，保存到独立书架。建书直接填写目录，未核对原生选择器。
+
+**试用中修复**　[初试](../.project-workflow/m1-4-m1-5/release-trial-49jnuQ/trial/run.log)时“帘子还没落下”已写入第一章，续章取材却漏了这句。旧规则主要识别已完成的动作。多写一个“来”后，“还没落下来”又会被当成方位描写，甚至把[疑问句](../.project-workflow/m1-4-m1-5/release-confirm-bHuH5S/questions.log)当成陈述。现在单独判断具体物件及相应的否定状态，不推断动作已经发生。见[叙事层正反例](../packages/zhibi-narrative/test/narrative-actions.contract.test.ts)和[桌面取材回归](../apps/desktop/test/studio-materials-continuity.contract.test.ts)。[修复前后请求对比](../.project-workflow/m1-4-m1-5/release-confirm-bHuH5S/review/difference.json)显示，续章请求仅新增章尾原句，前文引用从四句变成五句。
+
+- **手写**　《没取的相片》从空书架试填并清空示例、写入新想法，返回上一步确认目录与书名保留。修改章题，按起笔、变化和收尾输入，[完成后核对磁盘文件](../.project-workflow/m1-4-m1-5/release-confirm-bHuH5S/review/repair16/zhibi-first-local-1000-wKGGBy/write/first.md)。[重开预览](../.project-workflow/m1-4-m1-5/release-confirm-bHuH5S/review/repair16/zhibi-first-local-1000-wKGGBy/cold/12-preview.png)核对末句，未配置模型，未发请求。
+- **本地受控起草**　《舞台尽头》现场配置虚构档案，预览前后均未发送，确认后按实际请求中的人物、钥匙刻号和指定末句返回[候选](../.project-workflow/m1-4-m1-5/release-confirm-bHuH5S/review/repair16/zhibi-first-ai-1380-PcdBNQ/write/07-candidate.png)。[采用后](../.project-workflow/m1-4-m1-5/release-confirm-bHuH5S/review/repair16/zhibi-first-ai-1380-PcdBNQ/write/adopted.md)手动将接钥匙的人从鼓手改为[裁缝阿桃](../.project-workflow/m1-4-m1-5/release-confirm-bHuH5S/review/repair16/zhibi-first-ai-1380-PcdBNQ/write/edited.md)。重启后仅输入“继续”，[发送材料](../.project-workflow/m1-4-m1-5/release-confirm-bHuH5S/review/repair16/zhibi-first-ai-1380-PcdBNQ/next/11-materials.png)和[第二章正式文件](../.project-workflow/m1-4-m1-5/release-confirm-bHuH5S/review/repair16/zhibi-first-ai-1380-PcdBNQ/next/second.md)均反映新去向。删掉交接或章尾引文会被受控端拒绝，替换接钥匙的人会改变下一章开头。[两次保存与改后哈希](../.project-workflow/m1-4-m1-5/release-confirm-bHuH5S/review/repair16/zhibi-first-ai-1380-PcdBNQ/result.json)。没有接入商业云或自定义网关，稿件是否值得保留由作者判断。
+- **实际移除引文**　《江上候闸》同一章冷开两次，保留或[点击「不带入」](../.project-workflow/m1-4-m1-5/release-confirm-bHuH5S/toggle/repair16/zhibi-lock-state-1380-daDrfI/without/02-removed.png)。[请求和候选对照](../.project-workflow/m1-4-m1-5/release-confirm-bHuH5S/toggle/repair16/zhibi-lock-state-1380-daDrfI/paired.json)中，只在保留时发送“闸门还没升起”，候选也随选择改变。两次都未带出猜测和疑问。未采用候选，原稿字节不变。
+- **全仓**　[类型检查](../.project-workflow/m1-4-m1-5/release-confirm-bHuH5S/types.log)、桌面、书仓和叙事测试的严格类型检查通过。[pnpm test](../.project-workflow/m1-4-m1-5/release-confirm-bHuH5S/full.log)连续跑完，508 项通过、2 项默认跳过。[单章 24 次](../.project-workflow/m1-4-m1-5/release-confirm-bHuH5S/full/m1-2-desktop-acceptance/2026-12-14T13-57-58-149Z-7a740371/p95/timing-and-network-summary.json)输入到可见帧、点击保存到耐久回执 P95 为 27.0 和 290.8 ms。此前在前后台切换时失败的三案本次均通过。[长书专项](../.project-workflow/m1-4-m1-5/release-confirm-bHuH5S/long/verified.json)另跑通过，输入、保存与检索 P95 为 29.8、274.7、119.5 ms。原生中文组字仍未验。
+- **请求复核**　[创作实窗](../.project-workflow/m1-4-m1-5/release-confirm-bHuH5S/full/audit.json)覆盖直写续章、讨论改选与合写、正式稿接续、家书视角与栖港组合，以及原有工作台玩法。58 个创作窗口、288 次受控请求、55 次有引文的工具续轮。按录到的请求字节重算，[16 组变更对照](../.project-workflow/m1-4-m1-5/release-confirm-bHuH5S/full/counterfactuals.json)覆盖换条件、交换版本、删除引文等，[复跑通过](../.project-workflow/m1-4-m1-5/release-confirm-bHuH5S/full/replay.log)。本机验证记录和虚构书留在忽略目录。
+
+### 目标 18 首章实操
+
+**2026-12-14**　[联合约定](../.project-workflow/m1-4-m1-5-execution.md#从一个想法到首章实操) · [Carbon High 复核](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/carbon-audit.md) · [Neon xhigh 分工](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/neon.md) · [分支入口修复](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/neon-fixes.md) · [最终核验](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/report.json)。本次只动桌面渲染层、新增契约测试与本记录。主进程、模型请求、书稿格式和保存流程沿用原有实现。新增引导只把本机的完成或跳过状态写入引导偏好，想法经当前工作台继续使用。
+
+- [上一构建](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/walk-recent-1000-_8ap_38a/walk-recent/proof.json)可以[生成并采纳](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/walk-base-ai-1380-6suc8egp/walk-base-ai/proof.json)，初访者仍要自己把介绍和真实操作联系起来。现在从[写下想法](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/walk-manual-recent-1000-np6_ttev/walk-manual-recent/01-idea.png)到[选空目录](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/walk-manual-recent-1000-np6_ttev/walk-manual-recent/02-location.png)、[起草](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/walk-manual-recent-1000-np6_ttev/walk-manual-recent/03-start.png)、[亲手写出变化](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/walk-manual-recent-1000-np6_ttev/walk-manual-recent/05-turn.png)、[保存成功](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/walk-manual-recent-1000-np6_ttev/walk-manual-recent/08-complete.png)、[冷开续章入口](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/walk-manual-recent-1000-np6_ttev/walk-return/02-next.png)都使用真实控件。完成需同一章的有效正文改动和对应编辑序号的耐久保存。引导不替作者判断文学质量。
+- [第一轮反例](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/alpha/stress.log)复现专注切换丢进度、点下一步后光标不在正文、删空后仍显示完成。改为同章隐藏时保留组件、推进后聚焦编辑器、按当前版本复核完成状态。[第二轮反例](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/beta/extra.log)复现空舞台与左栏另建第一章脱离引导、读完帮助提前完成、误退无法接回、纯标点能过关。现在只认本次同一挂载的空书首章，从不同入口建章都能继续。[找回同一本空书](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/walk-resume-1380-nlqh0nz6/walk-resume/03b-resume.png)保留已改输入，[长正文](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/walk-marks-1000-tyvf1e23/walk-marks/06-ending.png)与引导分别占位，写作时直接读取已确认的正文，避免反复拼拆文件头。首次选错目录、取消、切书和[外改冲突](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/walk-conflict-1380-1jafla5c/walk-conflict/07-conflict.png)都有单独检查。窄窗已选档案的预览未复现选择框遮挡，未选时增加先选档案的提示和高亮。
+- **本地自动验证**　[构建 7a4b07fa098d](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/final/hashes.json)，21 份产物对照上一构建仅渲染 JS、CSS 及映射有变。[类型、归属和差异](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/finalchecks/checks.tsv)、[桌面 228 项](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/finalchecks/desktop.log)、[四个包 205 项](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/packages.log)通过。[同一构建的离屏交互](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/final/journeys-all.json)包括 24 组原回归与 18 组新增，共 48 次独立启动、265 张截图。使用隔离 Electron、虚构书和真实本地文件，覆盖 1000×660 松烟、1380×880 温纸。测试主入口仅更改窗口可见性，选择器受控，输入由 CDP 驱动。另开[可见试用窗口](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/window.json)，只核验启动。
+- **本地受控 AI**　两条完整链分别用[窄窗请求](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/walk-ai-recent-1000-jvj99oso/walk-ai-recent/wire-proof.json)和[宽窗请求](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/walk-ai-1380-ga3grzi1/walk-ai/wire-proof.json)。虚构档案与本地响应按生产请求正文及摘要绑定。预览没有发送，删引文、改数量不会返回原答案，换人物会改变结果。[候选](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/walk-ai-recent-1000-jvj99oso/walk-ai-recent/06-candidate.png)未入书，[采纳后](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/walk-ai-recent-1000-jvj99oso/walk-ai-recent/07-adopted.png)仍需[手改并保存](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/walk-ai-recent-1000-jvj99oso/walk-ai-recent/adoption.json)。[截断](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/walk-ai-short-1000-cifqr3w0/walk-ai-short/proof.json)不产生可采纳章节。未读真实凭据，未向模型发送书稿。商业云、网关、前台全量、原生中文输入和作者留稿本次均未验，历史证据单列。
+
+### 目标 18 首次使用引导
+
+**2026-12-14**　[执行边界](../.project-workflow/m1-4-m1-5-execution.md#首次进书的引导) · [独立复核](../.project-workflow/m1-4-m1-5/onboard-H3MBUF/codex-audit.md) · [Carbon High 审计](../.project-workflow/m1-4-m1-5/onboard-H3MBUF/carbon-audit.md) · [Neon xhigh 修复](../.project-workflow/m1-4-m1-5/onboard-H3MBUF/neon-fixes.md) · [最终核验](../.project-workflow/m1-4-m1-5/onboard-H3MBUF/report.json)。只改桌面渲染层与新增契约测试。构建 `3f0b769bc55e` 的 21 份产物与[上一版](../.project-workflow/m1-4-m1-5/onboard-H3MBUF/prior/hashes.json)相比仅渲染层 JS、CSS 及对应映射变化。书架样书来自上一版的离线验收材料，单独复制到新目录，清单中的旧指纹标识样本来源。
+
+- [旧版有书的首页](../.project-workflow/m1-4-m1-5/onboard-H3MBUF/baseline-recent-1000-85edegmn/baseline-recent/00-shelf.png)只按最近书数量决定文案。[空架也找不到引导](../.project-workflow/m1-4-m1-5/onboard-H3MBUF/discuss-1380-u41nqgqi/discuss/proof.json)。现在按本机偏好显示[欢迎入口](../.project-workflow/m1-4-m1-5/onboard-H3MBUF/ferry-recent-1000-4dmt8q8q/ferry-recent/00-shelf.png)，只记录跳过或完成。选目录不建书，明确新建成功且同一本空书挂载后才交接到[相应的输入框](../.project-workflow/m1-4-m1-5/onboard-H3MBUF/discuss-recent-1000-rm98nnq3/discuss-recent/02-ready.png)。
+- [初次小窗](../.project-workflow/m1-4-m1-5/onboard-H3MBUF/alpha/sample.log)有按钮越界。[中间版复现](../.project-workflow/m1-4-m1-5/onboard-H3MBUF/beta/new.log)了看完引导丢失讨论方向、跳过后找不回入口、切书导览残留、在新建路径按回车误入诊断。[交叉复核](../.project-workflow/m1-4-m1-5/onboard-H3MBUF/beta/more.log)还发现示例串模式、卷章栏自动收起与焦点跳转。已分开处理起步选择和完成记录，改用真实触发按钮还原焦点。只在示例原样保留时随模式切换，作者手改或粘贴同文都保留。首次[书内提示](../.project-workflow/m1-4-m1-5/onboard-H3MBUF/ferry-recent-1380-fwme35g8/ferry-recent/01-formal.png)可关闭，翻看引导保留[正式稿选区和未发指令](../.project-workflow/m1-4-m1-5/onboard-H3MBUF/ferry-recent-1000-4dmt8q8q/ferry-recent/02-selection.png)。
+- [桌面 202 项](../.project-workflow/m1-4-m1-5/onboard-H3MBUF/finalchecks/desktop.log)含 21 项引导契约。[其余包 205 项](../.project-workflow/m1-4-m1-5/onboard-H3MBUF/packages.log)、[全仓类型、测试严格类型、归属、差异检查](../.project-workflow/m1-4-m1-5/onboard-H3MBUF/finalchecks/checks.tsv)通过。[离屏交互](../.project-workflow/m1-4-m1-5/onboard-H3MBUF/final/journeys-all.json)在 1000×660 与 1380×880、松烟与温纸下共 24 组、28 次启动，含冷重开。使用同一最终渲染包，仅在隔离副本将主窗口显示标志设为关闭，选目录用受控返回，未获取前台焦点，未解密凭据或发送模型请求。原有书稿文件哈希未变。
+- [普通桌面窗口](../.project-workflow/m1-4-m1-5/onboard-H3MBUF/window.json)已用独立书架启动，只核对可见窗口。前台交互、原生目录选择与原生组字未复验。此次未跑全量 `pnpm test`、受控生成、商业云或网关。前次全量失败与重跑中断仍见下节。留稿由作者判断。
+
+### 目标 18 通用创作与新手体验复核
+
+**2026-12-14**　[试用基线与原始报告](../.project-workflow/m1-4-m1-5/trial-92ec31e-478Kcd/report.md) `92ec31e` · [逐项复核](../.project-workflow/m1-4-m1-5/codex-review-478Kcd-70rJh3/review.md) · [首章讨论反证](../.project-workflow/m1-4-m1-5/codex-review-478Kcd-70rJh3/discussion.md) · [联合取舍](../.project-workflow/m1-4-m1-5-execution.md#再试用后的通用修复与上手) · [实窗对照](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/compare.html)。[Codex](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/codex-plan.md) 和 [agy Carbon High](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/carbon-plan.md) 分别出方案。[agy Neon xhigh](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/neon-done.md) 分组实施，分开写文件。Codex 补了辅助拒绝、实窗焦点和对应测试，独立核对请求、差异与落盘。[21 项产物与各轮证据](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/release.json) 的摘要为 `4f7810d8f3e48e0af5640985b2efc66bcd4cc7b28cfe33b126a7171563d710f4`。
+
+| 原问题 | 根因、修复和验证 |
+|---|---|
+| ZB-01、02，续章、审稿、伴写缺少依据 | 原句筛选漏掉带状语或省略主语的动作，短对白又挤掉中段结果。整章讨论虽选了章，原先读到章首。现在整章回看读到章末，光标与选区仍有边界，盲读不继承前文。原句须符合文件版本、时点和视角限制，并排除作者选过「不带入」的内容。看[首轮与工具续轮](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/final-cases-b/gates.json)、[更换交接人、删除、隐蔽](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/final-cases-b/compiled.json)和[连续性与盲读](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/final-cases-b/continuity.json)。[六组新题](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/final-cases-b/genre.json)不向产品提供题材或答案。句式识别保守，仍可能少收不确定的句子。 |
+| ZB-03、04、07，重复要求被拦或明确拒绝仍被推荐 | 原来把纯输出要求当作未公开内容，重申必留句又把原句外层引号当作定界符丢掉。现在区分[写法指令与故事内容](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/final-cases-b/directions.json)，沿用[完整锁句](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/final-cases-b/pinsession.json)，真实改字仍拦截。按本句处理拒绝与保留，手动选择优先。看[24 组预览和系统指令](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/final-cases-b/pref.json)。 |
+| ZB-05、08、10、13，当前对象和落稿位置不清楚 | 没有选区时只保留轻提示。展开方向只进入编辑，确认后才改选。跨章版本带目标，操作写明追加、全文替换、光标插入或局改。整章采纳回到章头，局改保留阅读位置，成稿仍以正式回执为准。窄窗保留两稿和身份，14 个版本均可点。看[窄窗回读](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/entry-1ndhrhqo/startup.json)和[宽窗回读](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/entry-g4rn1hda/startup.json)。 |
+| ZB-06、09、11、12、14，错误、记录、矩阵、设定 | 档案显示已启用，发送时才核验凭据。失败提示去重，保留指令和真实阶段，重试不代发。运行记录显示时间、目标、版次与用量，区分零和未知。点「大纲矩阵」定位卷纲。常见实体类型显示中文，自定义类型仍可辨认。 |
+| 新手与 ZB-15 | 区分已有书与新书，选目录只回填，遇冲突不丢书名。[空架建书与伴写](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/newcomer-ak32ds9v/repair16/)及[指定卷与章题手写](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/volume-du3mji_5/repair16/)均在两种实际窗框取证。实窗测试现在同时核对焦点和尺寸。试用时的手改哈希恰好对应少一个句号的版本，[原哈希和受控复现](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/receipt-contrast.md)及[本构建回执](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/receipt-fxj81zgc/repair16/)均保留。旧现场没有事件源，不能归因给作者、输入法或存盘。 |
+
+**交叉审计和二次修复**　[Carbon High 的 6 项发现](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/carbon-audit.md) · [Codex 独立复核](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/codex-audit.md) · [Neon xhigh 修复清单](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/neon-fix.md)。复现了无逗号隐蔽动作误入、缩进影响排除、输出要求导致前提误变。修复后复核[54 组动作和隐蔽信息](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/final-cases-b/discretion.json)、[实际书库索引命中](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/final-cases-b/observed.json)、[缩进对照](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/final-cases-b/indent.json)及[原前提](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/final-cases-b/original-premise.json)。另三项涉及跨章方向错认、矩阵不能再开、建书与审稿提示不符。用[第 42 章看到第 43 章按钮的旧现场](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/first-ux/entry-tm0nhs3l/startup.json)核对新旧行为。复核还发现[选第二卷仍写入第一卷](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/volume-k77rhxmr/run.log)，两种窗框现均检查实际路径、章名和正文。
+
+**实窗**　类型检查、桌面构建和仓库归属检查退出 0。另对桌面、叙事和书仓测试做了严格类型检查。[全量](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/suite-tepy_c1k/run.log)退出 1，455 项通过、3 项失败、2 项默认跳过，重跑因锁屏中断。[原生外框](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/native-all-8vcjaza_/run.log)另跑 39 项，全部通过。两组创作场景均覆盖四入口、A 直写、B 讨论改选、C 两条同书续章、D 家书与无卡视角、E 组合任务以及矩阵、伴写、因果热力、赛马、盲读、审稿、采纳与撤销。[前台长书](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/long-pfqs15xb/evidence/timing-and-network-summary.json)单跑，CDP 输入、保存与检索 P95 分别为 10.7、239.6、49.8 ms。原生中文组字未验证，不能据此推断输入法兼容性。
+
+**未通过和中断的记录**　[中间构建](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/suite-4kf8x4ux/run.log)有 3 项未等到启动焦点，另有一次输入框比预期多出一个字符，来源未知。启动时现在会核对主进程回执和实际焦点，超时上限不变。[最终构建首次全量](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/suite-tepy_c1k/run.log)有 455 项通过、3 项在等待页面隐藏时超时、2 项跳过。[独立观测](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/window-state.json)在 5 个真实窗口看到原生层已隐藏且失焦、页面仍报可见。[补充对照](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/native-state-dx3e0mt7/run.log)按原生状态继续后，外移、换分支及恢复输入并保存均成功。另有[外框运行遇锁屏中止](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/native-all-16vquttp/screen.json)。[空白窗口](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/hide-check.log)可以复现可见性差异，[唤醒后](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/final-run-c/blank.log)及[全量前](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/final-run-c/blank-before-suite.log)同一程序均恢复正常，[按原条件重跑](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/suite-g0ac36iq/run.log)时，原先的 3 项全部通过。单章 P95 采样在第 17 个有效样本后失焦，随后[锁屏中止](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/suite-g0ac36iq/screen.json)，本次样本作废。前一轮[24 个完整样本](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/suite-tepy_c1k/m1-2-desktop-acceptance/2026-12-14T06-46-02-501Z-f6ae56e8/p95/timing-and-network-summary.json)单独保留。解锁后键鼠持续使用，[前台检查](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/final-run-d/focused-window.json)未再启动桌面进程。未将各轮通过数合并，尚无整轮全绿结果。未能确定操作系统层面的原因。
+
+**回读与版本**　[第一次加测](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/entry-lkpwrfwv/startup.json)一发现标签就点击，未能切到第一版。[失败截图](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/entry-lkpwrfwv/error.png)仍保留。随后等界面绘制并记录尺寸变化、按下、抬起和点击事件，分别核对两种窗宽下《江岸夜话》14 个按钮的实际命中、版号与全文。回读《修表摊》时另查 10 个版本及 D2 正文。两个窗口各取 19 个画面，书稿和主题记录的字节未变。
+
+**受控响应**　[内容区](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/suite-tepy_c1k/audit.json)和[外框](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/native-all-8vcjaza_/audit.json)各核对 58 个创作窗口、288 次请求和 55 次有效工具续轮。两轮分别用[内容区请求](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/suite-tepy_c1k/counterfactuals.json)与[外框请求](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/native-all-8vcjaza_/counterfactuals.json)改条件、交换版本、删引文。每轮 16 次，6 次响应改变，10 次拒答。两组各验 22 次采纳，候选与正式稿和回执可逐一核对。另有[独立反例](../.project-workflow/m1-4-m1-5/author-flow-9FEcTP/final-cases-b/probes.log)和新手实窗的收件人变化、删除依据对照。受控模型只证明流程与请求依赖。
+
+**本机复跑**　在仓库根先按本页的类型检查和构建命令生成产物，再顺序运行以下各项。独立验证脚本位于验收机，输出各自写新目录。记录每一步的退出码，前台检查期间保持桌面可用。
+
+```sh
+D=.project-workflow/m1-4-m1-5/author-flow-9FEcTP
+pnpm test
+sh "$D/cases.sh" "contracts-$(date +%Y%m%d-%H%M%S)"
+python3 -B "$D/guarded.py" native-all
+python3 -B "$D/guarded.py" newcomer
+python3 -B "$D/guarded.py" volume
+python3 -B "$D/guarded.py" receipt
+python3 -B "$D/guarded.py" long
+python3 -B "$D/guarded.py" entry
+ZHIBI_VISUAL_CASE=compact python3 -B "$D/guarded.py" entry
+```
+
+**商业云、网关与留稿**　试用报告记录旧构建商业云 9 次运行，8 次完成、1 次失败。失败的那次缺少可核实的用量和详细原因。当前构建没有另调付费模型，未读凭据或外传书稿。自定义网关未实连。真实作者的上手难度与是否愿意保留两章仍需本人判断。
 
 ### 目标 18 书架与写作工作台视觉复核
 
@@ -778,7 +847,9 @@ pnpm --filter @zhibi/desktop exec electron "$demo/app" "--user-data-dir=$demo/us
 
 ## 下一步
 
-**工作台**　先从[试用书架](#本轮目标)读《渡口的铜扣》，再用《修表摊》切换 D 和 D2。观察圈选后是否容易找到精修、能否分清候选和已采纳版本，调整章序时能否回到冲突原句。纯文本导出、分段差异与命令面板待作者反馈后再排。
+同一构建的[提交前试用](#目标-18-提交前试用)已补齐前台全量、24 次单章采样和长书专项。
+
+新手回访先从[独立试用书架](#本轮目标)开始，不额外提示。观察能否自己发现「带我写第一章」，写下想法、建书、完成首章并说出文件在哪，以及误退后能否找回引导。观察能否手写第一段、指出这次带入哪几句、说清采用会写到哪一章，再关窗重开继续。记录第一次需要解释的位置和愿意保留的文字。纯文本导出、分段差异与命令面板仍待作者反馈。
 
 **目标 18**　[两本实连样书和修复记录](#目标-18-实连试用与交互审计) · [本地正反例](#目标-18-从一句话到两章)。商业云普通创作和栖港 E 在此前构建已用获准的虚构材料实测，工作台修复后未重新实连。自定义 OpenAI-compat 网关尚未授权实连。补测需要明确接收方、档案与模型、虚构材料范围和新的费用上限，凭据只由受信入口管理。按同一口径核对首段与完成时间、非空查据后续轮、停止原因、用量、费用和采纳。未据本轮实连签收完整 M1.5。
 

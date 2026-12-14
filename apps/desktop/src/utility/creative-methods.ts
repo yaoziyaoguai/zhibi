@@ -82,6 +82,31 @@ export function visibleCondition(text: string): boolean {
   return !backstage.test(text);
 }
 
+// 封闭词表内的纯输出形式/写作方式元指令。凡命中 backstage 或夹带故事实体/剧情事实，一律不放行。
+const outputNoProse = /^(?:请)?(?:本轮|本次|这一轮|现在|此刻|目前)?(?:先|暂|暂时)?(?:请)?(?:不(?:要|必|用)?|别|勿|免得|暂缓|暂停|无需)(?:先|直接|急着|马上|立刻)?(?:(?:写|生成|输出|产出|展开|出)(?:整章|全章|本章|正式|完整)?(?:正文|成稿|草稿|章稿|全文|章节|整章|全章|稿件|稿子|片段)|(?:成稿|落稿|动笔|起草|写稿|出稿|扩写正文|续写正文))$/u;
+const outputDiscussOnly = /^(?:请)?(?:本轮|本次|这一轮|现在|此刻|目前)?(?:先|暂|暂时)?(?:(?:只|仅|先只|只先|先)(?:做|给|谈|聊|说|列|理|梳理|看看)?(?:一下)?(?:简短|简单|简要|粗略|大概|初步)?(?:的)?(?:讨论|分析|梳理|聊聊|谈谈)|(?:先|只|仅|先只|只先)?(?:做|给|给出|提供|谈|聊|说|列|列出|理|梳理|看|看看|讨论|分析)(?:一下)?(?:简短|简单|简要|粗略|大概|初步)?(?:的)?(?:思路|提纲|要点|框架|大纲|构思|想法|讨论|分析|建议|意见)|(?:简短|简单|简要)(?:讨论|分析|聊聊|谈谈|说说)(?:一下)?)$/u;
+const outputStyleCraft = /^(?:请)?(?:(?:不(?:要|必|用)?|别|勿|避免|少|无需)(?:太|过于)?(?:说教|讲解|总结|说教味|像解说员|像讲解员|当讲解员|当解说员|堆砌形容词|抒情|铺陈|过度解释)|(?:慢节奏|快节奏|放慢节奏|加快节奏|节奏(?:放慢|慢一点|慢些|紧凑|紧凑一点|快一点|稳一点)|控制节奏|克制(?:一点|一些|些)?|写法克制|语气克制|笔调克制|留白多一点|多留白))$/u;
+const outputLengthControl = /^(?:请)?(?:控制(?:一下)?(?:字数|篇幅|长度)|(?:简短|简洁|简明|精简|精炼|言简意赅|写短|短|紧凑)(?:一点|一些|些)?|(?:不(?:要)?|别)(?:写得)?太长)$/u;
+const outputCountedFormat = /^(?:请)?(?:先|再|各|只|仅|多|分别|帮我|试着|改|换){0,3}(?:给我?|聊聊?|列出?|写出?|提供|提出|比较|想|生成|推荐|讨论|设计|给出|保留|只要|只需要|试)\s*[零一二三四五六七八九十百千万两\d]+(?:[—\-~至到][零一二三四五六七八九十百千万两\d]+)?(?:个|条|段|点|种|版|份|次)?(?:(?:实质|明显|完全|截然)?不同的?|可选的?|可见的?|备选的?|简短的?|简要的?|具体的?|核心的?)?(?:方向|走向|版本|写法|选项|方案|建议|意见|行动|思路|要点|提纲|开头|结尾|场景|例子|段落)(?:参考|即可|就行|就好)?$/u;
+const outputWordCountLimit = /^(?:请)?(?:(?:(?:字数|篇幅)?(?:控制在|约|大约|大概|不超过|不要超过|别超过|少于|限于|写到|写))[零一二三四五六七八九十百千万两\d]+(?:[—\-~至到][零一二三四五六七八九十百千万两\d]+)?(?:字|个字)(?:左右|以内|以下|上下|即可|就行)?|[零一二三四五六七八九十百千万两\d]+(?:[—\-~至到][零一二三四五六七八九十百千万两\d]+)?(?:字|个字)(?:左右|以内|以下|上下|即可|就行))$/u;
+const spoilerGuardDirective = /^(?:请)?(?:先|暂|暂时)?(?:不(?:要|能|许|可)?|别|勿|避免|不得|暂缓)(?:提前|直接|现在|在本章)?(?:剧透|揭底|说破|点破|泄底)$/u;
+const withheldLead = /^(?:请)?(?:先|暂|暂时)?(?:不(?:要|能|可|得)|别|勿)(?:再)?(?:直接|提前)?(?:写|提(?!前)|说|透露|公开|剧透|揭露|告诉)/u;
+
+function isSingleFormatMetaDirective(plain: string): boolean {
+  return outputNoProse.test(plain) || outputDiscussOnly.test(plain) || outputStyleCraft.test(plain) ||
+    outputLengthControl.test(plain) || outputCountedFormat.test(plain) || outputWordCountLimit.test(plain);
+}
+
+/** 识别纯输出形式或纯写法元指令；含幕后词、故事实体或剧情事实的分句一律返回 false。 */
+export function isFormatMetaDirective(text: string): boolean {
+  if (!visibleCondition(text)) return false;
+  const plain = text.trim().replace(/[。！？!?；;，,\s]+$/u, "");
+  if (plain === "") return false;
+  if (isSingleFormatMetaDirective(plain)) return true;
+  const parts = plain.split(/、/u).map((part) => part.trim());
+  return parts.length > 1 && parts.every((part) => part !== "" && isSingleFormatMetaDirective(part));
+}
+
 // 受限时，未分级的旧作者消息只继承有公开依据的事件、规则和写法。其余仍可在原主题查看。
 function publicPremise(line: string): boolean {
   if (!visibleCondition(line)) return false;
@@ -102,12 +127,22 @@ export function projectPremise(text: string, hidden: readonly string[]) {
   const usable = (part: string) => publicPremise(part) && !hidden.some((item) => part.includes(item));
   const visible = text.split(/(?<=[。！？；\n])/u).map((line) => {
     if (usable(line)) return line;
-    // 一个句子里可能既有作者知道的答案，也有可独立使用的外在行动。
+    // 一个句子里可能既有作者知道的答案，也有可独立使用的外在行动或纯形式元指令。
     return line.split(/(?<=[，,])/u).filter((part) => {
       const clause = part.trim().replace(/[，,]$/u, "");
       if (clause === "") return false;
       if (usable(clause)) return true;
+      const plain = clause.replace(/[。！？!?；;\s]+$/u, "");
+      // 纯写法/输出形式或防剧透元指令既不降级真秘密，也不推入 withheld 造成后续轮次误拦。
+      if ((isFormatMetaDirective(clause) || spoilerGuardDirective.test(plain)) && !hidden.some((item) => clause.includes(item))) {
+        return false;
+      }
       withheld.push(clause);
+      // 禁写指令后夹带的秘密载荷（如“先别写站长伪造了电文”）须同时隔离其核心内容，防止换动词绕过。
+      const core = plain.replace(withheldLead, "").trim();
+      if (core !== "" && core !== plain && core.length >= 4 && !isFormatMetaDirective(core)) {
+        withheld.push(core);
+      }
       return false;
     }).join("").replace(/[，,]$/u, "。");
   }).join("");

@@ -1,4 +1,5 @@
 import type { AuthorPremise, StudioMessage, StudioTaskInput, StudioTopic } from "../shared/studio-contract.js";
+import { isFormatMetaDirective } from "./creative-methods.js";
 import { StudioError } from "./studio-input.js";
 
 function narrationClauses(source: AuthorPremise): AuthorPremise[] {
@@ -42,6 +43,8 @@ function standaloneQuantity(clause: string, offset: number, amount: string) {
   return !(asking && output);
 }
 
+const QUANTITY_PATTERN = /[零一二三四五六七八九十百千万两\d]+(?:年|月|天|日|时|小时|分钟|秒|封|次|个|人|里|公里|光年|点(?:半|[零一二三四五六七八九十\d]+分)?)/gu;
+
 /** 保留关联讨论的原始快照，供本次删改后逐项检查场景、决定和历史。 */
 export function withdrawnParts(before: readonly AuthorPremise[], after: readonly AuthorPremise[]): string[] {
   const invalid = new Set<string>();
@@ -51,9 +54,14 @@ export function withdrawnParts(before: readonly AuthorPremise[], after: readonly
     for (const clause of old.text.split(/[。！？；，,!?;\n]/u)) {
       const value = clause.trim();
       if (value.length < 2 || current.includes(value)) continue;
+      if (isFormatMetaDirective(value)) {
+        // 纯输出形式元指令不衍生独立数量禁词；带数量的旧讨论要求仅保留整句原样兼容既有撤回契约。
+        if (value.match(QUANTITY_PATTERN) !== null) invalid.add(value);
+        continue;
+      }
       invalid.add(value);
       // 时间或数量被改写时，旧值可能出现在另一个句式里。
-      for (const match of value.matchAll(/[零一二三四五六七八九十百千万两\d]+(?:年|月|天|日|时|小时|分钟|秒|封|次|个|人|里|公里|光年|点(?:半|[零一二三四五六七八九十\d]+分)?)/gu)) {
+      for (const match of value.matchAll(QUANTITY_PATTERN)) {
         const quantity = match[0];
         if (!current.includes(quantity) && standaloneQuantity(value, match.index, quantity)) invalid.add(quantity);
       }
@@ -68,7 +76,7 @@ export function currentPremises(lines: readonly AuthorPremise[], lookup: (id: st
   for (const source of lines) {
     const message = lookup(source.topicId).messages.find((item) => item.id === source.messageId && item.role === "author");
     if (message === undefined) throw new StudioError("VERSION_CHANGED", "找不到前提所指的作者原话，请重新选择来源。");
-    if (message.premiseEdit !== undefined || source.text !== message.text) changed = true;
+    if (message.premiseEdit !== undefined || !isUnchangedDerivedPremise(source, message, frozen)) changed = true;
     if (message.premiseEdit === null) continue;
     const text = !frozen && message.premiseEdit !== undefined ? message.premiseEdit : source.text;
     const previous = byMessage.get(source.messageId);
@@ -95,13 +103,79 @@ export function amendPremises(input: string, premises: readonly AuthorPremise[])
   return premises.flatMap((source) => source !== matching[0] ? [source] : /[\p{L}\p{N}]/u.test(text) ? [{ ...source, text }] : []);
 }
 
+function stripFormatMetaDirectives(text: string): string {
+  let stripped = false;
+  const keptLines: string[] = [];
+  for (const line of text.split("\n")) {
+    if (line.trim() === "") {
+      keptLines.push(line);
+      continue;
+    }
+    const keptSentences: string[] = [];
+    for (const rawSentence of line.split(/(?<=[。！？!?；;])/u)) {
+      const trimmed = rawSentence.trim();
+      if (trimmed === "") continue;
+      if (isFormatMetaDirective(trimmed)) {
+        stripped = true;
+        continue;
+      }
+      const clauses = rawSentence.split(/(?<=[，,])/u);
+      if (clauses.length === 1) {
+        keptSentences.push(rawSentence);
+        continue;
+      }
+      const keptClauses = clauses.filter((part) => {
+        const clause = part.trim().replace(/[，,。！？!?；;\s]+$/u, "");
+        if (clause === "") return false;
+        if (isFormatMetaDirective(clause)) {
+          stripped = true;
+          return false;
+        }
+        return true;
+      });
+      if (keptClauses.length === 0) continue;
+      if (keptClauses.length === clauses.length) {
+        keptSentences.push(rawSentence);
+        continue;
+      }
+      const ending = /[。！？!?；;]$/u.exec(trimmed)?.[0] ?? "。";
+      const rebuilt = keptClauses.join("").trim().replace(/[，,]+$/u, ending);
+      if (rebuilt !== "") keptSentences.push(rebuilt);
+    }
+    if (keptSentences.length > 0) keptLines.push(keptSentences.join("").trim());
+  }
+  return stripped ? keptLines.join("\n").trim() : text;
+}
+
+export function deriveInitialPremise(text: string): string {
+  return stripFormatMetaDirectives(text);
+}
+
+export function deriveFollowupPremise(text: string): string {
+  return stripFormatMetaDirectives(text)
+    .split(/(?<=[。？！!?\n])/u)
+    .map((part) => part.trim())
+    .filter((part) => part !== "" && !/[？?]$/u.test(part) && !/^(?:请|给我|帮我|按|沿用|选择?|使用|再|让|写|直接|讨论|推演|改成|撤回|取消|撤销|更正|(?:把|将)?[“「].+[”」](?:改成|改为|换成))/u.test(part))
+    .join("");
+}
+
+/** 仅当与原文一致，或等于首轮剥离元指令/追问提取陈述/续章冻结人称的正常派生结果时，视为未改撤。 */
+function isUnchangedDerivedPremise(source: AuthorPremise, message: StudioMessage, frozen: boolean): boolean {
+  if (source.text === message.text) return true;
+  if (source.text.trim() === "") return false;
+  if (source.text === deriveInitialPremise(message.text) || source.text === deriveFollowupPremise(message.text)) {
+    return true;
+  }
+  return frozen && narrationClauses({ topicId: source.topicId, messageId: message.id, text: message.text })
+    .some((item) => item.text === source.text);
+}
+
 export function extendLine(task: StudioTaskInput, premises: readonly AuthorPremise[], topicId: string, messageId: string): readonly AuthorPremise[] {
   if (task.intent !== "discuss" && task.intent !== "draft") return premises;
   if (task.parents !== undefined || (task.intent === "draft" && (task.contextId !== undefined || task.decisions.length > 0))) return premises;
-  // 首问就是作者设想；追问仅携带补充的陈述，不把追问、点选、指令或助手的解释变成长效前提。
+  // 首问就是作者设想；追问仅携带补充的陈述，不把追问、点选、纯输出形式元指令或助手的解释变成长效前提。
   const initial = task.messageId === undefined && task.decisions.length === 0 && task.contextId === undefined;
-  const text = initial ? task.instruction : task.instruction.split(/(?<=[。？！!?\n])/u).map((part) => part.trim())
-    .filter((part) => !/[？?]$/u.test(part) && !/^(?:请|给我|帮我|按|沿用|选择?|使用|再|让|写|直接|讨论|推演|改成|撤回|取消|撤销|更正|(?:把|将)?[“「].+[”」](?:改成|改为|换成))/u.test(part)).join("");
+  const text = initial ? deriveInitialPremise(task.instruction) : deriveFollowupPremise(task.instruction);
   if (text.trim() === "" || premises.some((item) => item.text === text)) return premises;
   return [...premises, { topicId, messageId, text }];
 }

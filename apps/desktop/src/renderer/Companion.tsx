@@ -1,5 +1,5 @@
 import { useLayoutEffect, useState } from "react";
-import { locateSpan, type OfficialTarget, type StudioCandidate } from "../shared/studio-contract.js";
+import { locateSpan, type OfficialTarget, type StudioCandidate, type StudioMaterial } from "../shared/studio-contract.js";
 import type { ChapterSession } from "./chapter-session.js";
 import { InkIcon } from "./InkIcon.js";
 import "./companion.css";
@@ -21,13 +21,91 @@ export function matchesSnapshot(session: ChapterSession | null, target: Official
     (target.span === null || locateSpan(session.document.body, target.span, true) !== null);
 }
 
+export interface CompanionMaterialBreakdown {
+  readonly chapterQuotes: number;
+  readonly otherMaterials: number;
+  readonly hasChapterTarget: boolean;
+}
+
+export function countCompanionMaterials(
+  snapshot: OfficialTarget,
+  materials: readonly StudioMaterial[] | null | undefined,
+  omitted: readonly string[] = [],
+): CompanionMaterialBreakdown | null {
+  if (materials === null || materials === undefined) return null;
+  const omittedSet = new Set(omitted);
+  let chapterQuotes = 0;
+  let otherMaterials = 0;
+  let hasChapterTarget = false;
+  for (const item of materials) {
+    if (omittedSet.has(item.key)) continue;
+    if (
+      snapshot.span !== null &&
+      !item.removable &&
+      item.source?.chapter === snapshot.chapterId &&
+      item.sourceOffset === snapshot.span.from &&
+      item.text === snapshot.span.quote
+    ) {
+      continue;
+    }
+    // 整章任务对象（如整章审稿 target-text）单独标记，不计作本章摘句。
+    if (snapshot.span === null && !item.removable && item.source?.chapter === snapshot.chapterId) {
+      hasChapterTarget = true;
+      continue;
+    }
+    if (item.source?.chapter === snapshot.chapterId) chapterQuotes += 1;
+    else otherMaterials += 1;
+  }
+  return { chapterQuotes, otherMaterials, hasChapterTarget };
+}
+
+export function companionMaterialStatus(input: {
+  readonly snapshot: OfficialTarget;
+  readonly changed: boolean;
+  readonly previewMaterials?: readonly StudioMaterial[] | null;
+  readonly omitted?: readonly string[];
+  readonly action?: CompanionAction;
+  readonly previewBlocked?: boolean;
+}): string {
+  const { snapshot, changed, previewMaterials, omitted, action, previewBlocked } = input;
+  if (changed) return "请先更新本次范围再预览";
+  const breakdown = countCompanionMaterials(snapshot, previewMaterials, omitted);
+  if (snapshot.span !== null) {
+    const chars = Array.from(snapshot.span.quote).length;
+    if (breakdown === null) return `围绕已选 ${chars} 字 · 可预览参考`;
+    if (breakdown.chapterQuotes > 0 && breakdown.otherMaterials > 0) {
+      return `围绕已选 ${chars} 字 · 本章 ${breakdown.chapterQuotes} 句 · 其他 ${breakdown.otherMaterials} 项`;
+    }
+    if (breakdown.chapterQuotes > 0) return `围绕已选 ${chars} 字 · 本章参考 ${breakdown.chapterQuotes} 句`;
+    if (breakdown.otherMaterials > 0) return `围绕已选 ${chars} 字 · 其他参考 ${breakdown.otherMaterials} 项`;
+    return `围绕已选 ${chars} 字 · 未带入其他参考`;
+  }
+  if (breakdown === null) return "发送前可预览本章带入原句";
+  if (breakdown.hasChapterTarget) {
+    const parts = ["已带入本章全文"];
+    if (breakdown.chapterQuotes > 0) parts.push(`本章参考 ${breakdown.chapterQuotes} 句`);
+    if (breakdown.otherMaterials > 0) parts.push(`其他参考 ${breakdown.otherMaterials} 项`);
+    return parts.join(" · ");
+  }
+  if (breakdown.chapterQuotes > 0 && breakdown.otherMaterials > 0) {
+    return `已带入本章 ${breakdown.chapterQuotes} 句 · 其他参考 ${breakdown.otherMaterials} 项`;
+  }
+  if (breakdown.chapterQuotes > 0) return `已带入本章 ${breakdown.chapterQuotes} 句`;
+  if (breakdown.otherMaterials > 0) return `未带入本章原句 · 其他参考 ${breakdown.otherMaterials} 项`;
+  if (previewBlocked) return "取材待核对 · 请先调整";
+  if (action === "review") return "未带入本章正文 · 请先核对范围";
+  return "未带入本章原句 · 仅按指令讨论";
+}
+
 const labels = { discuss: "讨论", revise: "精修", review: "审稿" };
-export function CompanionHeader({ task, session, busy, reading, hasSelection, onChoose, onRetake, onExpand, onClose, onReference, reference }: {
+export function CompanionHeader({ task, session, busy, reading, hasSelection, previewMaterials, previewBlocked, onChoose, onRetake, onExpand, onClose, onReference, reference }: {
   task: CompanionTask;
   session: ChapterSession | null;
   busy: boolean;
   reading: boolean;
   hasSelection: boolean;
+  previewMaterials?: readonly StudioMaterial[] | null;
+  previewBlocked?: boolean;
   onChoose: (action: CompanionAction) => void;
   onRetake: () => void;
   onExpand: () => void;
@@ -42,6 +120,7 @@ export function CompanionHeader({ task, session, busy, reading, hasSelection, on
     sync();
     return session?.subscribe(sync);
   }, [session, snapshot]);
+  const materialNote = companionMaterialStatus({ snapshot, changed, previewMaterials, action, previewBlocked });
   return <header className="companion-head" data-testid="companion-header">
     <div className="companion-title">
       <h2><InkIcon name="quill" size={17} />伴写</h2>
@@ -67,6 +146,7 @@ export function CompanionHeader({ task, session, busy, reading, hasSelection, on
           disabled={busy || !hasSelection && snapshot.span !== null} title="先在正文中选中一段，再更新本次范围"
           onClick={onRetake}>{hasSelection ? "更新选区" : snapshot.span ? "重新圈选" : "更新本章"}</button>}
       </div>
+      <p className="companion-source-note" data-testid="companion-material-status">{materialNote}</p>
       {snapshot.span && <blockquote data-testid="companion-anchor" title={snapshot.span.quote}>{snapshot.span.quote}</blockquote>}
     </div>
   </header>;

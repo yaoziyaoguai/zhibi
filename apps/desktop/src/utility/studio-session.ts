@@ -5,7 +5,7 @@ import { sentenceRanges, type NarrativeToolTurn } from "@zhibi/narrative";
 import { adoptedNarration, amendPremises, currentPremises, extendLine, premiseLine } from "./studio-premises.js";
 import { arrangeScenes, briefFor, checkLock, sampleFor } from "./studio-brief.js";
 import { limitedInstruction } from "./creative-methods.js";
-import { currentBrief, exactSpan, quotedLine, sameChapter, sameCandidate, type CandidateRef, type DecisionRef, type DirectionOption, type RunOutcome,
+import { currentBrief, exactSpan, quotedLine, sameCandidate, sameChapter, sameKeepLine, type CandidateRef, type DecisionRef, type DirectionOption, type RunOutcome,
   type StudioCandidate, type StudioDecision, type StudioMessage, type StudioOpinion, type StudioRun, type StudioRunEvent,
   type StudioRunNotice, type StudioTaskInput, type StudioTopic, type StudioTopicSummary, type StudioUsage, type TopicEdit, type WritingTarget } from "../shared/studio-contract.js";
 import { MAX_STUDIO_TEXT, StudioError } from "./studio-input.js";
@@ -333,10 +333,11 @@ export class StudioSession {
     if (requested && (requested.length > 1000 || !requested.trim())) throw new StudioError("NEEDS_REVIEW", "必留句需为 1 到 1000 字的原文。");
     const previousLock = base && topic ? this.candidateLock(topic, base) : undefined;
     const existing = brief?.keep || previousLock;
-    if (requested && existing && requested !== existing) {
+    if (requested && existing && !sameKeepLine(requested, existing)) {
       throw new StudioError("NEEDS_REVIEW", "指令与本章必留句不同。请在约定中更换或解除后再试。");
     }
-    const keep = requested ?? existing;
+    // 外层定界引号兼容重申同一必留句时，沿用完整原锁 existing，不丢失原有引号。
+    const keep = existing || requested;
     if (task.intent === "revise" && targetCandidate) {
       for (const lock of new Set([previousLock, keep])) checkLock(lock, targetCandidate.text, task.span);
     }
@@ -555,7 +556,7 @@ export class StudioSession {
         .map((entry) => entry.id));
       const results = await Promise.all(calls.map(async (call) => {
         if (!permitted.has(`tool:${round}:${call.id}`)) return { id: call.id, sources: [] };
-        const hits = await findSource(this.index, call.query, screened.preview.materials);
+        const hits = await findSource(this.index, call.query, screened.preview.materials, screened.chapters);
         return { id: call.id, sources: hits.slice(0, MAX_TOOL_HITS).map((hit, i) => ({ id: `tool:${round}:${call.id}:${i}`,
           role: "tool-result" as const, evidence: evidenceFromHit(hit) })) };
       }));

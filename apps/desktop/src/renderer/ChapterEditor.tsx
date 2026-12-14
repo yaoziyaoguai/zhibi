@@ -19,6 +19,13 @@ const quoteChanged = "原文已变化，请重新搜索。";
 const quoteAmbiguous = "原文位置不唯一，请重新搜索。";
 const sentenceBoundary = /[\n。！？!?；;]/u;
 
+export function isWholeChapterChange(
+  change: { readonly from: number; readonly to: number },
+  docLength: number,
+): boolean {
+  return change.from === 0 && change.to === docLength;
+}
+
 export function quoteRange(body: string, { quote, prefix, suffix, needsContext }: BookQuoteHit) {
   if (quote.length === 0) throw new Error("检索结果缺少原句");
   let first: number | null = null;
@@ -248,9 +255,34 @@ export function ChapterEditor({ session, companionSpan, client, candidate, clear
       },
       applyWritingChange(change) {
         if (isComposing() || frozen) throw new Error("编辑器正在组字或离开，请稍后再采用。");
+        const isWholeChapter = isWholeChapterChange(change, view.state.doc.length);
+        if (isWholeChapter) {
+          // 整章采纳回到章首，避免把视口拖到文末而遮住章题与保存回执。
+          view.dispatch({
+            changes: change,
+            selection: EditorSelection.cursor(0),
+            effects: EditorView.scrollIntoView(0, { y: "start" }),
+            annotations: isolateHistory.of("full"),
+          });
+          const stage = view.dom.closest<HTMLElement>(".formal-stage");
+          if (stage) {
+            stage.scrollTop = 0;
+            requestAnimationFrame(() => {
+              if (editor.current?.view === view && !stage.hidden &&
+                  view.state.selection.main.from === 0 && view.state.selection.main.to === 0) {
+                stage.scrollTop = 0;
+              }
+            });
+          }
+          return;
+        }
         const selection = EditorSelection.single(change.from, change.from + change.insert.length);
-        view.dispatch({ changes: change, selection, effects: EditorView.scrollIntoView(selection.main, { y: "start" }),
-          annotations: isolateHistory.of("full") });
+        view.dispatch({
+          changes: change,
+          selection,
+          effects: EditorView.scrollIntoView(selection.main, { y: "nearest" }),
+          annotations: isolateHistory.of("full"),
+        });
       },
     });
     return () => {

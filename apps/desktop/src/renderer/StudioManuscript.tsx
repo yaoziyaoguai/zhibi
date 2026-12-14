@@ -2,9 +2,107 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { InkIcon } from "./InkIcon.js";
 import { manuscriptCount } from "./chapter-editor-state.js";
 import {
-  exactSpan, sameCandidate, targetLabel, type CandidateRef, type ExactSpan, type StudioCandidate, type StudioMaterial,
-  repeatedOpening,
+  exactSpan, sameCandidate, sameChapter, targetLabel, type CandidateRef, type ExactSpan, type StudioCandidate, type StudioMaterial,
+  type WritingTarget, repeatedOpening,
 } from "../shared/studio-contract.js";
+
+/** 判断两版候选稿是否指向同一写作目标：除章节/卷末身份外，同章内还须区分整章、局部选区与光标位置。 */
+export function sameVersionTarget(a: WritingTarget, b: WritingTarget): boolean {
+  if (!sameChapter(a, b)) return false;
+  if (a.kind === "append") return b.kind === "append";
+  if (b.kind !== "chapter") return false;
+  if (a.span !== null || b.span !== null) {
+    return a.span !== null && b.span !== null && a.span.from === b.span.from && a.span.to === b.span.to && a.cursor === b.cursor;
+  }
+  if (a.cursor !== undefined || b.cursor !== undefined) {
+    return a.cursor !== undefined && a.cursor === b.cursor;
+  }
+  return true;
+}
+
+export function shortVersionTarget(target: WritingTarget, currentTarget?: WritingTarget): string {
+  if (target.kind === "chapter") {
+    const suffix = target.span !== null
+      ? "·选区"
+      : target.cursor !== undefined
+        ? "·光标"
+        : currentTarget !== undefined && sameChapter(target, currentTarget)
+          ? "·全文"
+          : "";
+    return `《${target.title}》${suffix}`;
+  }
+  const end = target.volumeTitle.endsWith("卷") ? "末" : "卷末";
+  return target.previous === null ? `${target.volumeTitle}${end}·起点` : `接《${target.previous.title}》后`;
+}
+
+export function versionTooltip(
+  version: StudioCandidate,
+  versionLabel: string,
+  isSameTarget: boolean,
+  sameChapterTarget = false,
+): string {
+  const base = targetLabel(version.target);
+  const scope = version.target.kind === "chapter" && version.target.span === null
+    ? version.target.cursor !== undefined
+      ? `${base} · 光标处`
+      : !isSameTarget && sameChapterTarget ? `${base} · 全文` : base
+    : base;
+  const relation = isSameTarget
+    ? "（当前目标）"
+    : sameChapterTarget
+      ? "（同章其他范围，点击可回看）"
+      : "（其他章/目标，点击可回看）";
+  return `${versionLabel}《${version.title}》 · ${scope}${relation}`;
+}
+
+export function versionSplitLabel(versions: readonly StudioCandidate[], currentTarget: WritingTarget): string | null {
+  let sameTargetCount = 0;
+  let sameChapterOtherScopeCount = 0;
+  let otherChapterCount = 0;
+  for (const item of versions) {
+    if (sameVersionTarget(item.target, currentTarget)) sameTargetCount += 1;
+    else if (sameChapter(item.target, currentTarget)) sameChapterOtherScopeCount += 1;
+    else otherChapterCount += 1;
+  }
+  const otherTargetCount = sameChapterOtherScopeCount + otherChapterCount;
+  if (otherTargetCount === 0) return null;
+  if (sameChapterOtherScopeCount > 0 && otherChapterCount === 0) {
+    return `本目标 ${sameTargetCount} 版 · 同章其他范围 ${sameChapterOtherScopeCount} 版`;
+  }
+  if (sameChapterOtherScopeCount === 0) {
+    return `本目标 ${sameTargetCount} 版 · 另含其他章 ${otherChapterCount} 版`;
+  }
+  return `本目标 ${sameTargetCount} 版 · 另含其他目标 ${otherTargetCount} 版`;
+}
+
+export function adoptMeta(candidate: StudioCandidate): { readonly label: string; readonly title: string } {
+  const { target } = candidate;
+  if (target.kind === "append") {
+    const end = target.volumeTitle.endsWith("卷") ? "末" : "卷末";
+    const chapterTitle = candidate.title.trim() || target.title;
+    const after = target.previous === null ? "本卷首章" : `接《${target.previous.title}》之后`;
+    return {
+      label: "采用为新章",
+      title: `追加到${target.volumeTitle}${end}（${after}），新建章节《${chapterTitle}》`,
+    };
+  }
+  if (target.span !== null) {
+    return {
+      label: "只替换正式稿选区",
+      title: `只替换正式稿《${target.title}》中圈选的原句，其余正文不变`,
+    };
+  }
+  if (target.cursor !== undefined) {
+    return {
+      label: "插入正式稿光标处",
+      title: `将此稿插入正式稿《${target.title}》光标位置`,
+    };
+  }
+  return {
+    label: `替换《${target.title}》全文`,
+    title: `用此稿替换正式稿《${target.title}》全文`,
+  };
+}
 
 export function candidateKey(ref: CandidateRef): string {
   return `${ref.id}:${ref.version}`;
@@ -189,6 +287,12 @@ export function StudioManuscript({ candidate, materials, versions, compare, comp
   }, [compare]);
   const overlap = useMemo(() => repeatedOpening(candidate, materials), [candidate, materials]);
   const selected = range && range.to > range.from && edit === null ? manuscriptCount(body.slice(range.from, range.to)) : 0;
+  const targetSplit = useMemo(
+    () => versionSplitLabel(versions, candidate.target),
+    [versions, candidate.target],
+  );
+  const hasOtherTargets = targetSplit !== null;
+  const adopt = adoptMeta(candidate);
 
   return <article className="zstudio-manuscript" data-testid="studio-result" data-compare={compare !== null} data-candidate-id={candidate.ref.id} data-version={candidate.ref.version}
     onClickCapture={(event) => {
@@ -208,14 +312,27 @@ export function StudioManuscript({ candidate, materials, versions, compare, comp
           onClick={() => { if (candidate.target.kind === "chapter") onReadChapter(candidate.target.chapterId); }}>{targetLabel(candidate.target)} · 看正式原稿</button>}
         {candidate.target.kind === "append" && <p>{targetLabel(candidate.target)}</p>}
         {candidate.parents.length > 0 && <p>来自 {candidate.parents.map((ref) => candidateLabel(ref, versions)).join(" ＋ ")}</p>}
+        {targetSplit !== null && <small className="zstudio-target-split" data-testid="studio-version-split">{targetSplit}</small>}
         {candidate.keep && <small className="zstudio-picked" title={candidate.keep}>已核对 · {candidate.keep}</small>}
       </div>
       <h2 title={candidate.title}>{candidate.title}</h2>
     </header>
     <div className="zstudio-versionbar" ref={versionBar} role="group" aria-label="按稿版浏览">
-      {versions.map((version) => <button key={candidateKey(version.ref)} className="btn btn-ghost" type="button" data-testid="studio-version"
-        data-candidate-id={version.ref.id} data-version={version.ref.version} aria-pressed={sameCandidate(version.ref, candidate.ref)}
-        disabled={toolbarDisabled} onClick={() => onPick(version)}>{candidateLabel(version.ref, versions)}<span>{version.title}</span></button>)}
+      {versions.map((version, index) => {
+        const versionLabel = candidateLabel(version.ref, versions);
+        const isSameTarget = sameVersionTarget(version.target, candidate.target);
+        const isSameChapter = sameChapter(version.target, candidate.target);
+        const isTargetBreak = hasOtherTargets && index > 0 && !sameVersionTarget(versions[index - 1]!.target, version.target);
+        return <button key={candidateKey(version.ref)} className="btn btn-ghost" type="button" data-testid="studio-version"
+          data-candidate-id={version.ref.id} data-version={version.ref.version}
+          data-same-target={isSameTarget} data-target-break={isTargetBreak}
+          aria-pressed={sameCandidate(version.ref, candidate.ref)}
+          title={versionTooltip(version, versionLabel, isSameTarget, isSameChapter)}
+          disabled={toolbarDisabled} onClick={() => onPick(version)}>
+          {versionLabel}<span>{version.title}</span>
+          {!isSameTarget && <small className="zstudio-version-scope">{shortVersionTarget(version.target, candidate.target)}</small>}
+        </button>;
+      })}
     </div>
     <div className="zstudio-manuscript-toolbar">
       <div className="zstudio-inline" aria-label="稿件操作">
@@ -230,40 +347,48 @@ export function StudioManuscript({ candidate, materials, versions, compare, comp
         <button className="btn btn-ghost" type="button" data-testid="studio-revise" data-selected={selected > 0}
           disabled={toolbarDisabled} onClick={onRevise}>{selected ? `返修已选 ${selected} 字符` : "返修选区"}</button>
       </div>
-      {candidate.target.kind === "append" && adoptedChapter !== undefined && edit === null ?
-        <button className="btn btn-primary zstudio-adopt" type="button" data-testid="studio-read-adopted"
-          disabled={busy} onClick={() => onReadChapter(adoptedChapter)}><InkIcon name="book" />查看正式稿</button> :
-        <button className="btn btn-primary zstudio-adopt" type="button" data-testid="studio-adopt" disabled={offChapter !== null || busy} onClick={onAdopt}>
-          {candidate.target.kind === "chapter" && candidate.target.span !== null ? "只替换正式稿选区" : candidate.target.kind === "chapter" && candidate.target.cursor !== undefined ? "插入正式稿光标处" : "采用为本章"}
-        </button>}
+      <div className="zstudio-inline zstudio-adopt-wrap">
+        {offChapter !== null && <span className="zstudio-muted zstudio-off-chapter" title="回到结果所指的原章核对后，才可采用。">回原章核对后才可采用</span>}
+        {candidate.target.kind === "append" && adoptedChapter !== undefined && edit === null ?
+          <button className="btn btn-primary zstudio-adopt" type="button" data-testid="studio-read-adopted"
+            disabled={busy} onClick={() => onReadChapter(adoptedChapter)}><InkIcon name="book" />查看正式稿</button> :
+          <button className="btn btn-primary zstudio-adopt" type="button" data-testid="studio-adopt" disabled={offChapter !== null || busy}
+            title={adopt.title} onClick={onAdopt}><span className="zstudio-adopt-label">{adopt.label}</span></button>}
+      </div>
     </div>
-    {offChapter !== null && <p className="zstudio-muted zstudio-off-chapter">回到结果所指的原章核对后，才可采用。</p>}
     {overlap && !edit && !compare && adoptedChapter === undefined && candidate.target.kind === "append" && candidate.target.previous &&
       <div className="zstudio-opening">
         <span title={overlap.quote.trim()}>开头与起草时引用的《{candidate.target.previous.title}》原句相同</span>
         <button className="zstudio-link" type="button" data-testid="studio-match-opening" disabled={toolbarDisabled}
           onClick={() => onEdit(overlap)}>选中重句手改</button>
       </div>}
-    {compare !== null && <div className="zstudio-compare-controls">
-      {compare.map((side, index) => <label key={index}><span>{index === 0 ? "对照 A" : "对照 B"}</span>
-        <select data-testid={index === 0 ? "studio-compare-a" : "studio-compare-b"} value={candidateKey(side.ref)} onChange={(event) => {
-          const next = compareOptions.find((item) => candidateKey(item.ref) === event.target.value);
-          if (next !== undefined) onAssignCompare(index === 0 ? 0 : 1, next);
-        }}>
-          {compareOptions.filter((item) => !sameCandidate(item.ref, compare[index === 0 ? 1 : 0].ref))
-            .map((item) => <option key={candidateKey(item.ref)} value={candidateKey(item.ref)}>{candidateLabel(item.ref, versions)} · {item.title}</option>)}
-        </select></label>)}
-      <button className="btn btn-ghost zstudio-link-scroll" type="button" data-testid="studio-sync-scroll" aria-pressed={linked}
-        onClick={() => { following.current = null; setLinked(!linked); }} title="两稿按阅读进度同步，保留各自的选区">
-        {linked && <InkIcon name="check" size={14} />}同步滚动</button>
-      <button className="zstudio-link" type="button" data-testid="studio-swap" disabled={toolbarDisabled} onClick={onSwap}>交换 A/B</button>
-      <button className="btn" type="button" data-testid="studio-merge" disabled={toolbarDisabled} onClick={() => onMerge(compare)}>合写新稿</button>
+    {compare !== null && <div className="zstudio-compare-controls" role="region" aria-label="双稿比较与切换">
+      {compare.map((side, index) => {
+        const sideActive = sameCandidate(side.ref, candidate.ref);
+        return <div className="zstudio-compare-side" key={index} data-side={index === 0 ? "a" : "b"} data-active={sideActive}>
+          <button className="btn btn-ghost zstudio-compare-pick" type="button"
+            data-testid={index === 0 ? "studio-pick-a" : "studio-pick-b"} aria-pressed={sideActive}
+            onClick={() => onPick(side, true)}>{index === 0 ? "读 A" : "读 B"}{sideActive && " · 当前稿"}</button>
+          <select aria-label={index === 0 ? "对照 A" : "对照 B"} data-testid={index === 0 ? "studio-compare-a" : "studio-compare-b"}
+            value={candidateKey(side.ref)} onChange={(event) => {
+              const next = compareOptions.find((item) => candidateKey(item.ref) === event.target.value);
+              if (next !== undefined) onAssignCompare(index === 0 ? 0 : 1, next);
+            }}>
+            {compareOptions.filter((item) => !sameCandidate(item.ref, compare[index === 0 ? 1 : 0].ref))
+              .map((item) => <option key={candidateKey(item.ref)} value={candidateKey(item.ref)}>{candidateLabel(item.ref, versions)} · {item.title}</option>)}
+          </select>
+          {index === 0 ? <button className="zstudio-link zstudio-compare-action" type="button" data-testid="studio-swap"
+            disabled={toolbarDisabled} onClick={onSwap}>交换 A/B</button> :
+            <div className="zstudio-compare-actions">
+              <button className="btn btn-ghost zstudio-link-scroll" type="button" data-testid="studio-sync-scroll" aria-pressed={linked}
+                onClick={() => { following.current = null; setLinked(!linked); }} title="两稿按阅读进度同步，保留各自的选区">
+                {linked && <InkIcon name="check" size={14} />}同步滚动</button>
+              <button className="btn zstudio-compare-merge" type="button" data-testid="studio-merge" disabled={toolbarDisabled}
+                onClick={() => onMerge(compare)}>合写新稿</button>
+            </div>}
+        </div>;
+      })}
     </div>}
-    {compare !== null && <nav className="zstudio-reader-switch" aria-label="当前读稿与可采用版本">
-      {compare.map((side, index) => <button className="btn btn-ghost" key={candidateKey(side.ref)} type="button"
-        data-testid={index === 0 ? "studio-pick-a" : "studio-pick-b"} aria-pressed={sameCandidate(side.ref, candidate.ref)}
-        onClick={() => onPick(side, true)}>{index === 0 ? "读 A" : "读 B"}{sameCandidate(side.ref, candidate.ref) && " · 当前稿"}</button>)}
-    </nav>}
     <div className="zstudio-readers" data-compare={compare !== null} onScrollCapture={(event) => {
       const source = event.target;
       if (!linked || !compare || !(source instanceof HTMLTextAreaElement) || !source.clientHeight) return;
@@ -289,7 +414,9 @@ export function StudioManuscript({ candidate, materials, versions, compare, comp
     </div>
     {original !== null && insert !== null && <details className="zstudio-change" data-testid="studio-diff" open>
       <summary>看选区前后</summary>
-      <RevisionLines before={original.quote} after={insert} />
+      <div className="zstudio-change-lines">
+        <RevisionLines before={original.quote} after={insert} />
+      </div>
       <div className="zstudio-inline zstudio-change-actions">
         {insert !== "" && <button className="zstudio-link" type="button" data-testid="studio-refine-again" disabled={toolbarDisabled || edit !== null} onClick={() => {
           const start = candidate.revision === undefined ? 0 : original.from;

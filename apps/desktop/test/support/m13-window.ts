@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { BookFindResult } from "../../../../packages/zhibi-book/src/types.js";
 import { launchDesktopWindow, type DesktopHarness } from "./desktop-harness.js";
-import { clickWindow, installRendererObserver, requestOnPort, windowCommand } from "./m12-window.js";
+import { clickWindow, focusWritingWindow, installRendererObserver, registerDiagnosticDir, requestOnPort } from "./m12-window.js";
 
 export async function launchSearchWindow(scratch: string, evidenceDir: string, name: string) {
   const controlDir = path.join(scratch, `${name}-control`);
@@ -12,14 +12,13 @@ export async function launchSearchWindow(scratch: string, evidenceDir: string, n
     observationFile: path.join(evidenceDir, "observation.ndjson"), dialogQueueFile: path.join(controlDir, "dialog.json"),
     m12: { controlDir, homeDir } });
   try {
+    registerDiagnosticDir(app, evidenceDir);
     const network = await installRendererObserver(app);
     const presentation = process.env.ZHIBI_M13_VIEWPORT_DIAGNOSTIC === "1" ? "cdp-viewport-diagnostic" : "foreground-window";
     if (presentation === "cdp-viewport-diagnostic") {
       await app.sendCdp("Page.bringToFront");
     } else {
-      windowCommand(controlDir, "focus");
-      await app.waitFor(async () => app.readMainTripwire().some((row) => row.kind === "m12_window_command" && row.command === "focus") &&
-        await app.evalJs<boolean>(`document.hasFocus() && document.visibilityState === "visible"`), "检索测试窗口获得真实焦点");
+      await focusWritingWindow(app, { requestOnLaunch: true, label: "检索测试窗口获得真实焦点" });
     }
     return { app, controlDir, network, presentation };
   } catch (error) {

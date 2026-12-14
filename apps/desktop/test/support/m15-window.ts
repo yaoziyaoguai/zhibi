@@ -4,8 +4,21 @@ import path from "node:path";
 import { expect } from "vitest";
 import { inspectBookDirectory, type BookCreateChapterResult, type BookSaveResult } from "@zhibi/book";
 import type { CandidateRef, StudioTopic } from "../../src/shared/studio-contract.js";
-import { desktopEvidence, desktopRoot, launchDesktopWindow, repoRoot, selectorFor, type DesktopHarness } from "./desktop-harness.js";
-import { clickWindow, focusWritingWindow, insertText, installRendererObserver, quitWritingWindow, waitBody, waitForEditorFrames, waitSaveState, writeControl } from "./m12-window.js";
+import { chapterBodyExpression, desktopEvidence, desktopRoot, launchDesktopWindow, repoRoot, selectorFor, type DesktopHarness } from "./desktop-harness.js";
+import {
+  clickWindow,
+  failWithDiagnostics,
+  focusWritingWindow,
+  insertText,
+  installRendererObserver,
+  quitWritingWindow,
+  registerDiagnosticDir,
+  syncWindowFocus,
+  waitBody,
+  waitForEditorFrames,
+  waitSaveState,
+  writeControl,
+} from "./m12-window.js";
 import { testProfiles } from "./m15-provider.mjs";
 
 const sha = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
@@ -100,23 +113,8 @@ export async function studioWindow<T>(sample: Sample, phase: string, steps: (ses
     observationFile: path.join(phaseDir, "observation.ndjson"), dialogQueueFile: path.join(controlDir, "dialogs.json"),
     m12: { controlDir, homeDir, controlledStudio: true } });
   const session = { ...sample, app, phaseDir, controlDir, requests: 0 };
+  registerDiagnosticDir(app, phaseDir);
   try {
-    await app.sendCdp("Page.bringToFront");
-    // 原视口回归之外，另跑带标题栏的真实外框尺寸，检查较矮的正文可用区域。
-    const native = process.env.ZHIBI_TEST_NATIVE_WINDOW === "1";
-    let content = sample.viewport;
-    if (native) {
-      writeControl(controlDir, "window-command.json", { kind: "size", ...sample.viewport });
-      const size = await app.waitFor(() => app.readMainTripwire().find((row) => row.kind === "studio_window_size"), "Main 回读原生窗口尺寸");
-      expect(size.frame).toEqual([sample.viewport.width, sample.viewport.height]);
-      const [width, height] = size.content as [number, number];
-      content = { width, height };
-      // Page.bringToFront 选中页面后，仍需让 macOS 把焦点交给本次启动的窗口。
-      await focusWritingWindow(app);
-      await app.waitFor(() => app.evalJs<boolean>(`innerWidth === ${width} && innerHeight === ${height} && document.hasFocus()`), "原生窗口尺寸和焦点生效");
-    } else {
-      await app.sendCdp("Emulation.setDeviceMetricsOverride", { ...sample.viewport, mobile: false, deviceScaleFactor: 1 });
-    }
     const network = await installRendererObserver(app);
     await app.evalJs(`(() => {
       window.studioTrace = { saves: [], created: [], facts: [], stream: [], views: [], mounts: [], late: [] };
@@ -135,6 +133,22 @@ export async function studioWindow<T>(sample: Sample, phase: string, steps: (ses
         });
       }, true);
     })()`);
+    await app.sendCdp("Page.bringToFront");
+    // 原视口回归之外，另跑带标题栏的真实外框尺寸，检查较矮的正文可用区域。
+    const native = process.env.ZHIBI_TEST_NATIVE_WINDOW === "1";
+    let content = sample.viewport;
+    if (native) {
+      writeControl(controlDir, "window-command.json", { kind: "size", ...sample.viewport });
+      const size = await app.waitFor(() => app.readMainTripwire().find((row) => row.kind === "studio_window_size"), "Main 回读原生窗口尺寸");
+      expect(size.frame).toEqual([sample.viewport.width, sample.viewport.height]);
+      const [width, height] = size.content as [number, number];
+      content = { width, height };
+      // 合并等待原生窗口尺寸与真实焦点生效，避免改尺寸后失焦导致被动空等。
+      await focusWritingWindow(app, { label: "原生窗口尺寸和焦点生效", viewport: content, frame: size.frame as [number, number] });
+    } else {
+      await app.sendCdp("Emulation.setDeviceMetricsOverride", { ...sample.viewport, mobile: false, deviceScaleFactor: 1 });
+      await focusWritingWindow(app, { label: "写作窗口视口和焦点生效", viewport: content });
+    }
     expect(await app.evalJs(`({width: innerWidth, height: innerHeight, require: typeof require,
       node: typeof process, profile: typeof window.zhibiProfile})`)).toEqual({ ...content,
       require: "undefined", node: "undefined", profile: "undefined" });
@@ -375,24 +389,82 @@ export async function selectFormal(app: DesktopHarness, quote: string) {
     const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
   })()`);
   await waitForEditorFrames(app);
-  await app.waitFor(async () => await app.evalJs<string>("window.getSelection().toString()") === quote, "CM6 选区与原句一致");
+  let attempts = 0;
+  let retryAt = 0;
+  try {
+    await app.waitFor(async () => {
+      const state = await app.evalJs<{ visible: boolean; hasFocus: boolean; editorFocused: boolean; matched: boolean }>(`(() => {
+        const editor = document.querySelector('[data-testid="chapter-body"] .cm-content');
+        const active = document.activeElement;
+        return {
+          visible: document.visibilityState === "visible",
+          hasFocus: document.hasFocus(),
+          editorFocused: editor !== null && (active === editor || editor.contains(active)),
+          matched: window.getSelection()?.toString() === ${JSON.stringify(quote)},
+        };
+      })()`);
+      if (state.visible && state.hasFocus && state.editorFocused && state.matched) return true;
+      if ((!state.visible || !state.hasFocus) && attempts < 4 && Date.now() >= retryAt) {
+        await syncWindowFocus(app);
+        attempts++;
+        retryAt = Date.now() + 1000;
+      }
+      return false;
+    }, "CM6 选区与原句一致");
+  } catch (error) {
+    throw await failWithDiagnostics(app, "selectFormal", error, { quoteLength: quote.length, attempts });
+  }
 }
 
 export async function savedChapter(session: StudioSession, body: string, label: string, ref?: CandidateRef) {
   const { app } = session;
-  await waitBody(app, body);
-  await waitSaveState(app, "saved");
-  const id = await app.getTextByTestId("doc-id");
-  const save = await app.waitFor(async () => {
-    const result = await app.evalJs<BookSaveResult | null>(`window.studioTrace.saves.findLast(row => row.chapterId === ${JSON.stringify(id)})`);
-    if (result?.status !== "saved" || result.ack === null) return null;
-    const disk = fs.readFileSync(path.join(session.book, result.relPath));
-    const raw = disk.toString("utf8");
-    const start = raw.indexOf("\n---\n");
-    if (start < 0 || raw.slice(start + 5) !== body || sha(disk) !== result.ack.fileHashHex) return null;
-    fs.writeFileSync(path.join(session.phaseDir, `${label}.md`), disk, { flag: "wx" });
-    return result;
-  }, "正式 Markdown 全文与本次耐久 ACK 同版");
+  let id: string | null = null;
+  let save: BookSaveResult;
+  try {
+    await waitBody(app, body);
+    await waitSaveState(app, "saved");
+    id = await app.getTextByTestId("doc-id");
+    save = await app.waitFor(async () => {
+      const result = await app.evalJs<BookSaveResult | null>(`window.studioTrace.saves.findLast(row => row.chapterId === ${JSON.stringify(id)})`);
+      if (result?.status !== "saved" || result.ack === null) return null;
+      const disk = fs.readFileSync(path.join(session.book, result.relPath));
+      const raw = disk.toString("utf8");
+      const start = raw.indexOf("\n---\n");
+      if (start < 0 || raw.slice(start + 5) !== body || sha(disk) !== result.ack.fileHashHex) return null;
+      fs.writeFileSync(path.join(session.phaseDir, `${label}.md`), disk, { flag: "wx" });
+      return result;
+    }, "正式 Markdown 全文与本次耐久 ACK 同版");
+  } catch (error) {
+    const alive = app.child.exitCode === null && app.child.signalCode === null;
+    const probe = !alive
+      ? null
+      : await app.evalJs<{ docId: string | null; editorBody: string | null; latest: BookSaveResult | null }>(`(() => {
+          const docId = ${JSON.stringify(id)} ?? document.querySelector('[data-testid="doc-id"]')?.textContent ?? null;
+          return {
+            docId,
+            editorBody: ${chapterBodyExpression},
+            latest: docId === null ? null : (window.studioTrace?.saves?.findLast(row => row.chapterId === docId) ?? null),
+          };
+        })()`).catch(() => null);
+    const diskPath = probe?.latest ? path.join(session.book, probe.latest.relPath) : null;
+    const disk = diskPath && fs.existsSync(diskPath) ? fs.readFileSync(diskPath) : null;
+    const diskRaw = disk?.toString("utf8") ?? null;
+    const diskStart = diskRaw === null ? -1 : diskRaw.indexOf("\n---\n");
+    const diskBody = diskStart >= 0 && diskRaw !== null ? diskRaw.slice(diskStart + 5) : null;
+    throw await failWithDiagnostics(app, "savedChapter", error, {
+      chapterId: probe?.docId ?? id,
+      probeAvailable: probe !== null,
+      expectedBodySha256: sha(body),
+      expectedBodyLength: body.length,
+      actualEditorBodySha256: probe?.editorBody == null ? null : sha(probe.editorBody),
+      actualEditorBodyLength: probe?.editorBody == null ? null : probe.editorBody.length,
+      editorBodyMatchesExpected: probe?.editorBody === body,
+      diskFileHashHex: disk === null ? null : sha(disk),
+      diskBodySha256: diskBody === null ? null : sha(diskBody),
+      diskBodyMatchesExpected: diskBody === body,
+      diskHashMatchesAck: disk !== null && probe?.latest?.ack != null && sha(disk) === probe.latest.ack.fileHashHex,
+    });
+  }
   expect(save.ack).toEqual({ saveId: save.saveId, editSeq: save.editSeq, fileHashHex: save.targetHashHex });
   expect(app.readUtilityTripwire()).toEqual(expect.arrayContaining([
     expect.objectContaining({ kind: "m12_result_durable", saveId: save.saveId, fileFsync: true, directoryFsync: true }),

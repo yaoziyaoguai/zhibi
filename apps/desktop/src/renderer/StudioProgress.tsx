@@ -17,6 +17,20 @@ export interface LiveRun {
   readonly usage?: StudioRun["usage"];
 }
 
+export function hasKnownUsage(usage: StudioRun["usage"] | undefined): usage is NonNullable<StudioRun["usage"]> {
+  return usage !== null && usage !== undefined;
+}
+
+export function formatUsageBrief(usage: StudioRun["usage"] | undefined): string {
+  if (!hasKnownUsage(usage)) return "用量未知";
+  return `共 ${usage.totalTokens} tokens`;
+}
+
+export function formatUsageDetail(usage: StudioRun["usage"] | undefined): string {
+  if (!hasKnownUsage(usage)) return "用量未知";
+  return `输入 ${usage.inputTokens} · 输出 ${usage.outputTokens} tokens`;
+}
+
 function phaseLabel(run: LiveRun) {
   if (run.stopping) return "正在停止";
   if (run.phase === "grounding") return "核对取材";
@@ -36,7 +50,7 @@ export function RunProgress({ run }: { run: LiveRun }) {
   return <span className="zstudio-progress">
     <span role="status">{phaseLabel(run)}{run.lookups > 0 && !run.stopping && ` · 已查 ${run.lookups} 轮`}</span>
     <span role="timer" data-testid="studio-elapsed">{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}</span>
-    {run.usage && <span className="zstudio-meter">已结束轮次 {run.usage.totalTokens} tokens</span>}
+    {hasKnownUsage(run.usage) && <span className="zstudio-meter">已结束轮次 {run.usage.totalTokens} tokens</span>}
   </span>;
 }
 

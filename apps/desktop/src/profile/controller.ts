@@ -108,7 +108,11 @@ export function getProviderBadgeLabel(kind: ModelProfileKind): string {
 export function getProfileStatusMeta(state: ModelProfileState): ProfileStatusMeta {
   switch (state) {
     case "active":
-      return { label: "可用", tone: "ok", note: null };
+      return {
+        label: "已启用",
+        tone: "ok",
+        note: "已启用，将在实际发送时核验本机凭据与连接。",
+      };
     case "disabled":
       return {
         label: "已停用",
@@ -119,7 +123,7 @@ export function getProfileStatusMeta(state: ModelProfileState): ProfileStatusMet
       return {
         label: "不可用",
         tone: "conflict",
-        note: "本机凭据当前无法解密，发送时会被拦截。",
+        note: "本机凭据当前无法解密（可能来自不同构建或系统钥匙串已变更），发送时会被拦截。请新建并重新保存一份档案。",
       };
     case "corrupt":
       return {

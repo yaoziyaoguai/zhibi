@@ -8,6 +8,15 @@ import { signalLimit } from "../src/utility/signal-limit.js";
 import { sceneFilter } from "../src/utility/studio-brief.js";
 import { readDiscussion, readReview } from "../src/utility/studio-output.js";
 
+it("按分句理解口语拒绝、后置关闭与同时保留的专业辅助", () => {
+  expect(suggestLenses("不想写成悬疑小说，只要人物视角。", ["mystery"])).toEqual(["perspective"]);
+  expect(suggestLenses("不想用科技推演，保留社会演化。", ["science"])).toEqual(["society"]);
+  expect(suggestLenses("科技推演和悬疑都不要了。", ["mystery", "science"])).toEqual([]);
+  expect(suggestLenses("角色认知暂时不用，悬疑照旧。", ["perspective"])).toEqual(["mystery"]);
+  expect(suggestLenses("不是不想写悬疑，悬疑不用解释太多。")).toEqual(["mystery"]);
+  expect(suggestLenses("不要放弃悬疑。")).toEqual(["mystery"]);
+});
+
 const base: StudioTaskInput = { expectedRevision: 1, instruction: "替换最后两句对话。", intent: "revise", profileId: "profile-1", target: null, decisions: [] };
 const one: DirectionOption = { id: "direction1", title: "潮池地下的电机", consequence: "港务局收回潮池的所有权。",
   secret: "长安船厂暗中保留了柴油机组。", clue: "海面浮起一圈彩色油膜。", scenes: ["堤坝的电表停转。"] };

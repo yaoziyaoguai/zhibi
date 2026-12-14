@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import {
   sameCandidate, sameChapter, sameRefs, targetLabel, type DecisionDestination, type DecisionRef, type StudioCandidate,
-  type BriefRevision, type ChapterBrief, type DirectionOption, type PlotChapter, type ReviewMode, type StudioMaterial, type StudioMessage, type StudioOpinion,
+  type BriefRevision, type ChapterBrief, type DirectionOption, type PlotChapter, type ReviewMode, type StudioDecision, type StudioMaterial, type StudioMessage, type StudioOpinion,
   type StudioTopic,
 } from "../shared/studio-contract.js";
 import { candidateLabel } from "./StudioManuscript.js";
@@ -50,16 +50,40 @@ export function handoffQuotes(materials: readonly StudioMaterial[]) {
   return materials.filter((item) => item.handoff === "tail").sort((a, b) => b.sourceOffset! - a.sourceOffset!);
 }
 
+export interface HandoffPartition {
+  readonly lead: StudioMaterial | null;
+  readonly explicitPickup: boolean;
+  readonly earlier: readonly StudioMaterial[];
+}
+
+export function partitionHandoffTail(tail: readonly StudioMaterial[], omitted: readonly string[], pickup?: string): HandoffPartition {
+  const omittedSet = new Set(omitted);
+  const picked = pickup === undefined ? undefined : tail.find((item) => item.key === pickup && !omittedSet.has(item.key));
+  const lead = picked ?? tail.find((item) => !omittedSet.has(item.key)) ?? null;
+  const earlier = lead === null ? tail : tail.filter((item) => item.key !== lead.key);
+  return { lead, explicitPickup: picked !== undefined, earlier };
+}
+
 export function Handoff({ materials, openThreads, ...actions }: Parameters<typeof MaterialList>[0] & {
   openThreads?: readonly string[];
 }) {
   const tail = handoffQuotes(materials);
+  const { lead, explicitPickup, earlier } = partitionHandoffTail(tail, actions.omitted, actions.pickup);
   const facts = materials.filter((item) => item.handoff === "fact");
   const other = materials.filter((item) => !item.handoff);
   return <>
     {tail.length > 0 ? <>
-      <h3>上章最后的变化 · 从章尾回看</h3>
-      <MaterialList materials={tail} {...actions} />
+      {lead !== null ? <section className="zstudio-handoff-lead" data-testid="studio-handoff-lead" data-explicit={explicitPickup}>
+        <div className="zstudio-inline zstudio-spread">
+          <h3>{explicitPickup ? "已选定从这句之后接续" : "最新带入的原句"}</h3>
+          <span className="zstudio-kicker">{explicitPickup ? "指定起点" : "章尾参考"}</span>
+        </div>
+        <MaterialList materials={[lead]} {...actions} />
+      </section> : <p className="zstudio-muted">章尾原句已全部取消带入，可在下方恢复或直接写下接下来要发生的事。</p>}
+      {earlier.length > 0 && <details open className="zstudio-handoff-earlier">
+        <summary>其他前文参考（{earlier.length} 句）</summary>
+        <MaterialList materials={earlier} {...actions} />
+      </details>}
     </> : <p>暂无可用章尾原句。可以直接说接下来要写什么。</p>}
     {facts.length > 0 && <><h3>已确认的事实</h3><MaterialList materials={facts} {...actions} /></>}
     {openThreads && <details><summary>仍待铺垫 · 仅本机</summary>
@@ -71,7 +95,107 @@ export function Handoff({ materials, openThreads, ...actions }: Parameters<typeo
 
 export interface DirectionDraft { readonly message: StudioMessage; readonly option: DirectionOption; readonly scenes: readonly string[]; readonly plot?: PlotChapter }
 
-export function StudioDiscussion({ onPick, brief, topic, reference, busy, onReference, onDirection, onWrite, onWriteSample,
+export interface DirectionCardState {
+  readonly selected: boolean;
+  readonly editing: boolean;
+  readonly active: boolean;
+  readonly badge: { readonly kind: "selected" | "editing"; readonly label: string } | null;
+}
+
+export function directionCardState(selected: boolean, editing: boolean): DirectionCardState {
+  if (selected) {
+    return { selected: true, editing, active: true, badge: { kind: "selected", label: "已选用" } };
+  }
+  if (editing) {
+    return { selected: false, editing: true, active: false, badge: { kind: "editing", label: "编辑中 · 未切换决定" } };
+  }
+  return { selected: false, editing: false, active: false, badge: null };
+}
+
+function sameDecisionRef(a: DecisionRef, b: DecisionRef): boolean {
+  return a.topicId === b.topicId && sameCandidate(a, b);
+}
+
+export interface DirectionDecisionMatch {
+  readonly currentDecision: StudioDecision | undefined;
+  readonly otherDecision: StudioDecision | undefined;
+}
+
+export interface DirectionCardPresentation {
+  readonly card: DirectionCardState;
+  readonly scenes: readonly string[];
+  readonly actionLabel: "收起安排" | "调整安排" | "选择此方向";
+  readonly canWrite: boolean;
+  readonly targetNotice: string | null;
+}
+
+/** 按当前目标生效的 decisions 区分本目标已选与同主题他章已选，避免切章后旧决定冒充当前选用。 */
+export function resolveDirectionDecision(
+  topic: Pick<StudioTopic, "decisions" | "selectedDecisions">,
+  message: Pick<StudioMessage, "id">,
+  option: Pick<DirectionOption, "id">,
+  activeDecisions: readonly DecisionRef[],
+): DirectionDecisionMatch {
+  const matchesOption = (item: StudioDecision) => item.messageId === message.id && item.option.id === option.id;
+  const inActive = (ref: DecisionRef) => activeDecisions.some((active) => sameDecisionRef(active, ref));
+  const inTopicSelected = (ref: DecisionRef) => topic.selectedDecisions.some((selected) => sameDecisionRef(selected, ref));
+
+  const currentDecision = topic.decisions.findLast((item) => matchesOption(item) && inActive(item.ref));
+  const otherDecision = topic.decisions.findLast((item) => matchesOption(item) && !inActive(item.ref) && inTopicSelected(item.ref));
+  return { currentDecision, otherDecision };
+}
+
+export function directionCardPresentation(
+  match: DirectionDecisionMatch,
+  option: Pick<DirectionOption, "scenes">,
+  editing: boolean,
+): DirectionCardPresentation {
+  const hasCurrent = match.currentDecision !== undefined;
+  const card = directionCardState(hasCurrent, editing);
+  const scenes = hasCurrent ? match.currentDecision.option.scenes : option.scenes;
+  const actionLabel = editing ? "收起安排" : hasCurrent ? "调整安排" : "选择此方向";
+  const canWrite = hasCurrent && !editing;
+  const targetNotice = editing
+    ? null
+    : hasCurrent
+      ? `已选 · ${targetLabel(match.currentDecision.target)}`
+      : match.otherDecision !== undefined
+        ? `已用于其他目标 · ${targetLabel(match.otherDecision.target)}`
+        : null;
+  return { card, scenes, actionLabel, canWrite, targetNotice };
+}
+
+export type DiscussionScrollTarget =
+  | { readonly kind: "matrix"; readonly messageId: string }
+  | { readonly kind: "message"; readonly messageId: string; readonly preferDirections: boolean }
+  | { readonly kind: "bottom" };
+
+export function latestMatrixMessage(messages: readonly StudioMessage[]): StudioMessage | undefined {
+  return messages.findLast((item) => item.outline !== undefined);
+}
+
+export function resolveDiscussionScrollTarget(input: {
+  readonly messages: readonly StudioMessage[];
+  readonly reference?: string;
+  readonly jumpToMatrix: boolean;
+}): DiscussionScrollTarget {
+  if (input.jumpToMatrix) {
+    const matrixMessage = latestMatrixMessage(input.messages);
+    if (matrixMessage !== undefined) return { kind: "matrix", messageId: matrixMessage.id };
+  }
+  const trial = input.messages.find((item) => item.id === input.reference && item.samples !== undefined);
+  const message = trial ?? input.messages.at(-1);
+  if (message !== undefined && (message.samples !== undefined || message.expertise !== undefined || message.outline !== undefined)) {
+    return {
+      kind: "message",
+      messageId: message.id,
+      preferDirections: message.samples === undefined && message.outline === undefined,
+    };
+  }
+  return { kind: "bottom" };
+}
+
+export function StudioDiscussion({ onPick, brief, topic, reference, matrixJump, busy, onReference, onDirection, onWrite, onWriteSample,
   target, destination, decisions, onRead }: {
   readonly target: string;
   readonly destination: DecisionDestination | null;
@@ -81,6 +205,7 @@ export function StudioDiscussion({ onPick, brief, topic, reference, busy, onRefe
   readonly onPick: (value: ChapterBrief) => void;
   readonly topic: StudioTopic;
   readonly reference: string | undefined;
+  readonly matrixJump?: number;
   readonly busy: boolean;
   readonly onReference: (message: StudioMessage) => void;
   readonly onDirection: (draft: DirectionDraft) => Promise<boolean>;
@@ -89,19 +214,36 @@ export function StudioDiscussion({ onPick, brief, topic, reference, busy, onRefe
 }) {
   const [direction, setDirection] = useState<DirectionDraft | null>(null);
   const thread = useRef<HTMLDivElement>(null);
+  const lastMatrixJump = useRef(0);
   useLayoutEffect(() => {
     const node = thread.current;
     if (node === null) return;
-    // 成稿和接续也会留下作者指令，回读试写时应落在所引用的两段文字上。
-    const trial = topic.messages.find((item) => item.id === reference && item.samples);
-    const message = trial ?? topic.messages.at(-1);
-    const article = trial ? node.querySelector(`[data-message-id="${CSS.escape(trial.id)}"]`) : node.lastElementChild;
-    if (article !== null && (message?.samples || message?.expertise || message?.outline)) {
-      const directions = article.querySelector(".zstudio-directions");
-      const first = directions === null ? article : directions;
-      node.scrollTop += first.getBoundingClientRect().top - node.getBoundingClientRect().top - 12;
-    } else node.scrollTop = node.scrollHeight;
-  }, [topic.messages.length, reference]);
+    const jumpToMatrix = matrixJump !== undefined && matrixJump > 0 && matrixJump !== lastMatrixJump.current;
+    lastMatrixJump.current = matrixJump ?? 0;
+    const scrollTarget = resolveDiscussionScrollTarget({ messages: topic.messages, reference, jumpToMatrix });
+    if (scrollTarget.kind === "matrix") {
+      const matrices = node.querySelectorAll('[data-testid="studio-matrix"]');
+      const matrixNode = matrices.item(matrices.length - 1) ??
+        node.querySelector(`[data-message-id="${CSS.escape(scrollTarget.messageId)}"]`);
+      if (matrixNode !== null) {
+        const top = Math.max(0, node.scrollTop + matrixNode.getBoundingClientRect().top - node.getBoundingClientRect().top - 12);
+        const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+        if (typeof node.scrollTo === "function") node.scrollTo({ top, behavior: reduced ? "auto" : "smooth" });
+        else node.scrollTop = top;
+        return;
+      }
+    }
+    if (scrollTarget.kind === "message") {
+      const article = node.querySelector(`[data-message-id="${CSS.escape(scrollTarget.messageId)}"]`);
+      if (article !== null) {
+        const directions = scrollTarget.preferDirections ? article.querySelector(".zstudio-directions") : null;
+        const first = directions === null ? article : directions;
+        node.scrollTop += first.getBoundingClientRect().top - node.getBoundingClientRect().top - 12;
+        return;
+      }
+    }
+    node.scrollTop = node.scrollHeight;
+  }, [topic.messages.length, reference, matrixJump]);
 
   function reorder(from: number, to: number) {
     if (direction === null) return;
@@ -143,29 +285,33 @@ export function StudioDiscussion({ onPick, brief, topic, reference, busy, onRefe
         message.options.length > 0 && <div className="zstudio-directions">
         {message.options.map((option, index) => {
           const focused = direction?.message.id === message.id && direction.option.id === option.id;
-          const decision = topic.decisions.find((item) => item.messageId === message.id && item.option.id === option.id &&
-            topic.selectedDecisions.some((ref) => ref.topicId === item.ref.topicId && ref.id === item.ref.id && ref.version === item.ref.version));
-          return <section key={option.id} className="zstudio-direction" data-active={focused || decision !== undefined}>
+          const match = resolveDirectionDecision(topic, message, option, decisions);
+          const view = directionCardPresentation(match, option, focused);
+          const { card } = view;
+          return <section key={option.id} className="zstudio-direction" data-active={card.active} data-selected={card.selected} data-editing={card.editing}>
             <header className="zstudio-inline zstudio-spread">
-              <h3><span>{String(index + 1).padStart(2, "0")}</span>{option.title}</h3>
+              <div className="zstudio-inline">
+                <h3><span>{String(index + 1).padStart(2, "0")}</span>{option.title}</h3>
+                {card.badge !== null && <span className="zstudio-direction-state" data-state={card.badge.kind}>{card.badge.label}</span>}
+              </div>
               <button className="btn btn-ghost" type="button" data-testid="studio-direction" data-option-id={option.id}
-                aria-expanded={focused} disabled={busy} onClick={() => setDirection(focused ? null : { message, option, scenes: decision === undefined ? option.scenes : decision.option.scenes })}>
-                {focused ? "收起安排" : decision === undefined ? "选择此方向" : "调整安排"}
+                aria-expanded={focused} disabled={busy} onClick={() => setDirection(focused ? null : { message, option, scenes: view.scenes })}>
+                {view.actionLabel}
               </button>
             </header>
             {option.consequence !== "" && <p>{option.consequence}</p>}
             {option.clue !== undefined && <p className="zstudio-option-clue" data-testid="studio-clue"><strong>可见线索</strong>{option.clue}</p>}
-            {!focused && (message.expertise !== undefined || option.clue !== undefined || option.secret !== undefined) && option.scenes.length > 0 &&
-              <ol className="zstudio-option-scenes" data-testid="studio-option-scenes" aria-label="场景安排">{(decision === undefined ? option.scenes : decision.option.scenes).map((scene, i) => <li key={i}>{scene}</li>)}</ol>}
+            {!focused && (message.expertise !== undefined || option.clue !== undefined || option.secret !== undefined) && view.scenes.length > 0 &&
+              <ol className="zstudio-option-scenes" data-testid="studio-option-scenes" aria-label="场景安排">{view.scenes.map((scene, i) => <li key={i}>{scene}</li>)}</ol>}
             {option.secret !== undefined && <details className="zstudio-secret" data-testid="studio-secret">
               <summary data-testid="studio-secret-toggle">真相 · 仅本机创作计划</summary><p>{option.secret}</p>
             </details>}
-            {decision !== undefined && !focused && <div className="zstudio-inline"><span className="zstudio-muted">已选 · {targetLabel(decision.target)}</span>
-              <button className="zstudio-link" type="button" data-testid="studio-write-direction" onClick={onWrite}>按这个方向写</button></div>}
+            {view.targetNotice !== null && <div className="zstudio-inline"><span className="zstudio-muted">{view.targetNotice}</span>
+              {view.canWrite && <button className="zstudio-link" type="button" data-testid="studio-write-direction" onClick={onWrite}>按这个方向写</button>}</div>}
             {focused && direction !== null && <div className="zstudio-scene-editor">
               {direction.scenes.length > 0 && <ol aria-label="场景次序" data-testid="studio-scenes">
                 {direction.scenes.map((scene, sceneIndex) => <li key={sceneIndex}>
-                  <input aria-label={`场景 ${sceneIndex + 1}`} value={scene} maxLength={2_000} onChange={(event) => {
+                  <textarea rows={2} aria-label={`场景 ${sceneIndex + 1}`} value={scene} maxLength={2_000} onChange={(event) => {
                     const text = event.target.value;
                     setDirection({ ...direction, scenes: direction.scenes.map((value, i) => i === sceneIndex ? text : value) });
                   }} />

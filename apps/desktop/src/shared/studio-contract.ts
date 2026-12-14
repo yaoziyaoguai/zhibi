@@ -71,11 +71,61 @@ export interface VoiceSample {
   readonly technique: string;
 }
 
+const OUTER_QUOTE_PAIRS: readonly (readonly [string, string])[] = [
+  ["“", "”"],
+  ["「", "」"],
+  ["『", "』"],
+  ["‘", "’"],
+  ['"', '"'],
+];
+
+function matchOuterQuoteEnd(text: string, openIndex: number): number {
+  const pair = OUTER_QUOTE_PAIRS.find(([open]) => text[openIndex] === open);
+  if (!pair) return -1;
+  const [open, close] = pair;
+  if (open === close) {
+    for (let i = openIndex + 1; i < text.length; i += 1) {
+      if (text[i] === "\n") return -1;
+      if (text[i] === close) return i;
+    }
+    return -1;
+  }
+  let depth = 0;
+  for (let i = openIndex; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === "\n") return -1;
+    if (ch === open) depth += 1;
+    else if (ch === close) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/** 仅当整段文字被同一对成对外层定界引号完整包裹时剥离最外层引号；非成对或前后各有一组引号时不改写。 */
+export function stripOuterQuotes(text: string): string {
+  if (text.length < 3) return text;
+  const closeIndex = matchOuterQuoteEnd(text, 0);
+  return closeIndex === text.length - 1 ? text.slice(1, -1) : text;
+}
+
+/** 仅当两句必留原句完全一致，或差异纯粹来自成对外层定界引号且剥离后内核逐字（含标点）全等时返回 true。 */
+export function sameKeepLine(requested: string, existing: string): boolean {
+  if (requested === existing) return true;
+  return stripOuterQuotes(requested) === stripOuterQuotes(existing);
+}
+
 // 只提取明确、成对引用的原句。选用哪个样段仍需作者在读到的那一侧确认。
 export function quotedLine(instruction: string) {
-  const match = /(?:^|(?<=[，,。！!?？；;\s]))(?:请|要|必须|务必)?(?:逐字|原样)?保留[：: ]*(?:“([^”\n]+)”|「([^」\n]+)」|‘([^’\n]+)’|『([^』\n]+)』|"([^"\n]+)")/u.exec(instruction);
-  if (!match) return;
-  return { keep: match.slice(1).find((part) => part !== undefined)!, start: match.index, end: match.index + match[0].length };
+  const prefix = /(?:^|(?<=[，,。！!?？；;\s]))(?:请|要|必须|务必)?(?:逐字|原样)?保留[：: ]*/gu;
+  for (const match of instruction.matchAll(prefix)) {
+    const quoteStart = match.index + match[0].length;
+    const quoteEnd = matchOuterQuoteEnd(instruction, quoteStart);
+    if (quoteEnd <= quoteStart + 1) continue;
+    return { keep: instruction.slice(quoteStart + 1, quoteEnd), start: match.index, end: quoteEnd + 1 };
+  }
+  return;
 }
 
 export function voiceFeedback(text: string) {

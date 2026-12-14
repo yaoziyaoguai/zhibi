@@ -114,6 +114,7 @@ export class ChapterSession {
     return this.confirmed.format.snapshot(this.confirmed.title, this.confirmed.rawBody);
   }
 
+  get confirmedBody(): string { return this.confirmed.rawBody; }
   get baseSnapshot(): BookSaveTargetSnapshot { return this.base; }
   get baseChapterTitle(): string { return this.baseTitle; }
 

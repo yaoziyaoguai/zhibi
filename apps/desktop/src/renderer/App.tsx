@@ -1,5 +1,26 @@
 import { BookMaintenance, type MaintenanceRequest } from "./BookMaintenance.js";
+import { FirstChapterEditor } from "./FirstChapterEditor.js";
+import { BookOnboardingCue, OnboardingPanel, type OnboardingPanelAction } from "./OnboardingGuide.js";
 import { ReadingSettings } from "./ReadingSettings.js";
+import {
+  advanceFirstChapterToEditor,
+  clampOnboardingStep,
+  consumeFirstChapterHandoff,
+  consumeNewBookHandoff,
+  isFirstChapterEditorActive,
+  isFirstChapterStudioActive,
+  loadOnboardingStatus,
+  rebindFirstChapterOnReconnect,
+  resolveFirstChapterHandoff,
+  resolveNewBookHandoff,
+  saveOnboardingStatus,
+  type FirstChapterGuideState,
+  type OnboardingEntry,
+  type OnboardingPath,
+  type OnboardingStatus,
+  type PendingFirstChapterHandoff,
+  type PendingNewBookHandoff,
+} from "./onboarding-state.js";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   BookReadError,
@@ -7,6 +28,7 @@ import {
   type BookChapterSummary,
   type BookCreateChapterRequest,
   type BookDiagnosticEntry,
+  type BookFact,
   type BookFindCutoff,
   type BookFindResult,
   type BookMaintenanceInput, type BookMaintenancePreview,
@@ -28,7 +50,7 @@ import {
 import { ChapterEditor, quoteRange, type ChapterEditorAccess } from "./ChapterEditor.js";
 import { ChapterSession, errorMessage } from "./chapter-session.js";
 import { OrphanRecovery, readComparison, type Comparison } from "./RecoveryComparison.js";
-import { BookShelf } from "./BookShelf.js";
+import { BookShelf, formatCreateRejection, type ShelfErrorDetail } from "./BookShelf.js";
 import { Brand, InkIcon } from "./InkIcon.js";
 import { SearchPanel, type QuoteJump } from "./SearchPanel.js";
 import { StudioDesk } from "./StudioDesk.js";
@@ -49,6 +71,76 @@ type CaptureScope = "append" | "chapter" | "selection" | "cursor";
 const LAST_MENTION_INDEX_WAIT_MS = 2_000;
 const LAST_MENTION_INDEX_POLL_MS = 125;
 
+const ENTITY_KIND_LABELS = new Map<string, string>([
+  ["character", "人物"],
+  ["place", "地点"],
+  ["location", "地点"],
+  ["item", "物件"],
+  ["object", "物件"],
+  ["artifact", "物件"],
+  ["faction", "势力"],
+  ["organization", "势力"],
+  ["group", "势力"],
+  ["concept", "设定"],
+  ["rule", "设定"],
+  ["system", "设定"],
+]);
+
+export function entityKindLabel(kind: string | null | undefined): string {
+  const trimmed = kind?.trim() ?? "";
+  if (trimmed.length === 0) return "设定";
+  return ENTITY_KIND_LABELS.get(trimmed.toLowerCase()) ?? trimmed;
+}
+
+export function formatForeshadowExcerpt(note: string, maxChars = 24): string {
+  const normalized = note.replace(/\s+/g, " ").trim();
+  if (normalized.length === 0) return "";
+  const chars = Array.from(normalized);
+  if (chars.length <= maxChars) return normalized;
+  return `${chars.slice(0, maxChars).join("")}…`;
+}
+
+type ChapterTitleLookup = ReadonlyMap<string, string> | Readonly<Record<string, string>>;
+
+function lookupChapterTitle(chapterId: string, titles?: ChapterTitleLookup): string | undefined {
+  if (!titles) return undefined;
+  if (titles instanceof Map) return titles.get(chapterId);
+  return Object.hasOwn(titles, chapterId) ? (titles as Readonly<Record<string, string>>)[chapterId] : undefined;
+}
+
+export function formatBookPointLabel(
+  point: BookPoint | null | undefined,
+  chapterTitles?: ChapterTitleLookup,
+  options?: { readonly nullLabel?: string; readonly maxQuoteChars?: number },
+): string {
+  if (point === null || point === undefined) {
+    return options?.nullLabel ?? "尚未向读者揭示";
+  }
+  const title = lookupChapterTitle(point.chapter, chapterTitles);
+  const chapterLabel = title && title.trim().length > 0 ? `《${title.trim()}》` : `章节 ${point.chapter}`;
+  if ("edge" in point) {
+    return `${chapterLabel}${point.edge === "start" ? "章首" : "章末"}`;
+  }
+  const excerpt = formatForeshadowExcerpt(point.after, options?.maxQuoteChars ?? 18);
+  return excerpt.length > 0 ? `${chapterLabel}「${excerpt}」之后` : `${chapterLabel}原句之后`;
+}
+
+export function formatFactTimeline(
+  fact: Pick<BookFact, "validFrom" | "validTo" | "readerFrom">,
+  chapterTitles?: ChapterTitleLookup,
+): string {
+  const parts: string[] = [`自${formatBookPointLabel(fact.validFrom, chapterTitles)}起生效`];
+  if (fact.validTo !== undefined) {
+    parts.push(`至${formatBookPointLabel(fact.validTo, chapterTitles)}止`);
+  }
+  parts.push(
+    fact.readerFrom === null
+      ? "尚未向读者揭示"
+      : `读者自${formatBookPointLabel(fact.readerFrom, chapterTitles)}可知`,
+  );
+  return parts.join(" · ");
+}
+
 export function App() {
   const [shellState, setShellState] = useState<DesktopShellState>({
     recentBooks: [],
@@ -56,11 +148,25 @@ export function App() {
     profiles: [],
   });
   const shelfToggle = useRef<HTMLButtonElement>(null);
+  const onboardingToggle = useRef<HTMLButtonElement>(null);
+  const [onboardingPref, setOnboardingPref] = useState<{ readonly status: OnboardingStatus; readonly notice: string }>(() => loadOnboardingStatus());
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [guideStep, setGuideStep] = useState<0 | 1 | 2>(0);
+  const [selectedShelfPath, setSelectedShelfPath] = useState<OnboardingPath | null>(null);
+  const [shelfOnboardingReplay, setShelfOnboardingReplay] = useState(false);
+  const [shelfGuidedOpen, setShelfGuidedOpen] = useState(false);
+  const [pendingHandoff, setPendingHandoff] = useState<PendingNewBookHandoff | PendingFirstChapterHandoff | null>(null);
+  const [firstChapter, setFirstChapter] = useState<FirstChapterGuideState | null>(null);
+  const [resumableFirstChapter, setResumableFirstChapter] =
+    useState<Extract<FirstChapterGuideState, { stage: "studio" }> | null>(null);
+  const [onboardingEntry, setOnboardingEntry] = useState<OnboardingEntry | undefined>(undefined);
+  const [showStarterExample, setShowStarterExample] = useState(false);
+  const [bookCueDismissed, setBookCueDismissed] = useState(false);
   const [launcherOpen, setLauncherOpen] = useState(true);
   const [dirInput, setDirInput] = useState("");
   const [titleInput, setTitleInput] = useState("");
   const [busy, setBusy] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | ShelfErrorDetail | null>(null);
 
   const [listing, setListing] = useState<BookWorkspaceListing | null>(null);
   const [activeDoc, setActiveDoc] = useState<BookReadResult | null>(null);
@@ -93,6 +199,7 @@ export function App() {
   const [orphan, setOrphan] = useState<{ candidate: BookRecoveryCandidate; comparison: Comparison } | null>(null);
   const formalStage = useRef<HTMLElement>(null);
   const readingPosition = useRef<{ session: ChapterSession; seq: number; top: number; y: number | null; anchor?: number; from: number; to: number } | null>(null);
+  const pendingWholeChapterTop = useRef<ChapterSession | null>(null);
   function rememberReading() {
     const stage = formalStage.current;
     const access = chapterEditorRef.current;
@@ -104,11 +211,29 @@ export function App() {
       y: access.lineTop(anchor), anchor, from: range.from, to: range.to };
   }
   useLayoutEffect(() => {
+    const stage = formalStage.current;
+    const access = chapterEditorRef.current;
+    const resetToTop = pendingWholeChapterTop.current;
+    if (!studioOpen && resetToTop !== null && resetToTop === chapter) {
+      pendingWholeChapterTop.current = null;
+      readingPosition.current = null;
+      if (stage) {
+        delete stage.dataset.freeReading;
+        stage.scrollTop = 0;
+        const frame = requestAnimationFrame(() => {
+          const range = access?.readSelection();
+          if (chapterRef.current === resetToTop && !stage.hidden &&
+              (range === undefined || range === null || (range.from === 0 && range.to === 0))) {
+            stage.scrollTop = 0;
+          }
+        });
+        return () => cancelAnimationFrame(frame);
+      }
+      return;
+    }
     const saved = readingPosition.current;
     if (!saved || studioOpen && (!docked || saved.anchor === undefined)) return;
     if (!studioOpen) readingPosition.current = null;
-    const stage = formalStage.current;
-    const access = chapterEditorRef.current;
     if (stage && !studioOpen) delete stage.dataset.freeReading;
     const restore = () => {
       const range = access?.readSelection();
@@ -195,6 +320,7 @@ export function App() {
       const binding = bindingRef.current;
       bindingRef.current = null;
       pendingQuote.current = null;
+      pendingWholeChapterTop.current = null;
       chapterRef.current?.disconnect();
       binding?.studio.dispose();
       setClient(null);
@@ -215,9 +341,15 @@ export function App() {
       setListing(null);
       setRecoveries([]);
       setReadError(null);
+      setOnboardingEntry(undefined);
+      setShowStarterExample(false);
+      setFirstChapter(null);
+      setResumableFirstChapter(null);
+      setGuideOpen(false);
       showDocument(null, null, null);
       if (next.session.kind === "diagnostic") {
         mainLeaving.current = false;
+        setShelfGuidedOpen(false);
         setLauncherOpen(false);
       }
     }
@@ -240,9 +372,20 @@ export function App() {
         setFocused(false);
         setShowStudioChapters(false);
         setLaunchRequest(undefined);
+        setOnboardingEntry(undefined);
+        setShowStarterExample(false);
+        if (previous !== null) setBookCueDismissed(true);
+        setSelectedShelfPath(null);
+        setShelfOnboardingReplay(false);
+        setShelfGuidedOpen(false);
+        setGuideOpen(false);
         showDocument(null, null, null);
         mainLeaving.current = false;
       }
+      setResumableFirstChapter(null);
+      setFirstChapter((prev) =>
+        rebindFirstChapterOnReconnect(prev, { sameBook, nextMountId: payload.mountId }),
+      );
       const connectedPorts = connectBookAndStudio(port, payload.mountId);
       const connected = connectedPorts.book;
       const binding = { client: connected, studio: connectedPorts.studio, payload };
@@ -337,6 +480,84 @@ export function App() {
     };
   }, []);
 
+  function updateOnboardingStatus(nextStatus: Exclude<OnboardingStatus, "pending">) {
+    const result = saveOnboardingStatus(nextStatus);
+    setOnboardingPref({ status: nextStatus, notice: "" });
+    if (!result.saved) setMaintenanceNotice({ error: result.notice });
+  }
+
+  function handleSkipOnboarding() {
+    updateOnboardingStatus("skipped");
+    setSelectedShelfPath(null);
+    setShelfOnboardingReplay(false);
+    setShelfGuidedOpen(false);
+    setPendingHandoff(null);
+    setFirstChapter(null);
+    setResumableFirstChapter(null);
+    setShowStarterExample(false);
+    setBookCueDismissed(true);
+    setGuideOpen(false);
+  }
+
+  const practicingFirstChapter = (shellState.session.kind === "idle" && shelfGuidedOpen) ||
+    firstChapter !== null || (pendingHandoff !== null && "idea" in pendingHandoff);
+
+  function handleFinishOnboarding() {
+    if (practicingFirstChapter) {
+      setGuideOpen(false);
+      return;
+    }
+    updateOnboardingStatus("completed");
+    setShelfOnboardingReplay(false);
+    setShowStarterExample(false);
+    setBookCueDismissed(true);
+    setGuideOpen(false);
+  }
+
+  function handleOpenGuide(initialStep?: number) {
+    setGuideStep(clampOnboardingStep(initialStep ?? 0));
+    setGuideOpen(true);
+  }
+
+  function handleToggleGuide() {
+    if (!guideOpen) setGuideStep(0);
+    setGuideOpen((open) => !open);
+  }
+
+  useEffect(() => {
+    if (pendingHandoff === null) return;
+    const currentSession = shellState.session;
+    const context = {
+      sessionKind: currentSession.kind,
+      sessionBookDir: currentSession.kind === "mounted" || currentSession.kind === "reconnecting"
+        ? currentSession.bookDir : undefined,
+      sessionMountId: currentSession.kind === "mounted" ? currentSession.mountId : undefined,
+      listingMountId: listing?.mountId,
+      chapterCount: listing?.chapters.length,
+    };
+    if ("idea" in pendingHandoff) {
+      const { active, nextPending } = consumeFirstChapterHandoff({ ...context, pending: pendingHandoff });
+      setPendingHandoff(nextPending);
+      if (active === null) return;
+      setFirstChapter(active);
+      setResumableFirstChapter(null);
+      setOnboardingEntry(undefined);
+      setShowStarterExample(false);
+    } else {
+      const { entry, nextPending } = consumeNewBookHandoff({ ...context, pending: pendingHandoff });
+      setPendingHandoff(nextPending);
+      if (entry === null) return;
+      setOnboardingEntry({ id: crypto.randomUUID(), intent: entry });
+      setShowStarterExample(true);
+      setBookCueDismissed(false);
+      updateOnboardingStatus("completed");
+    }
+    setSelectedShelfPath(null);
+    setShelfOnboardingReplay(false);
+    setStudioOpen(true);
+    setShowStudioChapters(true);
+  }, [pendingHandoff, shellState.session, listing]);
+
   async function handlePickDirectory() {
     setActionError(null);
     try {
@@ -349,14 +570,45 @@ export function App() {
     }
   }
 
-  async function openBook(request: OpenBookRequest) {
+  async function openBook(request: OpenBookRequest, guidedIdea?: string) {
+    const isGuided = typeof guidedIdea === "string" && guidedIdea.trim().length > 0;
+    const shelfPath = !isGuided && shellState.session.kind === "idle" ? selectedShelfPath : null;
+    setGuideOpen(false);
     setBusy(true);
     setActionError(null);
     try {
       const res = await window.zhibiShell.openBook(request);
-      if (!res.ok && res.reason !== "leave_cancelled") setActionError(res.message);
-      if (res.ok && request.mode === "new") setTitleInput("");
+      if (!res.ok && res.reason !== "leave_cancelled") {
+        setActionError(
+          res.reason === "create_rejected"
+            ? formatCreateRejection(res.rejection, res.message)
+            : res.message,
+        );
+      }
+      if (res.ok && request.mode === "new") {
+        setTitleInput("");
+        setShelfOnboardingReplay(false);
+        setShelfGuidedOpen(false);
+        setResumableFirstChapter(null);
+        const canonicalDir = res.state.session.kind === "mounted" || res.state.session.kind === "reconnecting"
+          ? res.state.session.bookDir
+          : request.bookDir;
+        if (isGuided) setSelectedShelfPath(null);
+        const handoff = { mode: request.mode, ok: res.ok, bookDir: canonicalDir };
+        setPendingHandoff(isGuided
+          ? resolveFirstChapterHandoff({ ...handoff, idea: guidedIdea })
+          : resolveNewBookHandoff({ ...handoff, selectedPath: shelfPath }));
+      } else {
+        setPendingHandoff(null);
+        if (res.ok) {
+          setSelectedShelfPath(null);
+          setShelfOnboardingReplay(false);
+          setShelfGuidedOpen(false);
+          setResumableFirstChapter(null);
+        }
+      }
     } catch (error) {
+      setPendingHandoff(null);
       setActionError(errorMessage(error));
     } finally {
       setBusy(false);
@@ -369,14 +621,17 @@ export function App() {
     await openBook({ mode: "existing", bookDir: target });
   }
 
-  async function handleCreateNew() {
+  async function handleCreateNew(guidedIdea?: string) {
     const target = dirInput.trim();
     if (target.length === 0) {
-      setActionError("请先指定新建书库的目录路径");
+      setActionError("请先选一个空文件夹，再新建这本书");
       return;
     }
     const title = titleInput.trim();
-    await openBook({ mode: "new", bookDir: target, ...(title.length > 0 ? { title } : {}) });
+    await openBook(
+      { mode: "new", bookDir: target, ...(title.length > 0 ? { title } : {}) },
+      guidedIdea,
+    );
   }
 
   async function handleRefreshListing() {
@@ -385,7 +640,10 @@ export function App() {
     setReadError(null);
     try {
       const nextListing = await binding.client.list();
-      if (bindingRef.current === binding) setListing(nextListing);
+      if (bindingRef.current === binding) {
+        setListing(nextListing);
+        if (nextListing.chapters.length > 0) setResumableFirstChapter(null);
+      }
     } catch (error) {
       if (bindingRef.current === binding) setReadError(errorMessage(error));
     }
@@ -637,6 +895,10 @@ export function App() {
     if (binding === null || navigating.current || mainLeaving.current || adopting.current) throw new Error("请等当前操作完成后再采用。");
     const original = chapterRef.current;
     const target = candidateVersion.target;
+    const isFirstChapterAppend =
+      target.kind === "append" &&
+      target.previous === null &&
+      (listing?.chapters.length ?? 0) === 0;
     if (target.kind === "chapter" && original?.document.id !== target.chapterId) {
       await handleRead({ id: target.chapterId }, `id:${target.chapterId}`);
       throw new Error("候选仍属于原目标章。请核对该章后再次选择采用。");
@@ -699,12 +961,29 @@ export function App() {
       const accepted: OfficialTarget = { kind: "chapter", chapterId: disk.id, title: disk.title, fileHashHex: disk.fileHashHex,
         checkoutToken: disk.checkoutToken, editSessionId: session.id, editSeq: session.view.editSeq,
         span: candidateVersion.replacement !== null && from < to ? exactSpan(disk.body, from, to) : null };
+      if (from === 0 && to === disk.body.length) {
+        readingPosition.current = null;
+        pendingWholeChapterTop.current = session;
+      } else {
+        pendingWholeChapterTop.current = null;
+      }
       access.applyWritingChange({ from, to, insert });
       const receipt = await session.saveStudioAdoption({ kind: "save", candidate: candidateVersion.ref, topicId, target: accepted });
       const topic = await binding.studio.readTopic(topicId);
       if (!topic.adoptions.some((item) => item.saveId === receipt.saveId && item.editSeq === receipt.editSeq &&
           item.fileHashHex === receipt.targetHashHex && item.chapterId === disk.id && sameCandidate(item.candidate, candidateVersion.ref))) {
         throw new Error("正式稿已保存，创作记录的采纳关联仍待核对。");
+      }
+      setResumableFirstChapter(null);
+      if (isFirstChapterAppend) {
+        setFirstChapter((prev) =>
+          advanceFirstChapterToEditor(prev, {
+            mountId: binding.payload.mountId,
+            chapterId: disk.id,
+            source: "adopted",
+            isFirstChapterAppend: true,
+          }),
+        );
       }
       return disk.id;
     } finally {
@@ -780,14 +1059,24 @@ export function App() {
     void handleRead({ diagnosticPath }, `diag:${diagnosticPath}`);
   }
 
-  function handleCreateChapter(volumeId: string, chapterCount: number) {
+  function handleCreateChapter(
+    volumeId: string,
+    chapterCount: number,
+    proposedTitle?: string,
+    updatedIdea?: string,
+  ) {
     return navigate(async (binding) => {
       const pending = interruptedCreate.current;
       if (pending !== null && pending.volumeId !== volumeId) {
         throw new Error("请先在原卷核对上次未确认的新建请求");
       }
+      const isEmptyBookOnMount =
+        listing !== null &&
+        listing.mountId === binding.payload.mountId &&
+        listing.chapters.length === 0;
+      const named = proposedTitle?.trim() ?? "";
       const request: BookCreateChapterRequest = pending === null ? {
-        mountId: binding.payload.mountId, volumeId, title: `第 ${chapterCount + 1} 章`, saveId: crypto.randomUUID(), editSeq: 1,
+        mountId: binding.payload.mountId, volumeId, title: named || `第 ${chapterCount + 1} 章`, saveId: crypto.randomUUID(), editSeq: 1,
       } : { ...pending, mountId: binding.payload.mountId };
       interruptedCreate.current = request;
       let result;
@@ -805,9 +1094,24 @@ export function App() {
       const [nextListing, doc] = await Promise.all([binding.client.list(), binding.client.read({ id: result.chapterId })]);
       if (bindingRef.current !== binding) return;
       setListing(nextListing);
+      setResumableFirstChapter(null);
       setStudioOpen(false);
       const created = showDocument(doc, `id:${result.chapterId}`, binding.client);
       if (created !== null) {
+        if (
+          isEmptyBookOnMount &&
+          nextListing.mountId === binding.payload.mountId &&
+          nextListing.chapters.length === 1
+        ) {
+          setFirstChapter((prev) =>
+            advanceFirstChapterToEditor(prev, {
+              mountId: binding.payload.mountId,
+              chapterId: result.chapterId,
+              source: "manual",
+              updatedIdea,
+            }),
+          );
+        }
         const editor = await waitForEditor(created);
         if (bindingRef.current === binding && chapterRef.current === created) editor.focusBody();
       }
@@ -840,8 +1144,10 @@ export function App() {
     session.kind === "mounted" ? "ok" : session.kind === "diagnostic" ? "warn" : "idle";
 
   const chaptersByVolume = new Map<string, BookChapterSummary[]>();
+  const chapterTitleMap = new Map<string, string>();
   if (listing) {
     for (const ch of listing.chapters) {
+      chapterTitleMap.set(ch.id, ch.title);
       const group = chaptersByVolume.get(ch.volumeId);
       if (group) group.push(ch);
       else chaptersByVolume.set(ch.volumeId, [ch]);
@@ -850,12 +1156,96 @@ export function App() {
 
   // 非顺序重复类的异常条目分组展示在诊断区；同卷顺序重复在章节上直接带标签提示并在诊断区保留可见记录
   const diagnosticItems: ReadonlyArray<BookDiagnosticEntry> = listing ? listing.diagnostics : [];
+  const hasConfiguredProfile = shellState.profiles.some((item) => item.configured);
+  const showShelfOnboarding =
+    session.kind === "idle" &&
+    (onboardingPref.status === "pending" || shelfOnboardingReplay || selectedShelfPath !== null || shelfGuidedOpen);
+  const activeFirstStudio = isFirstChapterStudioActive(firstChapter, {
+    mountId: listing?.mountId,
+    focused,
+  }) ? firstChapter : null;
+  const firstChapterStudioActive = activeFirstStudio !== null;
+  const firstChapterEditorMounted = isFirstChapterEditorActive(firstChapter, {
+    mountId: listing?.mountId,
+    chapterId: chapter?.document.id ?? null,
+    focused: false,
+  });
+  const resumeTarget =
+    session.kind === "mounted" &&
+    studio !== null &&
+    listing !== null &&
+    listing.chapters.length === 0 &&
+    firstChapter === null &&
+    resumableFirstChapter !== null &&
+    resumableFirstChapter.mountId === session.mountId &&
+    resumableFirstChapter.mountId === listing.mountId &&
+    resumableFirstChapter.bookDir === session.bookDir
+      ? resumableFirstChapter
+      : null;
+  function exitFirstChapterStudio() {
+    setResumableFirstChapter(listing?.chapters.length === 0 ? activeFirstStudio : null);
+    setFirstChapter(null);
+    setBookCueDismissed(true);
+  }
+  const showBookCue =
+    session.kind === "mounted" &&
+    !focused &&
+    !bookCueDismissed &&
+    firstChapter === null &&
+    (onboardingPref.status === "pending" || showStarterExample) &&
+    (activeDoc === null || activeDoc.kind === "chapter");
+  const bookCueMode: "empty" | "chapters" = (listing?.chapters.length ?? 0) === 0 ? "empty" : "chapters";
+  const openProfileWindow = () => {
+    void window.zhibiShell.configureProfile().catch((error: unknown) => setMaintenanceNotice({ error: errorMessage(error) }));
+  };
+  let panelAction: OnboardingPanelAction | null = null;
+  if (guideStep === 0) {
+    if (session.kind === "idle" && !showShelfOnboarding) {
+      panelAction = {
+        label: "重新选择起步方式",
+        testId: "onboarding-replay",
+        onClick: () => {
+          setGuideOpen(false);
+          setShelfOnboardingReplay(true);
+        },
+        disabled: busy,
+      };
+    } else if (resumeTarget !== null) {
+      panelAction = {
+        label: "继续写第一章",
+        testId: "first-resume",
+        onClick: () => {
+          setGuideOpen(false);
+          setLauncherOpen(false);
+          setFirstChapter(resumeTarget);
+          setResumableFirstChapter(null);
+          setStudioOpen(true);
+        },
+        disabled: busy,
+      };
+    } else if (!hasConfiguredProfile) {
+      panelAction = { label: "打开模型档案", onClick: () => { setGuideOpen(false); openProfileWindow(); }, disabled: busy };
+    } else if (session.kind === "idle") {
+      panelAction = { label: "选择文件夹", onClick: () => { setGuideOpen(false); void handlePickDirectory(); }, disabled: busy };
+    } else if (listing !== null && listing.chapters.length === 0 && listing.book.volumes[0]) {
+      const firstVolume = listing.book.volumes[0];
+      panelAction = {
+        label: "新建第一章",
+        onClick: () => { setGuideOpen(false); void handleCreateChapter(firstVolume.id, 0); },
+        disabled: client === null || busy,
+      };
+    }
+  } else if (guideStep === 1 && session.kind === "mounted" && studio !== null && !studioOpen) {
+    panelAction = { label: "打开创作工作台", onClick: () => { setGuideOpen(false); setStudioOpen(true); } };
+  } else if (guideStep === 2 && session.kind === "mounted" && studio !== null && studioOpen && chapter !== null) {
+    panelAction = { label: "回到正式稿", onClick: () => { setGuideOpen(false); setStudioOpen(false); } };
+  }
 
   return (
     <div className="studio-shell" data-focused={focused}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || event.nativeEvent.isComposing || event.defaultPrevented || launcherOpen ||
-            document.querySelector("dialog[open], :popover-open")) return;
+            guideOpen || document.querySelector("dialog[open], :popover-open")) return;
         if (studioOpen && docked && (event.target as Element).closest(".formal-stage")) {
           event.preventDefault();
           const side = event.currentTarget.querySelector('.zstudio[data-side="true"]:not([hidden])');
@@ -882,14 +1272,16 @@ export function App() {
         </div>
 
         <div className="chrome-actions">
-          {listing && !focused && <button type="button" className="btn btn-ghost" data-testid="profile-manage"
-            title="管理模型档案、别名和启用状态" onClick={() => {
-              void window.zhibiShell.configureProfile().catch((error: unknown) => setMaintenanceNotice({ error: errorMessage(error) }));
-            }}><InkIcon name="tune" />模型档案</button>}
+          {!focused && <button type="button" ref={onboardingToggle} className="btn btn-ghost" data-testid="onboarding-toggle"
+            aria-expanded={guideOpen} title="随时查看或翻阅新手引导" onClick={handleToggleGuide}>
+            <InkIcon name="book" />新手引导
+          </button>}
+          {!focused && <button type="button" className="btn btn-ghost" data-testid="profile-manage"
+            title="管理模型档案、别名和启用状态" onClick={openProfileWindow}><InkIcon name="tune" />模型档案</button>}
           <ReadingSettings />
           {listing !== null && (chapter !== null || studioOpen || focused) && <button type="button" className="btn btn-ghost"
             data-testid="focus-writing" aria-pressed={focused} title={focused ? "按 Esc 退出专注" : "收起侧栏，保留当前稿件"}
-            onClick={() => setFocused((value) => !value)}>
+            onClick={() => { setGuideOpen(false); setFocused(!focused); }}>
             <InkIcon name={focused ? "restore" : "focus"} />{focused ? "退出专注" : "专注"}
           </button>}
           {!focused && studioOpen && listing !== null && <button className="btn btn-ghost studio-chapter-toggle" type="button"
@@ -911,10 +1303,43 @@ export function App() {
         </div>
       </header>
 
+      <OnboardingPanel
+        open={guideOpen}
+        step={guideStep}
+        onStepChange={setGuideStep}
+        onClose={() => setGuideOpen(false)}
+        finishLabel={practicingFirstChapter ? "回到练习" : "完成引导"}
+        onFinish={handleFinishOnboarding}
+        onSkip={handleSkipOnboarding}
+        returnFocusTo={onboardingToggle}
+        action={panelAction}
+        notice={onboardingPref.notice}
+      />
+
+      {maintenanceNotice && <div className="maintenance-feedback" role={typeof maintenanceNotice === "string" ? "status" : "alert"}
+        data-testid="maintenance-feedback">
+        {typeof maintenanceNotice === "string" ? <span className="maintenance-saved"><InkIcon name="check" />{maintenanceNotice}</span> : maintenanceNotice.error}
+        <button type="button" className="btn btn-ghost" aria-label="关闭提示" onClick={() => setMaintenanceNotice(null)}><InkIcon name="close" size={14} /></button>
+      </div>}
+
       {(launcherOpen || session.kind === "idle") && <BookShelf home={session.kind === "idle"} books={shellState.recentBooks}
         directory={dirInput} title={titleInput} busy={busy} error={actionError} onDirectory={setDirInput} onTitle={setTitleInput}
         onPick={() => void handlePickDirectory()} onOpen={(dir) => { setDirInput(dir); void handleOpenExisting(dir); }}
-        onCreate={() => void handleCreateNew()} onDismiss={() => { setLauncherOpen(false); shelfToggle.current?.focus(); }} />}
+        onCreate={() => void handleCreateNew()}
+        onGuidedCreate={(idea) => void handleCreateNew(idea)}
+        guidedOpen={shelfGuidedOpen}
+        onGuidedOpenChange={setShelfGuidedOpen}
+        onDismiss={() => { setLauncherOpen(false); shelfToggle.current?.focus(); }}
+        onboarding={{
+          visible: showShelfOnboarding,
+          selectedPath: selectedShelfPath,
+          hasConfiguredProfile,
+          notice: onboardingPref.notice,
+          onSelectPath: setSelectedShelfPath,
+          onOpenProfile: openProfileWindow,
+          onOpenPanel: () => handleOpenGuide(0),
+          onSkip: handleSkipOnboarding,
+        }} />}
 
       {session.kind === "diagnostic" && chapter === null && (
         <main className="stage-center" data-testid="directory-diagnostic-view">
@@ -944,12 +1369,7 @@ export function App() {
 
       {listing !== null && (session.kind === "mounted" || session.kind === "reconnecting" || chapter !== null) && (
         <div className="workspace-body" data-testid="mounted-workspace-view" data-studio-open={studioOpen} data-studio-chapters={showStudioChapters}>
-          {maintenance && <BookMaintenance request={maintenance} onClose={() => setMaintenance(null)} />}
-          {maintenanceNotice && <div className="maintenance-feedback" role={typeof maintenanceNotice === "string" ? "status" : "alert"}
-            data-testid="maintenance-feedback">
-            {typeof maintenanceNotice === "string" ? <span className="maintenance-saved"><InkIcon name="check" />{maintenanceNotice}</span> : maintenanceNotice.error}
-            <button type="button" className="btn btn-ghost" aria-label="关闭提示" onClick={() => setMaintenanceNotice(null)}><InkIcon name="close" size={14} /></button>
-          </div>}
+          {maintenance && <BookMaintenance request={maintenance} onClose={() => setMaintenance(null)} onOpenChapter={handleReadById} />}
           <aside className="rail-left" aria-label="卷章目录、设定集与原件诊断">
             {session.kind === "mounted" && client !== null && <SearchPanel key={listing.mountId + ":" + maintenanceEpoch}
               client={client} entities={listing.entities} chapterCount={listing.chapters.length}
@@ -1039,9 +1459,18 @@ export function App() {
                 }}>大纲矩阵</button>
                 <StudioImpact key={listing.mountId + ":" + maintenanceEpoch} client={client} listing={listing} onOpenSource={openSource} />
               </div>
-              {listing.book.foreshadows.map((line) => <details key={line.id} className="thread-anchor" data-testid="studio-thread">
-                <summary data-testid="thread-summary">{listing.chapters.find((item) => item.id === line.plantedAt.chapter)?.title ?? line.plantedAt.chapter}
-                  <span>{line.resolvedAt === undefined ? "待回收" : "已记回收"}</span></summary>
+              {listing.book.foreshadows.map((line) => {
+                const summaryNote = formatForeshadowExcerpt(line.note);
+                return <details key={line.id} className="thread-anchor" data-testid="studio-thread">
+                <summary data-testid="thread-summary" title={line.note}>
+                  <span className="thread-summary-head">
+                    <span className="thread-summary-chapter">{chapterTitleMap.get(line.plantedAt.chapter) ?? line.plantedAt.chapter}</span>
+                    <span className="thread-summary-status">{line.resolvedAt === undefined ? "待回收" : "已记回收"}</span>
+                  </span>
+                  {summaryNote.length > 0 && (
+                    <span className="thread-summary-note" data-testid="thread-summary-note">{summaryNote}</span>
+                  )}
+                </summary>
                 <p>{line.note}</p>
                 <div className="thread-actions">
                   {line.resolvedAt === undefined ?
@@ -1055,7 +1484,8 @@ export function App() {
                   {line.resolvedAt !== undefined && <button type="button" className="zstudio-link"
                     onClick={() => void traceSource(line.resolvedAt!, false)}>查看回收处</button>}
                 </div>
-              </details>)}
+              </details>;
+              })}
             </section>}
             <section className="rail-section">
               <div className="rail-heading">
@@ -1078,7 +1508,7 @@ export function App() {
                     <div className="nav-item-main">
                       <span className="nav-item-title">{ent.name}</span>
                       <span className="badge badge-neutral">
-                        {ent.kind === "character" ? "人物" : ent.kind ?? "设定"} · {ent.factCount}
+                        {entityKindLabel(ent.kind)} · {ent.factCount}
                       </span>
                     </div>
                     {ent.aliases.length > 0 && <div className="nav-item-meta">{ent.aliases.join(" / ")}</div>}
@@ -1198,7 +1628,42 @@ export function App() {
               onPlant={() => beginMaintenance({ kind: "plant" })} maintenanceEpoch={maintenanceEpoch}
               onOpenSource={openSource} onFocusBody={() => chapterEditorRef.current?.focusBody(true)}
               onConfigure={() => window.zhibiShell.configureProfile()} factClient={client}
-              onFactSaved={() => void handleRefreshListing()} launchRequest={launchRequest} />}
+              onFactSaved={() => void handleRefreshListing()} launchRequest={launchRequest}
+              onboardingEntry={firstChapterStudioActive ? undefined : onboardingEntry}
+              firstChapterIdea={activeFirstStudio?.idea}
+              onExitFirstChapter={exitFirstChapterStudio}
+              showStarterExample={!firstChapterStudioActive && (showStarterExample || (onboardingPref.status === "pending" && listing.chapters.length === 0 && listing.entities.length === 0 && listing.diagnostics.length === 0))}
+              onQuickCreateChapter={listing.book.volumes.length > 0 ? (targetVolumeId, proposedTitle, currentIdea) => {
+                const targetVolume = listing.book.volumes.find((item) => item.id === targetVolumeId);
+                if (targetVolume === undefined) return;
+                void handleCreateChapter(
+                  targetVolume.id,
+                  listing.chapters.filter((ch) => ch.volumeId === targetVolume.id).length,
+                  proposedTitle,
+                  currentIdea,
+                );
+              } : undefined} />}
+            {firstChapterEditorMounted && chapter !== null && (
+              <FirstChapterEditor
+                key={`${chapter.id}:${firstChapter.source}`}
+                session={chapter}
+                idea={firstChapter.idea}
+                source={firstChapter.source}
+                hidden={focused || studioOpen}
+                onFocusBody={() => chapterEditorRef.current?.focusBody(true)}
+                onExit={() => {
+                  setFirstChapter(null);
+                  setResumableFirstChapter(null);
+                  setBookCueDismissed(true);
+                }}
+                onComplete={() => {
+                  setFirstChapter(null);
+                  setResumableFirstChapter(null);
+                  setBookCueDismissed(true);
+                  updateOnboardingStatus("completed");
+                }}
+              />
+            )}
             <main ref={formalStage} className="stage-center formal-stage" data-composing={composing}
               onWheelCapture={(event) => { if (docked) event.currentTarget.dataset.freeReading = "true"; }}
               onPointerDownCapture={(event) => { if (docked) event.currentTarget.dataset.freeReading = "true"; }}
@@ -1206,6 +1671,20 @@ export function App() {
               onScroll={rememberReading}
               hidden={studioOpen && (!docked || chapter === null) && studio !== null && !chapter?.view.leavePending && !composing}>
             <div className="stage-inner">
+              {showBookCue && (
+                <BookOnboardingCue
+                  mode={bookCueMode}
+                  actionLabel={bookCueMode === "empty" && studio !== null ? "打开工作台" : "查看新手引导"}
+                  onAction={() => {
+                    if (bookCueMode === "empty" && studio !== null) setStudioOpen(true);
+                    else handleOpenGuide(1);
+                  }}
+                  onDismiss={() => {
+                    setBookCueDismissed(true);
+                    if (onboardingPref.status === "pending") updateOnboardingStatus("completed");
+                  }}
+                />
+              )}
               {readError && (
                 <div className="error-banner" role="alert" data-testid="read-error-banner">
                   {readError}
@@ -1217,7 +1696,39 @@ export function App() {
                   <h1>{listing.book.title}</h1>
                   <p>{listing.book.volumes.length} 卷 · {listing.chapters.length} 章 · {listing.entities.length} 项设定</p>
                   {diagnosticItems.length > 0 ? <p>左侧有 {diagnosticItems.length} 条文件诊断待核对。</p> :
-                    <p>从左侧打开或新建章节，也可以在工作台里写下你的想法。</p>}
+                    firstChapterStudioActive && listing.chapters.length === 0 ? (
+                      <p data-testid="first-empty-cue">
+                        点「新建第一章」就能跟着提示动笔。想用 AI 起草，可以回到工作台。
+                      </p>
+                    ) : (
+                      <p>直接新建第一章开始自己写，或打开创作工作台构思与起草。</p>
+                    )}
+                  {listing.chapters.length === 0 && listing.book.volumes[0] && (
+                    <div className="empty-stage-actions">
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        data-testid="empty-stage-new-chapter"
+                        disabled={client === null || busy}
+                        onClick={() => void handleCreateChapter(
+                          listing.book.volumes[0]!.id,
+                          listing.chapters.filter((ch) => ch.volumeId === listing.book.volumes[0]!.id).length,
+                        )}
+                      >
+                        <InkIcon name="add" />新建第一章
+                      </button>
+                      {studio !== null && (
+                        <button
+                          type="button"
+                          className="btn"
+                          data-testid="empty-stage-open-studio"
+                          onClick={() => setStudioOpen(true)}
+                        >
+                          <InkIcon name="quill" />打开创作工作台
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1237,9 +1748,9 @@ export function App() {
                       <span className="mono-tag" data-testid="doc-relpath">
                         {activeDoc.relPath}
                       </span>
-                      {activeDoc.entityKind && (
-                        <span className="mono-tag">{activeDoc.entityKind}</span>
-                      )}
+                      <span className="badge badge-neutral" data-testid="entity-kind-label">
+                        {entityKindLabel(activeDoc.entityKind)}
+                      </span>
                       {activeDoc.aliases.length > 0 && (
                         <span className="mono-tag">
                           别名：{activeDoc.aliases.join("、")}
@@ -1259,15 +1770,15 @@ export function App() {
                       <div key={fact.id} className="fact-card" data-testid="entity-fact-card">
                         <div className="doc-meta-row">
                           <span className="mono-tag">{fact.id}</span>
-                          {fact.slot !== undefined && <span className="badge badge-neutral">slot: {fact.slot}</span>}
+                          {fact.slot !== undefined && <span className="badge badge-neutral">状态槽：{fact.slot}</span>}
                         </div>
                         <div className="fact-text">{fact.text}</div>
                         {fact.source !== "author" && <div className="thread-actions">
                           <button type="button" className="zstudio-link" data-testid="studio-fact-source"
                             onClick={() => { if (fact.source !== "author") void traceSource(fact.source, false); }}>查看原句依据</button>
                         </div>}
-                        <div className="nav-item-meta">
-                          validFrom: {JSON.stringify(fact.validFrom)} · readerFrom: {JSON.stringify(fact.readerFrom)}
+                        <div className="fact-timeline" data-testid="entity-fact-timeline">
+                          {formatFactTimeline(fact, chapterTitleMap)}
                         </div>
                       </div>
                     ))}

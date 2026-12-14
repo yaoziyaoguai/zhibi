@@ -167,6 +167,16 @@
   background-color: var(--reference-soft);
 }
 .zstudio .companion-retake:disabled { opacity: .42; }
+.companion-source-note {
+  margin-top: 5px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+.companion-source[data-changed="true"] .companion-source-note {
+  color: var(--signal-warn);
+}
 .companion-source blockquote {
   margin-top: 7px;
   padding-right: 2px;
@@ -321,19 +331,27 @@
   outline-offset: 1px;
 }
 .zstudio[data-side="true"] .zstudio-composer-foot {
-  display: grid;
-  grid-template-columns: minmax(76px, 1fr) minmax(0, auto);
-  gap: 8px 10px;
-  align-items: center;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--line-hair);
   min-width: 0;
 }
-.zstudio[data-side="true"] .zstudio-composer-foot > .zstudio-inline:first-child { display: contents; }
-.zstudio[data-side="true"] .zstudio-composer-foot select {
+.zstudio[data-side="true"] .zstudio-composer-foot > .zstudio-inline:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
   width: 100%;
-  max-width: 100%;
   min-width: 0;
+}
+.zstudio[data-side="true"] .zstudio-composer-foot select {
+  flex: 1 1 132px;
+  width: auto;
+  min-width: 112px;
+  max-width: 100%;
   height: 28px;
   padding: 0 8px;
   border-radius: 6px;
@@ -347,12 +365,13 @@
   color: var(--ink-1);
 }
 .zstudio[data-side="true"] .zstudio-composer-foot .zstudio-link {
-  justify-self: start;
+  flex: 0 0 auto;
   min-height: 28px;
   padding: 3px 7px;
   border-radius: 6px;
   font-size: 12.5px;
   color: var(--ink-3);
+  white-space: nowrap;
 }
 .zstudio[data-side="true"] .zstudio-composer-foot .zstudio-link:hover:not(:disabled) {
   color: var(--ink-1);
@@ -362,12 +381,23 @@
   color: var(--accent);
   background-color: var(--accent-soft);
 }
-.zstudio[data-side="true"] .zstudio-composer-foot [data-testid="studio-settings"] { justify-self: end; }
 .zstudio[data-side="true"] .zstudio-send-actions {
-  justify-self: end;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 8px;
+  width: 100%;
   margin-left: 0;
   min-width: 0;
   max-width: 100%;
+}
+.zstudio[data-side="true"] .zstudio-discuss-draft {
+  min-height: 32px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  font-size: 13px;
+  white-space: nowrap;
 }
 .zstudio[data-side="true"] .zstudio-submit {
   min-height: 32px;
@@ -480,6 +510,19 @@
   padding: 7px 16px;
   border-top: 1px solid var(--line-hair);
 }
+.zstudio[data-side="true"] .zstudio-runs .zstudio-inline {
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.zstudio[data-side="true"] .zstudio-runs .zstudio-link {
+  flex: 1 1 100%;
+  text-align: left;
+  padding-inline: 0;
+}
+.zstudio[data-side="true"] .zstudio-runs .zstudio-progress {
+  margin-left: 0;
+  margin-right: auto;
+}
 .zstudio[data-side="true"] .zstudio-feedback {
   margin-top: 8px;
   padding: 7px 16px;
@@ -558,6 +601,7 @@
   .companion-tabs { margin-top: 4px; }
   .companion-tabs button { min-height: 31px; padding-block: 4px; font-size: 13px; }
   .companion-source { margin-top: 8px; padding: 7px 10px 8px 11px; }
+  .companion-source-note { margin-top: 3px; font-size: 11px; }
   .companion-source blockquote { margin-top: 5px; max-height: 68px; font-size: 14.5px; line-height: 1.65; }
   .zstudio[data-side="true"] .zstudio-work { padding: 9px 16px 12px; gap: 9px; }
   .zstudio[data-side="true"] .zstudio-work[data-new="true"] { padding-top: 9px; }
