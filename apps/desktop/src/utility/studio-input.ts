@@ -160,6 +160,7 @@ function task(raw: unknown): StudioTaskInput {
       if (ref === null) invalid("原文引用");
       return { ...ref, fileHashHex: hash(fileHashHex) };
     }) }),
+    ...(p.witnessed === undefined ? {} : { witnessed: items(p.witnessed, "在场原句", 128, (item) => hash(item)) }),
     ...(p.reviewedMaterials === undefined ? {} : { reviewedMaterials: keys(p.reviewedMaterials) }),
     ...(p.allowDraft === undefined ? {} : { allowDraft: p.allowDraft }),
     ...(polish === undefined ? {} : { polish }),

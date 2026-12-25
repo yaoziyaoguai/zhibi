@@ -76,7 +76,9 @@ it("P0-1：本次移除的作者前提不能由助手的旧摘录或规则带回
   const follow = { ...task, intent: "discuss" as const, decisions: [], messageId: previous.id, instruction: "只讨论下一场的人物关系。" };
   const first = await session.preview(topic.id, follow);
   const key = first.materials.find((item) => item.key.startsWith("author:"))!.key;
-  const next = await session.preview(topic.id, { ...follow, omitted: [key] });
+  const action = first.localObservations?.find((entry) => entry.quote === publicAction);
+  expect(action).toBeDefined();
+  const next = await session.preview(topic.id, { ...follow, omitted: [key], witnessed: [action!.key] });
   expect(next.blocked).toBe(false);
   expect(next.materials.map((item) => item.text).join("\n")).not.toContain(premise);
   expect(next.materials.some((item) => item.text === publicAction)).toBe(true);
@@ -126,9 +128,15 @@ it("P0-2：无保护字段的普通旧方案，在关闭辅助的有限视角中
 });
 
 it("P0-3：默认取材不把整句发现或批量预览当成内心话授权", async () => {
-  const { preview } = setup();
-  const text = await preview({ decisions: [] });
+  const { preview, session, topic, task } = setup();
+  const automatic = await session.preview(topic.id, { ...task, decisions: [] });
+  expect(automatic.materials.map((item) => item.text)).not.toContain(publicAction);
+  expect(automatic.localObservations?.map((item) => item.quote)).toEqual([publicAction]);
+  const witnessed = [automatic.localObservations![0]!.key];
+  const text = await preview({ decisions: [], witnessed });
   expect(text).toContain(publicAction);
+  const changed = await preview({ decisions: [], witnessed, instruction: "从另一个人看到的写起。" });
+  expect(changed).not.toContain(publicAction);
   expect(text).not.toContain(thought);
   expect(text).not.toContain(privateSound);
 });
@@ -160,7 +168,10 @@ it("P0-3：手选另一视角的内心话也不能当作公开观察，外部动
   if (chapter.kind !== "chapter") throw new Error("缺少前章");
   const source = (quote: string) => ({ chapter: chapter.id, fileHashHex: chapter.fileHashHex, quote });
   const writing = { ...task, decisions: [], restricted: true as const, lenses: [] };
-  const visible = await session.preview(topic.id, { ...writing, sources: [source(publicAction)] });
+  const local = await session.preview(topic.id, { ...writing, sources: [source(publicAction)] });
+  expect(local.blocked).toBe(true);
+  expect(local.localObservations?.map((item) => item.quote)).toEqual([publicAction]);
+  const visible = await session.preview(topic.id, { ...writing, sources: [source(publicAction)], witnessed: [local.localObservations![0]!.key] });
   expect(visible.blocked).toBe(false);
   expect(visible.materials.some((m) => m.text === publicAction)).toBe(true);
   const denied = await session.preview(topic.id, { ...writing, sources: [source(thought)] });

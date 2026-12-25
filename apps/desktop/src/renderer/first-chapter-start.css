@@ -21,7 +21,7 @@
   padding: 0 13px 0 12px;
   border-radius: 8px;
   gap: 6px;
-  font-size: 13.5px;
+  font-size: var(--type-md);
   font-weight: 600;
   letter-spacing: 0.02em;
   white-space: nowrap;
@@ -97,7 +97,7 @@
   padding: 0;
   margin: 0;
   color: var(--ink-3);
-  font: 500 12.5px/1.4 var(--font-ui);
+  font: 500 var(--type-sm)/1.4 var(--font-ui);
   white-space: nowrap;
 }
 
@@ -122,7 +122,7 @@
   height: 21px;
   border: 1px solid var(--line-bezel);
   border-radius: 50%;
-  font-size: 11px;
+  font-size: var(--type-xxs);
 }
 
 .first-start-progress [aria-current] {
@@ -146,7 +146,7 @@
   height: 30px;
   padding: 0 10px;
   border-radius: 7px;
-  font-size: 12.5px;
+  font-size: var(--type-sm);
   color: var(--ink-2);
   background: color-mix(in srgb, var(--bg-stage) 76%, transparent);
   backdrop-filter: blur(4px);
@@ -161,10 +161,9 @@
   position: relative;
   z-index: 1;
   margin: 0 0 6px;
-  max-width: min(500px, 74%);
   color: var(--ink-1);
-  font: 600 clamp(25px, 3vw, 34px)/1.28 var(--font-title);
-  letter-spacing: 0.05em;
+  font: 700 clamp(24px, 3vw, 32px)/1.25 var(--font-display);
+  letter-spacing: -0.02em;
 }
 
 .first-start-question {
@@ -173,7 +172,7 @@
   margin: 0;
   max-width: min(520px, 78%);
   color: var(--ink-2);
-  font: 400 14px/1.65 var(--font-ui);
+  font: 400 var(--type-md)/1.65 var(--font-ui);
 }
 
 /* 主交互卡片 */
@@ -204,12 +203,12 @@
 
 .first-start-field-title {
   color: var(--ink-2);
-  font: 500 13px/1.4 var(--font-ui);
+  font: 500 var(--type-sm)/1.4 var(--font-ui);
 }
 
 .first-start-counter {
   color: var(--ink-3);
-  font: 400 11.5px/1.3 var(--font-mono);
+  font: 400 var(--type-xs)/1.3 var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 
@@ -222,7 +221,7 @@
   border: 1px solid var(--line-bezel);
   background: var(--bg-stage);
   color: var(--ink-1);
-  font: 400 14.5px/1.75 var(--font-ui);
+  font: 400 var(--type-md)/1.75 var(--font-ui);
   resize: vertical;
   scrollbar-width: thin;
   scrollbar-color: var(--line-bezel) transparent;
@@ -263,7 +262,7 @@
   border-color: color-mix(in srgb, var(--accent) 34%, var(--line-hair));
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: 12.5px;
+  font-size: var(--type-sm);
   font-weight: 500;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease;
 }
@@ -282,7 +281,7 @@
 
 .first-start-shortcut-hint {
   color: var(--ink-3);
-  font: 400 12px/1.45 var(--font-ui);
+  font: 400 var(--type-xs)/1.45 var(--font-ui);
 }
 
 /* 第 2 步：想法预览与位置/书名表单 */
@@ -299,14 +298,14 @@
 
 .first-start-preview-label {
   color: var(--ink-3);
-  font: 500 11.5px/1.3 var(--font-ui);
+  font: 500 var(--type-xs)/1.3 var(--font-ui);
   letter-spacing: 0.04em;
 }
 
 .first-start-preview-text {
   margin: 0;
   color: var(--ink-1);
-  font: 400 13.5px/1.6 var(--font-ui);
+  font: 400 var(--type-md)/1.6 var(--font-ui);
   overflow-wrap: anywhere;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -339,12 +338,12 @@
   align-items: center;
   gap: 6px;
   color: var(--ink-2);
-  font-size: 12.5px;
+  font-size: var(--type-sm);
   font-weight: 500;
 }
 
 .first-start-card .field-label span {
-  font-size: 11.5px;
+  font-size: var(--type-xs);
   font-weight: 400;
   color: var(--ink-3);
 }
@@ -357,7 +356,7 @@
   border: 1px solid var(--line-bezel);
   background: var(--bg-stage);
   color: var(--ink-1);
-  font: 12.5px var(--font-ui);
+  font: var(--type-sm) var(--font-ui);
 }
 
 .first-start-card .text-input:hover:not(:disabled) {
@@ -414,7 +413,7 @@
 .first-start-primary.btn-primary {
   height: 38px;
   padding: 0 18px;
-  font-size: 13.5px;
+  font-size: var(--type-md);
 }
 
 .first-start-footnote {
@@ -435,7 +434,7 @@
   .first-start-btn.btn-primary {
     height: 32px;
     padding: 0 12px 0 11px;
-    font-size: 13px;
+    font-size: var(--type-sm);
   }
 
   .first-start-flow {
@@ -460,7 +459,7 @@
   }
 
   .first-start-question {
-    font-size: 13px;
+    font-size: var(--type-sm);
   }
 
   .first-start-card {
@@ -473,7 +472,7 @@
     min-height: 128px;
     max-height: 220px;
     padding: 11px 13px;
-    font-size: 14px;
+    font-size: var(--type-md);
     line-height: 1.68;
   }
 

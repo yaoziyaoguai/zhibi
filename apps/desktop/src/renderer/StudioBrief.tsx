@@ -10,9 +10,9 @@ export function LocalNote({ note, busy, onNote }: { note?: string; busy: boolean
     const text = new FormData(event.currentTarget).get("note");
     if (typeof text === "string") onNote(text);
   }}>
-    <label>只留本机 · 不发给模型<textarea name="note" rows={2} maxLength={8000} data-testid="studio-local-note"
-      defaultValue={note} placeholder="暂不能揭晓的事，单独记在这里" /></label>
-    <button disabled={busy} className="btn btn-ghost" data-testid="studio-save-note">保存本机备注</button>
+    <label>私密便签 · 仅留本机，不发给 AI<textarea name="note" rows={2} maxLength={8000} data-testid="studio-local-note"
+      defaultValue={note} placeholder="暂不能揭晓的事或个人备忘，单独记在这里" /></label>
+    <button disabled={busy} className="btn btn-ghost" data-testid="studio-save-note">保存私密便签</button>
   </form>;
 }
 
@@ -34,7 +34,7 @@ export function BriefEditor({ topic, brief, decisions, busy, onSave, onLocate }:
       <h3>本章变化 · {option.title}</h3>
       <p>选择与代价 · {option.consequence}</p>
       {option.plot?.lines.map((line) => <p key={line.name}>{line.choice} → {line.consequence}</p>)}
-      <small>场景原案 · 实际带入以本次取材为准</small>
+      <small>场景原案 · 实际带入以本次参考清单为准</small>
       <blockquote>{option.scenes.join(" → ")}</blockquote>
     </section>)}
     <form className="zstudio-field zstudio-brief" onSubmit={(event) => { event.preventDefault(); onSave(value); }}>

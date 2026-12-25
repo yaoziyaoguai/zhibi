@@ -12,7 +12,7 @@ export type FirstChapterStudioStage =
   | "recovery"
   | "fallback";
 
-export type FirstChapterStudioHighlight = "preview" | "write-myself" | "profile" | null;
+export type FirstChapterStudioHighlight = "submit" | "preview" | "write-myself" | "profile" | null;
 export type FirstChapterStudioTone = "accent" | "reference" | "warn";
 
 export interface FirstChapterStudioStateInput {
@@ -81,22 +81,22 @@ export function resolveFirstChapterStudioStage(input: FirstChapterStudioStateInp
     if (input.hasConfiguredProfile && !input.hasSelectedProfile) {
       return {
         stage: "start", icon: "quill", badge: "起草", highlight: "profile",
-        message: "先选一个模型档案，再点「预览取材」。也可以自己写。",
+        message: "先选一个可用模型，再直接发送。也可以先自己写。",
       };
     }
     if (input.hasConfiguredProfile) {
       return {
-        stage: "start", icon: "quill", badge: "起草", highlight: "preview",
+        stage: "start", icon: "quill", badge: "起草", highlight: "submit",
         message: input.entrance === "discuss"
-          ? "想先聊聊方向？点「预览取材」，核对后再发送。"
-          : "点「预览取材」看看 AI 会读到什么，再决定是否发送。",
+          ? "想法已填入，直接点发送（⌘Enter）和 AI 聊走向，满意后再动笔。"
+          : "想法已填入，直接点右下角发送（⌘Enter）即可生成首章初稿。",
       };
     }
     return {
       stage: "start", tone: input.profilesCorrupt ? "warn" : "accent", icon: "quill", badge: "起草",
       message: input.profilesCorrupt
-        ? "模型档案需要检查。你可以先点「我自己写」。"
-        : "点「我自己写」，我会陪你从开头写到结尾。想用 AI 也可以先配置模型。",
+        ? "模型设置需要检查。你可以先点「我自己写」。"
+        : "点「我自己写」直接开始动笔；想让 AI 一起写，点右上角配置模型即可。",
       highlight: input.canWriteMyself ? "write-myself" : null,
     };
   }

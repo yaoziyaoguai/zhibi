@@ -6,8 +6,8 @@
 .zstudio[data-side="true"] {
   --studio-gap: 16px;
   border-inline-start: 1px solid var(--line-hair);
-  flex: 0 0 clamp(360px, 34%, 432px);
-  background: var(--bg-rail);
+  flex: 0 0 clamp(368px, 31%, 418px);
+  background: var(--bg-studio);
 }
 
 .companion-launch { display: inline-flex; align-items: center; gap: 5px; }
@@ -32,10 +32,10 @@
 .zstudio .companion-title h2 {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   margin-right: auto;
-  font: 600 17px/1.3 var(--font-title);
-  letter-spacing: .08em;
+  font: 650 var(--type-md)/1.3 var(--font-display);
+  letter-spacing: -0.01em;
   color: var(--ink-1);
   white-space: nowrap;
 }
@@ -54,7 +54,7 @@
   min-height: 28px;
   padding: 4px 7px;
   border-radius: 6px;
-  font-size: 12.5px;
+  font-size: var(--type-sm);
   color: var(--ink-3);
 }
 .zstudio .companion-expand:hover:not(:disabled) { color: var(--ink-1); background-color: var(--bg-hover); }
@@ -74,39 +74,42 @@
   background: var(--bg-hover);
   border-color: transparent;
 }
-.companion-back { display: none; font-size: 12.5px; }
+.companion-back { display: none; font-size: var(--type-sm); }
 
 .companion-tabs {
   display: flex;
-  align-items: stretch;
-  gap: 2px;
+  align-items: center;
+  gap: 3px;
   margin-top: 8px;
-  border-bottom: 1px solid var(--line-hair);
+  padding: 3px;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  border: 1px solid var(--line-hair);
   min-width: 0;
 }
 .companion-tabs button {
   flex: 1 1 0;
   min-width: 0;
-  min-height: 34px;
-  padding: 6px 4px;
-  margin-bottom: -1px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 6px 6px 0 0;
+  min-height: 28px;
+  padding: 4px 4px;
+  border: 1px solid transparent;
+  border-radius: 7px;
   background: transparent;
-  font: 500 13.5px/1.3 var(--font-ui);
+  font: 500 var(--type-xs)/1.3 var(--font-ui);
   color: var(--ink-2);
   white-space: nowrap;
-  transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
+  transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
 }
 .companion-tabs button:hover:not(:disabled) {
   color: var(--ink-1);
   background: var(--bg-hover);
 }
 .companion-tabs button[aria-pressed="true"] {
+  background: var(--bg-elevated);
+  border-color: var(--line-hair);
   color: var(--ink-1);
   font-weight: 600;
-  border-bottom-color: var(--accent);
+  box-shadow: var(--shadow-soft);
 }
 .companion-tabs button:focus-visible {
   outline: 2px solid var(--line-focus);
@@ -116,12 +119,12 @@
 
 /* 锁定选区 / 原快照引文卡 */
 .companion-source {
-  margin: 12px 0 0;
+  margin: 10px 0 0;
   padding: 9px 12px 10px 13px;
-  border-radius: 0 8px 8px 0;
+  border-radius: var(--radius-md);
   border: 1px solid var(--line-hair);
-  border-left: 2.5px solid var(--accent);
-  background: var(--surface-subtle);
+  border-left: 3px solid var(--accent);
+  background: var(--bg-elevated);
   min-width: 0;
   max-width: 100%;
 }
@@ -135,7 +138,7 @@
   align-items: center;
   gap: 7px;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--type-xs);
   line-height: 1.4;
 }
 .companion-source-kicker {
@@ -156,10 +159,10 @@
 .zstudio .companion-retake {
   flex: none;
   margin-left: auto;
-  min-height: 26px;
+  min-height: 28px;
   padding: 2px 7px;
   border-radius: 5px;
-  font-size: 12px;
+  font-size: var(--type-xs);
   color: var(--reference);
 }
 .zstudio .companion-retake:hover:not(:disabled) {
@@ -169,7 +172,7 @@
 .zstudio .companion-retake:disabled { opacity: .42; }
 .companion-source-note {
   margin-top: 5px;
-  font-size: 11.5px;
+  font-size: var(--type-xs);
   line-height: 1.45;
   color: var(--ink-3);
   overflow-wrap: anywhere;
@@ -187,7 +190,7 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: var(--ink-prose);
-  font: 15.5px/1.75 var(--font-reading);
+  font: var(--type-lg)/1.75 var(--font-reading);
   letter-spacing: .015em;
   line-break: strict;
   text-autospace: normal;
@@ -218,13 +221,13 @@
   padding: 2px 0 0;
 }
 .companion-welcome h3 {
-  font: 600 15.5px/1.45 var(--font-title);
-  letter-spacing: .03em;
+  font: 620 var(--type-md)/1.4 var(--font-display);
+  letter-spacing: -0.01em;
   color: var(--ink-1);
 }
 .companion-welcome p {
   margin-top: 4px;
-  font-size: 13px;
+  font-size: var(--type-sm);
   line-height: 1.6;
   color: var(--ink-3);
 }
@@ -247,7 +250,7 @@
   border: 1px solid var(--line-hair);
   border-radius: 7px;
   background: var(--surface-subtle);
-  font: 500 13px/1.35 var(--font-ui);
+  font: 500 var(--type-sm)/1.35 var(--font-ui);
   color: var(--ink-2);
   text-align: left;
   transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
@@ -298,7 +301,7 @@
 }
 .zstudio[data-side="true"] .zstudio-instruction,
 .zstudio[data-side="true"] .zstudio-work[data-new="true"] .zstudio-instruction {
-  font: 14.5px/1.7 var(--font-ui);
+  font: var(--type-md)/1.7 var(--font-ui);
   padding: 4px 2px;
   min-height: 48px;
 }
@@ -307,23 +310,31 @@
   gap: 4px 10px;
   min-width: 0;
   max-width: 100%;
-  font-size: 12px;
+  font-size: var(--type-xs);
 }
-.zstudio[data-side="true"] :is(
+.zstudio[data-side="true"] .zstudio-composer-foot .zstudio-muted { display: none; }
+.zstudio[data-side-kind="companion"] :is(
   .zstudio-target,
   .zstudio-picked,
-  .zstudio-composer-foot .zstudio-muted,
   .zstudio-composer-context > strong,
   .zstudio-composer-context [data-testid="studio-target-label"]
 ) { display: none; }
+.zstudio[data-side-kind="desk"] .zstudio-target,
+.zstudio[data-side-kind="desk"] .zstudio-picked {
+  max-width: 100%;
+}
+.zstudio[data-side-kind="desk"] .zstudio-composer-context > strong {
+  font-size: var(--type-sm);
+  color: var(--ink-1);
+}
 .zstudio[data-side="true"] .zstudio-composer-context select {
-  height: 26px;
+  height: 28px;
   padding: 2px 7px;
   border-radius: 5px;
   border: 1px solid var(--line-hair);
   background: var(--surface-subtle);
   color: var(--ink-1);
-  font-size: 12px;
+  font-size: var(--type-xs);
 }
 .zstudio[data-side="true"] .zstudio-composer-context select:hover:not(:disabled) { border-color: var(--line-bezel); }
 .zstudio[data-side="true"] .zstudio-composer select:focus-visible {
@@ -358,26 +369,36 @@
   border: 1px solid var(--line-hair);
   background: var(--surface-subtle);
   color: var(--ink-2);
-  font-size: 12.5px;
+  font-size: var(--type-sm);
 }
 .zstudio[data-side="true"] .zstudio-composer-foot select:hover:not(:disabled) {
   border-color: var(--line-bezel);
   color: var(--ink-1);
 }
-.zstudio[data-side="true"] .zstudio-composer-foot .zstudio-link {
+.zstudio[data-side="true"] .zstudio-composer-foot .zstudio-link:not(.zstudio-preview-capsule) {
   flex: 0 0 auto;
   min-height: 28px;
   padding: 3px 7px;
   border-radius: 6px;
-  font-size: 12.5px;
+  font-size: var(--type-sm);
   color: var(--ink-3);
   white-space: nowrap;
 }
-.zstudio[data-side="true"] .zstudio-composer-foot .zstudio-link:hover:not(:disabled) {
+.zstudio[data-side="true"] .zstudio-composer-foot .zstudio-preview-capsule {
+  flex: 0 1 auto;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: var(--type-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.zstudio[data-side="true"] .zstudio-composer-foot .zstudio-link:not(.zstudio-preview-capsule):hover:not(:disabled) {
   color: var(--ink-1);
   background-color: var(--bg-hover);
 }
-.zstudio[data-side="true"] .zstudio-composer-foot .zstudio-link[aria-expanded="true"] {
+.zstudio[data-side="true"] .zstudio-composer-foot .zstudio-link:not(.zstudio-preview-capsule)[aria-expanded="true"] {
   color: var(--accent);
   background-color: var(--accent-soft);
 }
@@ -396,14 +417,14 @@
   min-height: 32px;
   padding: 5px 10px;
   border-radius: 7px;
-  font-size: 13px;
+  font-size: var(--type-sm);
   white-space: nowrap;
 }
 .zstudio[data-side="true"] .zstudio-submit {
   min-height: 32px;
   padding: 5px 12px;
   border-radius: 7px;
-  font-size: 13px;
+  font-size: var(--type-sm);
 }
 
 /* 拟替换文字 */
@@ -422,7 +443,7 @@
 }
 .companion-change-head { gap: 8px; }
 .companion-change-kicker {
-  font-size: 12.5px;
+  font-size: var(--type-sm);
   font-weight: 600;
   letter-spacing: .04em;
   color: var(--reference);
@@ -434,7 +455,7 @@
   min-height: 28px;
   padding: 3px 7px;
   border-radius: 6px;
-  font-size: 12.5px;
+  font-size: var(--type-sm);
   color: var(--ink-2);
 }
 .zstudio .companion-change-body {
@@ -448,7 +469,7 @@
   border: 1px solid var(--line-hair);
   background: var(--bg-stage);
   color: var(--ink-prose);
-  font: min(17px, var(--text-size))/1.85 var(--font-reading);
+  font: min(var(--type-xl), var(--text-size))/1.85 var(--font-reading);
   letter-spacing: .02em;
   line-break: strict;
   text-autospace: normal;
@@ -483,7 +504,7 @@
   border-bottom: 0;
 }
 .zstudio[data-side="true"] .zstudio-message > p {
-  font-size: 14px;
+  font-size: var(--type-md);
   line-height: 1.8;
   margin-top: 6px;
 }
@@ -500,10 +521,10 @@
   padding: 12px 2px;
   gap: 12px;
 }
-.zstudio[data-side="true"] .zstudio-wait h2 { font-size: 19px; }
+.zstudio[data-side="true"] .zstudio-wait h2 { font-size: var(--type-xl); }
 .zstudio[data-side="true"] .zstudio-wait-mark { width: 38px; height: 38px; }
 .zstudio[data-side="true"] .zstudio-deltas { padding: 8px 4px 24px 0; }
-.zstudio[data-side="true"] .zstudio-deltas p { font-size: 15.5px; line-height: 1.85; }
+.zstudio[data-side="true"] .zstudio-deltas p { font-size: var(--type-lg); line-height: 1.85; }
 
 .zstudio[data-side="true"] .zstudio-runs {
   margin-top: 8px;
@@ -526,7 +547,7 @@
 .zstudio[data-side="true"] .zstudio-feedback {
   margin-top: 8px;
   padding: 7px 16px;
-  font-size: 12.5px;
+  font-size: var(--type-sm);
   line-height: 1.5;
   border-top: 1px solid var(--line-hair);
   border-bottom: 1px solid var(--line-hair);
@@ -566,6 +587,99 @@
   font-family: var(--font-reading);
 }
 
+/* 普通右侧分屏（deskSide）：保持左侧正文可见，顶部紧凑不横溢，单栏起草/讨论/读稿自洽。 */
+.zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 9px 14px 8px;
+  min-height: 0;
+  background: var(--bg-studio);
+}
+.zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] > .zstudio-bar-primary,
+.zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] > .zstudio-bar-secondary {
+  width: 100%;
+  gap: 4px 5px;
+  min-width: 0;
+}
+.zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] > .zstudio-bar-primary {
+  justify-content: space-between;
+  flex-wrap: nowrap;
+}
+.zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] > .zstudio-bar-secondary {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+.zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] .zstudio-bar-topics {
+  margin-right: 0;
+  padding-inline: 7px;
+  height: 28px;
+  font-size: var(--type-sm);
+}
+.zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] .zstudio-mode-tabs .btn {
+  height: 28px;
+  padding: 0 8px;
+  font-size: var(--type-sm);
+}
+.zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] .zstudio-link {
+  min-height: 28px;
+  padding: 0 6px;
+  font-size: var(--type-xs);
+}
+.zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] .zstudio-wide-toggle {
+  margin-left: auto;
+  color: var(--ink-3);
+}
+.zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] .btn.zstudio-bar-close {
+  height: 28px;
+  padding-inline: 8px;
+  margin-left: 0;
+  font-size: var(--type-xs);
+}
+.zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] .btn .ink-icon {
+  display: none;
+}
+.zstudio[data-side-kind="desk"] .zstudio-intro {
+  width: 100%;
+  margin-bottom: 10px;
+}
+.zstudio[data-side-kind="desk"] .zstudio-work[data-new="true"] .zstudio-intro {
+  margin-bottom: 10px;
+}
+.zstudio[data-side-kind="desk"] .zstudio-intro h1 {
+  font-size: 20px;
+  margin-top: 4px;
+}
+.zstudio[data-side-kind="desk"] .zstudio-intro p {
+  margin-top: 5px;
+  font-size: var(--type-sm);
+  line-height: 1.65;
+}
+.zstudio[data-side-kind="desk"] .zstudio-manuscript {
+  --folio-width: 100%;
+}
+.zstudio[data-side-kind="desk"] .zstudio-manuscript-head {
+  padding: 6px 0 6px;
+}
+.zstudio[data-side-kind="desk"] .zstudio-manuscript-head h2 {
+  font-size: var(--type-xl);
+}
+.zstudio[data-side-kind="desk"] .zstudio-manuscript-toolbar {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.zstudio[data-side-kind="desk"] .zstudio-manuscript-toolbar > .zstudio-inline:first-child {
+  flex-wrap: wrap;
+}
+.zstudio[data-side-kind="desk"] .zstudio-prose {
+  font-size: var(--type-lg);
+  line-height: 1.82;
+  padding: 10px 6px 18px 0;
+}
+.zstudio[data-side-kind="desk"] .zstudio-reading-bar {
+  width: 100%;
+}
+
 /* 正式稿内锁定选区：纯视觉着色，不改 CM6 行盒与坐标 */
 .companion-mark {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
@@ -574,11 +688,12 @@
 }
 
 /* 窄窗单栏回退与输入法保护 */
-@container manuscript (max-width: 1020px) {
+@container manuscript (max-width: 735px) {
   .workspace-center[data-companion="true"] > .formal-stage:not([data-composing="true"]) { display: none; }
   .workspace-center[data-companion="true"]:has(.formal-stage[data-composing="true"]) > .zstudio { display: none; }
   .zstudio[data-side="true"] { flex: 1; border-inline-start: 0; }
   .zstudio[data-side="true"] .companion-head { width: min(100%, 680px); align-self: center; }
+  .zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] { width: min(100%, 680px); align-self: center; padding-inline: 16px; }
   .zstudio[data-side="true"] .zstudio-work { width: min(100%, 680px); flex: 1 1 0; }
   .zstudio[data-side="true"] .zstudio-panel { padding-inline: max(16px, calc(50% - 324px)); }
   .companion-back { display: inline; }
@@ -598,16 +713,18 @@
 /* 紧凑视口高度适配（1000×660 等） */
 @media (max-height: 720px) {
   .companion-head { padding-top: 9px; }
+  .zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] { padding: 6px 14px; gap: 4px; }
+  .zstudio[data-side-kind="desk"] .zstudio-intro h1 { font-size: var(--type-xl); }
   .companion-tabs { margin-top: 4px; }
-  .companion-tabs button { min-height: 31px; padding-block: 4px; font-size: 13px; }
+  .companion-tabs button { min-height: 31px; padding-block: 4px; font-size: var(--type-sm); }
   .companion-source { margin-top: 8px; padding: 7px 10px 8px 11px; }
-  .companion-source-note { margin-top: 3px; font-size: 11px; }
-  .companion-source blockquote { margin-top: 5px; max-height: 68px; font-size: 14.5px; line-height: 1.65; }
+  .companion-source-note { margin-top: 3px; font-size: var(--type-xxs); }
+  .companion-source blockquote { margin-top: 5px; max-height: 68px; font-size: var(--type-lg); line-height: 1.65; }
   .zstudio[data-side="true"] .zstudio-work { padding: 9px 16px 12px; gap: 9px; }
   .zstudio[data-side="true"] .zstudio-work[data-new="true"] { padding-top: 9px; }
-  .companion-welcome h3 { font-size: 15px; }
+  .companion-welcome h3 { font-size: var(--type-lg); }
   .companion-methods { margin-top: 7px; gap: 6px; }
-  .companion-methods button { min-height: 30px; padding: 5px 10px; font-size: 12.5px; }
+  .companion-methods button { min-height: 30px; padding: 5px 10px; font-size: var(--type-sm); }
   .zstudio[data-side="true"] .zstudio-composer,
   .zstudio[data-side="true"] .zstudio-work[data-new="true"] .zstudio-composer { padding: 8px 11px 9px; gap: 5px; }
   .zstudio[data-side="true"] .zstudio-composer .zstudio-instruction { min-height: 46px; max-height: 88px; }
@@ -622,4 +739,10 @@
   .companion-methods button,
   .companion-methods .ink-icon,
   .zstudio[data-side="true"] .zstudio-composer { transition: none; }
+}
+
+@container manuscript (min-width: 736px) and (max-width: 980px) {
+  .workspace-center[data-companion="true"] > .formal-stage { padding-inline: 20px; }
+  .workspace-center[data-companion="true"] .chapter-editor-header { flex-wrap: wrap; }
+  .workspace-center[data-companion="true"] .chapter-actions { margin-left: auto; }
 }

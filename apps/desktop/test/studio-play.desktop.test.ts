@@ -250,7 +250,7 @@ function freeReply(wire: Wire) {
 async function disable(app: DesktopHarness) {
   await clickWindow(app, "studio-lenses");
   await clickWindow(app, "studio-lenses-off");
-  await clickWindow(app, "studio-lenses");
+  await clickWindow(app, "studio-hide-panel");
 }
 
 async function family(session: StudioSession) {
@@ -263,7 +263,7 @@ async function family(session: StudioSession) {
   await clickWindow(app, "studio-lenses-off");
   await clickWindow(app, "studio-lens-perspective");
   await clickWindow(app, "studio-lens-mystery");
-  await clickWindow(app, "studio-lenses");
+  await clickWindow(app, "studio-hide-panel");
   await submit(session); respond(session, freeReply);
   await app.waitFor(() => exists(app, "studio-direction"), "虚构家规生成走向");
   await instruct(app, "她亲眼看到了什么？");
@@ -275,7 +275,7 @@ async function family(session: StudioSession) {
   await clickWindow(app, "studio-direction", 1); await clickWindow(app, "studio-confirm-direction"); await clickWindow(app, "studio-write-direction");
   await instruct(app, "用养女第一人称写这一章。");
   await clickWindow(app, "studio-lenses"); await clickWindow(app, "studio-lenses-off");
-  await selectOption(app, "studio-pov", "first_person"); await clickWindow(app, "studio-lenses");
+  await selectOption(app, "studio-pov", "first_person"); await clickWindow(app, "studio-hide-panel");
   await submit(session); respond(session, freeReply);
   const draft = await waitCandidate(app, ritual);
   await clickWindow(app, "studio-review"); await selectOption(app, "studio-review-mode", "continuity");
@@ -304,6 +304,7 @@ for (const viewport of viewports) {
       const pid = await studioWindow(sample, "matrix", async (session) => {
         const { app } = session;
         await openBook(app, sample.book, "theatre");
+        await clickWindow(app, "nav-threads");
         await clickWindow(app, "studio-outline-discuss");
         await instruct(app, idea); await configure(app); await submit(session); respond(session, playReply);
         await app.waitFor(() => exists(app, "studio-matrix"), "多线矩阵");

@@ -392,7 +392,7 @@ describe("首章实操阶段流转、重连与专注隐藏（advance / rebind / 
 });
 
 describe("书架首章实操入口呈现边界（BookShelf first-start）", () => {
-  it("仅在 home 欢迎引导可见时渲染 first-start 且保留三路径与既有表单，隐藏或抽屉态不渲染", () => {
+  it("仅在 home 欢迎引导可见时渲染唯一 first-start 且保留讨论入口与折叠路径表单，隐藏或抽屉态不渲染", () => {
     const visibleHtml = renderToStaticMarkup(
       createElement(BookShelf, {
         home: true,
@@ -411,14 +411,41 @@ describe("书架首章实操入口呈现边界（BookShelf first-start）", () =
         onboarding: makeShelfOnboarding({ visible: true }),
       }),
     );
-    expect(visibleHtml).toContain('data-testid="first-start"');
+    expect(visibleHtml.match(/data-testid="first-start"/gu)).toHaveLength(1);
     expect(visibleHtml).toContain("带我写第一章");
     expect(visibleHtml).toContain('data-testid="shelf-onboarding"');
-    expect(visibleHtml).toContain('data-testid="onboarding-path-draft"');
     expect(visibleHtml).toContain('data-testid="onboarding-path-discuss"');
-    expect(visibleHtml).toContain('data-testid="onboarding-path-open"');
+    expect(visibleHtml).not.toContain('data-testid="onboarding-path-draft"');
+    expect(visibleHtml).not.toContain('data-testid="onboarding-path-open"');
+    expect(visibleHtml).toContain('data-testid="shelf-path-toggle"');
     expect(visibleHtml).toContain('data-testid="book-dir-input"');
+    expect(visibleHtml).toContain('data-testid="pick-dir-btn"');
+    expect(visibleHtml).toContain('data-testid="new-book-title-input"');
     expect(visibleHtml).toContain('data-testid="create-new-btn"');
+    expect(visibleHtml).toContain('data-testid="open-existing-btn"');
+
+    const guidedOpenHtml = renderToStaticMarkup(
+      createElement(BookShelf, {
+        home: true,
+        books: [],
+        busy: false,
+        error: null,
+        directory: "",
+        title: "",
+        onDirectory: () => {},
+        onTitle: () => {},
+        onPick: () => {},
+        onOpen: () => {},
+        onCreate: () => {},
+        onGuidedCreate: () => {},
+        guidedOpen: true,
+        onDismiss: () => {},
+        onboarding: makeShelfOnboarding({ visible: true }),
+      }),
+    );
+    expect(guidedOpenHtml).toContain('data-testid="first-start-flow"');
+    expect(guidedOpenHtml).toContain('data-testid="first-idea"');
+    expect(guidedOpenHtml).toContain('data-testid="first-exit"');
 
     const hiddenHtml = renderToStaticMarkup(
       createElement(BookShelf, {
@@ -454,11 +481,13 @@ describe("书架首章实操入口呈现边界（BookShelf first-start）", () =
         onOpen: () => {},
         onCreate: () => {},
         onGuidedCreate: () => {},
+        guidedOpen: true,
         onDismiss: () => {},
         onboarding: makeShelfOnboarding({ visible: true }),
       }),
     );
     expect(drawerHtml).not.toContain('data-testid="first-start"');
+    expect(drawerHtml).not.toContain('data-testid="first-start-flow"');
   });
 
   it("FirstChapterStart 两步契约：第 1 步空想法禁继续、第 2 步复用原目录/书名控件并保留报错", () => {
@@ -547,7 +576,7 @@ describe("书架首章实操入口呈现边界（BookShelf first-start）", () =
       hasSelectedProfile: true,
     });
     expect(configured.stage).toBe("start");
-    expect(configured.highlight).toBe("preview");
+    expect(configured.highlight).toBe("submit");
 
     const noSelection = resolveFirstChapterStudioStage({ ...baseState, hasConfiguredProfile: true });
     expect(noSelection.highlight).toBe("profile");

@@ -1015,6 +1015,8 @@ async function exerciseCheckoutMetadata(original: Sample, layout: "subdirectory"
   const { git, sample, worktree, gitDir, headBefore, objectId } = setupGitBook(original, layout);
   const { app } = await launch(sample, layout);
   await openBook(app, sample.book);
+  // 先聚焦并固定编辑会话。换分支后再抢回焦点会触发干净会话的磁盘重读，测到的就成了新检出。
+  await placeCaret(app);
   const before = fileState(sample.official);
   git(worktree, ["switch", "--quiet", "second"]);
   const headAfter = git(worktree, ["symbolic-ref", "HEAD"]);
@@ -1022,7 +1024,6 @@ async function exerciseCheckoutMetadata(original: Sample, layout: "subdirectory"
   expect(git(worktree, ["rev-parse", "HEAD"])).toBe(objectId);
   expect(fileState(sample.official)).toEqual(before);
   const suffix = "分支身份变了，章字节没变。";
-  await placeCaret(app);
   await insertText(app, suffix);
   const blocked = await waitReceipt(app, (item) => item.method === "save" && item.status === "conflict", "自动保存不能越过不同检出身份");
   expect(blocked.reasonCode).toBe("checkout-changed");

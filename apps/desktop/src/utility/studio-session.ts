@@ -5,7 +5,7 @@ import { sentenceRanges, type NarrativeToolTurn } from "@zhibi/narrative";
 import { adoptedNarration, amendPremises, currentPremises, extendLine, premiseLine } from "./studio-premises.js";
 import { arrangeScenes, briefFor, checkLock, sampleFor } from "./studio-brief.js";
 import { limitedInstruction } from "./creative-methods.js";
-import { currentBrief, exactSpan, quotedLine, sameCandidate, sameChapter, sameKeepLine, type CandidateRef, type DecisionRef, type DirectionOption, type RunOutcome,
+import { currentBrief, exactSpan, quotedLine, sameCandidate, sameChapter, sameKeepLine, type AuthorPremise, type CandidateRef, type DecisionRef, type DirectionOption, type RunOutcome,
   type StudioCandidate, type StudioDecision, type StudioMessage, type StudioOpinion, type StudioRun, type StudioRunEvent,
   type StudioRunNotice, type StudioTaskInput, type StudioTopic, type StudioTopicSummary, type StudioUsage, type TopicEdit, type WritingTarget } from "../shared/studio-contract.js";
 import { MAX_STUDIO_TEXT, StudioError } from "./studio-input.js";
@@ -306,6 +306,7 @@ export class StudioSession {
     const originLines = origins.flatMap((origin, i) => premiseLine(this.storedTopic(refs[i]!.topicId), origin));
     const lines = originLines.filter((source) => context === null || source.topicId !== topicId);
     if (context !== null && topic !== null) lines.push(...premiseLine(topic, context));
+    let adoptedVoice: AuthorPremise | null = null;
     if (task.continuation && task.target?.kind === "append" && task.scene?.pov === undefined &&
         !/(?:人称|视角|视点|全知)/u.test(task.instruction)) {
       const previous = checkAppend(task.target, this.repo.list(), this.repo);
@@ -315,13 +316,21 @@ export class StudioSession {
         const source = this.candidate(topic, adoption.candidate);
         const resolved = currentPremises(source.premises ?? [], (id) => this.storedTopic(id), false);
         const voice = adoptedNarration(topic, source.ref.id, resolved.premises);
-        if (voice.length === 1) lines.push(voice[0]!);
+        if (voice.length === 1) adoptedVoice = voice[0]!;
       }
     }
     const basis = inherit && base.premises !== undefined ? base.premises : lines;
     const priorPremises = [...basis, ...originLines];
     if (topic !== null && optionMessage !== null) priorPremises.push(...premiseLine(topic, optionMessage));
-    const resolved = currentPremises(basis, (id) => this.storedTopic(id), !!task.continuation);
+    // 续章中讨论前提仍可更正，采纳稿只复用叙述方式。
+    const resolvedRegular = currentPremises(basis, (id) => this.storedTopic(id), false);
+    const extraVoice = adoptedVoice !== null && !basis.some((item) => item.topicId === adoptedVoice.topicId && item.messageId === adoptedVoice.messageId)
+      ? currentPremises([adoptedVoice], (id) => this.storedTopic(id), true)
+      : null;
+    const resolved = extraVoice === null ? resolvedRegular : {
+      premises: [...resolvedRegular.premises, ...extraVoice.premises],
+      changed: resolvedRegular.changed || extraVoice.changed,
+    };
     const correction = task.intent === "discuss" ? amendPremises(task.instruction, resolved.premises) : null;
     const premises = correction === null ? resolved.premises : correction;
     const changedLine = resolved.changed || correction !== null;
@@ -348,7 +357,7 @@ export class StudioSession {
       limitedInstruction(task.instruction) || premises.some((p) => limitedInstruction(p.text));
     const sourceScene = inherit ? base.scene : task.scene;
     const scene = task.polish === "style" && task.scene?.styleId !== undefined ? { ...sourceScene, styleId: task.scene.styleId } : sourceScene;
-    const edits = new Map(priorPremises.map((source) => [source.messageId,
+    const edits = new Map([...priorPremises, ...premises].map((source) => [source.messageId,
       this.storedTopic(source.topicId).messages.find((item) => item.id === source.messageId)?.premiseEdit]));
     return { brief, sample, keep, edits, privateNotes: this.privateNotes(),
       task: { ...task, decisions: refs, lenses, scene, ...(restricted ? { restricted: true } : {}) },

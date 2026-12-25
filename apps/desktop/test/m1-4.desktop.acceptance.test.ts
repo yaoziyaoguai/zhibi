@@ -160,7 +160,7 @@ for (const viewport of viewports) it.runIf(process.platform === "darwin")(`M1.4 
           await selectOption(app, "studio-pov-entity", "e_luchen");
           await selectOption(app, "studio-world", "ch_inn/end");
         }
-        await clickWindow(app, "studio-settings");
+        await clickWindow(app, "studio-hide-panel");
         checks.push(await twoRounds(session, name, visible));
       }
       expect(authorFiles(sample.book)).toEqual(initial);
@@ -244,6 +244,16 @@ async function fromObservation(session: StudioSession, quote: string, name: stri
   await instruct(app, continueHere);
   await clickWindow(app, "studio-preview");
   await app.waitFor(() => exists(app, "studio-confirm-send"), "预览实际获准材料");
+  if (name !== "全知") {
+    await clickWindow(app, "studio-witness-options");
+    const candidates = await app.evalJs<string[]>(`[...document.querySelectorAll('[data-testid="studio-witness"]')].map(item => item.textContent)`);
+    const index = candidates.findIndex((text) => text.includes(quote));
+    expect(index, "跨视角可逐句确认在场动作").toBeGreaterThanOrEqual(0);
+    expect(candidates.join("")).not.toMatch(/伪造|电报|暗号|白芍|欠条|药房|绿绸/u);
+    expect(await app.evalJs(`[...document.querySelectorAll('[data-testid=studio-material] blockquote')].some(item => item.textContent === ${JSON.stringify(quote)})`)).toBe(false);
+    await clickWindow(app, "studio-witness", index);
+    await app.waitFor(() => app.evalJs<boolean>(`[...document.querySelectorAll('[data-testid=studio-material] blockquote')].some(item => item.textContent === ${JSON.stringify(quote)})`), "只带入单独确认的在场原句");
+  }
   const included = await app.evalJs<string[]>(`[...document.querySelectorAll('[data-testid="studio-material"][data-omitted="false"] blockquote')].map(node => node.textContent)`);
   expect(included).toContain(quote);
   expect(included.join("\n")).not.toMatch(/伪造|电报|药房|欠条/u);
@@ -297,7 +307,7 @@ for (const viewport of viewports) it.runIf(process.platform === "darwin")(`M1.4 
         await clickWindow(app, "studio-settings");
         await selectOption(app, "studio-pov", mode);
         if (mode !== "omniscient") await selectOption(app, "studio-pov-entity", "e_luchen");
-        await clickWindow(app, "studio-settings");
+        await clickWindow(app, "studio-hide-panel");
         const result = await fromObservation(session, fold, label, passage);
         expect(result.scene?.pov?.mode).toBe(mode);
         checks.push(result);

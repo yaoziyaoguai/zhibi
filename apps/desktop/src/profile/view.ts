@@ -6,6 +6,7 @@ import {
   createProfileWindowController,
   getProfileStatusMeta,
   getProviderBadgeLabel,
+  type ModelSuggestion,
   type ProfileWindowController,
   type ProfileWindowState,
 } from "./controller.js";
@@ -46,11 +47,15 @@ export function mountProfileView(
   const endpoint = queryRequired<HTMLInputElement>(doc, "#profile-endpoint");
   const origin = queryRequired<HTMLParagraphElement>(doc, "#profile-origin");
   const model = queryRequired<HTMLInputElement>(doc, "#profile-model");
+  const modelSuggestionsEl = doc.querySelector<HTMLDivElement>("#profile-model-suggestions");
+  const modelHint = doc.querySelector<HTMLParagraphElement>("#profile-model-hint");
   const reasoningRow = queryRequired<HTMLElement>(doc, "#profile-reasoning-row");
   const reasoning = queryRequired<HTMLSelectElement>(doc, "#profile-reasoning");
   const key = queryRequired<HTMLInputElement>(doc, "#profile-key");
   const contextWindow = queryRequired<HTMLInputElement>(doc, "#profile-context-window");
   const maxOutputTokens = queryRequired<HTMLInputElement>(doc, "#profile-max-output-tokens");
+  const limitsSummary = doc.querySelector<HTMLSpanElement>("#profile-limits-summary");
+  const limitsHint = doc.querySelector<HTMLParagraphElement>("#profile-limits-hint");
   const status = queryRequired<HTMLParagraphElement>(doc, "#profile-status");
   const closeButton = queryRequired<HTMLButtonElement>(doc, "#profile-close");
   const saveButton = queryRequired<HTMLButtonElement>(doc, "#profile-save");
@@ -64,6 +69,94 @@ export function mountProfileView(
   let lastMutatingId: string | null = null;
   let lastHighlightId: string | null = null;
   let lastMetaCorrupt: boolean | null = null;
+  let lastSuggestionsRef: ReadonlyArray<ModelSuggestion> | null = null;
+  let suggestionButtons: HTMLButtonElement[] = [];
+
+  function syncModelSuggestions(state: ProfileWindowState): void {
+    if (modelSuggestionsEl === null) return;
+    const suggestions = state.form.modelSuggestions;
+    if (suggestions !== lastSuggestionsRef) {
+      lastSuggestionsRef = suggestions;
+      const fragment = doc.createDocumentFragment();
+      suggestionButtons = [];
+
+      suggestions.forEach((suggestion, index) => {
+        const btn = doc.createElement("button");
+        btn.type = "button";
+        btn.id = `profile-model-option-${index}`;
+        btn.className = "model-chip";
+        btn.setAttribute("role", "option");
+        btn.dataset.testid = "profile-model-suggestion";
+        btn.dataset.modelId = suggestion.id;
+        btn.dataset.provider = suggestion.kind;
+        btn.dataset.source = suggestion.source;
+
+        const idSpan = doc.createElement("span");
+        idSpan.className = "model-chip-id";
+        idSpan.textContent = suggestion.label;
+        btn.append(idSpan);
+
+        if (suggestion.note !== undefined) {
+          const metaSpan = doc.createElement("span");
+          metaSpan.className = "model-chip-meta";
+          metaSpan.textContent = suggestion.note;
+          btn.append(metaSpan);
+        }
+
+        btn.addEventListener("click", () => {
+          controller.selectModelSuggestion(suggestion.id);
+          model.focus();
+        });
+        btn.addEventListener("keydown", (event) => {
+          if (event.isComposing) return;
+          if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+            event.preventDefault();
+            if (suggestionButtons.length > 0) {
+              suggestionButtons[(index + 1) % suggestionButtons.length]?.focus();
+            }
+          } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+            event.preventDefault();
+            if (suggestionButtons.length > 0) {
+              suggestionButtons[(index - 1 + suggestionButtons.length) % suggestionButtons.length]?.focus();
+            }
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            controller.clearActiveSuggestion();
+            model.focus();
+          }
+        });
+
+        suggestionButtons.push(btn);
+        fragment.append(btn);
+      });
+
+      modelSuggestionsEl.replaceChildren(fragment);
+    }
+
+    const disableSuggestions = state.form.submitting || state.metaCorrupt;
+    suggestionButtons.forEach((btn, index) => {
+      const suggestion = suggestions[index];
+      const isSelected = suggestion !== undefined && state.form.matchedSuggestionId === suggestion.id;
+      const isHighlighted = state.form.activeSuggestionIndex === index;
+      btn.setAttribute("aria-selected", isSelected ? "true" : "false");
+      btn.dataset.selected = isSelected ? "true" : "false";
+      btn.dataset.highlighted = isHighlighted ? "true" : "false";
+      btn.disabled = disableSuggestions;
+    });
+
+    const activeBtn =
+      state.form.activeSuggestionIndex >= 0
+        ? suggestionButtons[state.form.activeSuggestionIndex] ?? null
+        : null;
+    if (activeBtn !== null) {
+      model.setAttribute("aria-activedescendant", activeBtn.id);
+    } else if (typeof model.removeAttribute === "function") {
+      model.removeAttribute("aria-activedescendant");
+    } else {
+      model.setAttribute("aria-activedescendant", "");
+    }
+  }
 
   function buildProfileCard(record: ProfileWindowRecord, state: ProfileWindowState): HTMLLIElement {
     const statusMeta = getProfileStatusMeta(record.state);
@@ -384,6 +477,14 @@ export function mountProfileView(
     if (model.value !== state.form.model) {
       model.value = state.form.model;
     }
+    if (model.placeholder !== state.form.modelPlaceholder) {
+      model.placeholder = state.form.modelPlaceholder;
+    }
+    syncModelSuggestions(state);
+    if (modelHint !== null) {
+      modelHint.textContent = state.form.modelHint;
+      modelHint.dataset.tone = state.form.kind === "compatible" ? "ok" : "hint";
+    }
     if (aliasInput.value !== state.form.alias) {
       aliasInput.value = state.form.alias;
     }
@@ -393,6 +494,26 @@ export function mountProfileView(
     reasoningRow.hidden = !state.form.showReasoning;
     if (reasoning.value !== state.form.reasoningEffort) {
       reasoning.value = state.form.reasoningEffort;
+    }
+
+    if (
+      Number.isFinite(state.form.contextWindow) &&
+      !Object.is(contextWindow.valueAsNumber, state.form.contextWindow)
+    ) {
+      contextWindow.value = String(state.form.contextWindow);
+    }
+    if (
+      Number.isFinite(state.form.maxOutputTokens) &&
+      !Object.is(maxOutputTokens.valueAsNumber, state.form.maxOutputTokens)
+    ) {
+      maxOutputTokens.value = String(state.form.maxOutputTokens);
+    }
+    if (limitsSummary !== null) {
+      limitsSummary.textContent = state.form.limitsSummary;
+    }
+    if (limitsHint !== null) {
+      limitsHint.textContent = state.form.limitsHint;
+      limitsHint.dataset.tone = state.form.limitsHintTone;
     }
 
     status.textContent = state.form.status;
@@ -417,6 +538,28 @@ export function mountProfileView(
   };
   const onEndpointInput = (): void => controller.setEndpoint(endpoint.value);
   const onModelInput = (): void => controller.setModel(model.value);
+  const onModelKeydown = (event: KeyboardEvent): void => {
+    if (event.isComposing) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      controller.moveActiveSuggestion(1);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      controller.moveActiveSuggestion(-1);
+    } else if (event.key === "Enter") {
+      if (controller.commitActiveSuggestion()) {
+        event.preventDefault();
+      }
+    } else if (event.key === "Escape") {
+      if (controller.clearActiveSuggestion()) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    }
+  };
+  const onModelBlur = (): void => {
+    controller.clearActiveSuggestion();
+  };
   const onReasoningChange = (): void => {
     controller.setReasoningEffort(reasoning.value === "max" ? "max" : "");
   };
@@ -438,26 +581,32 @@ export function mountProfileView(
   const onFormSubmit = async (event: SubmitEvent): Promise<void> => {
     event.preventDefault();
     const returnToBook = event.submitter === saveAndReturnButton;
-    // 同步数值与直接赋值但未触发 input 事件的字段（不覆盖用户刚填的密钥）。
-    const cur = controller.getState().form;
-    if (aliasInput.value !== cur.alias) {
-      controller.setAlias(aliasInput.value);
+    // 先读取表单当前 DOM 值，再写入控制器，避免中间触发 render() 覆盖尚未同步的字段。
+    const domAlias = aliasInput.value;
+    const domModel = model.value;
+    const domReasoning = reasoning.value === "max" ? "max" : "";
+    const domContextWindow = contextWindow.valueAsNumber;
+    const domMaxOutputTokens = maxOutputTokens.valueAsNumber;
+    const domApiKey = key.value;
+
+    const beforeSync = controller.getState().form;
+    if (!Object.is(domContextWindow, beforeSync.contextWindow)) {
+      controller.setContextWindow(domContextWindow);
     }
-    if (model.value !== cur.model) {
-      controller.setModel(model.value);
+    if (!Object.is(domMaxOutputTokens, beforeSync.maxOutputTokens)) {
+      controller.setMaxOutputTokens(domMaxOutputTokens);
     }
-    const reasoningValue = reasoning.value === "max" ? "max" : "";
-    if (reasoningValue !== cur.reasoningEffort) {
-      controller.setReasoningEffort(reasoningValue);
+    if (domAlias !== controller.getState().form.alias) {
+      controller.setAlias(domAlias);
     }
-    if (!Object.is(contextWindow.valueAsNumber, cur.contextWindow)) {
-      controller.setContextWindow(contextWindow.valueAsNumber);
+    if (domModel !== controller.getState().form.model) {
+      controller.setModel(domModel);
     }
-    if (!Object.is(maxOutputTokens.valueAsNumber, cur.maxOutputTokens)) {
-      controller.setMaxOutputTokens(maxOutputTokens.valueAsNumber);
+    if (domReasoning !== controller.getState().form.reasoningEffort) {
+      controller.setReasoningEffort(domReasoning);
     }
-    if (key.value.length > 0) {
-      controller.setApiKey(key.value);
+    if (domApiKey.length > 0) {
+      controller.setApiKey(domApiKey);
     }
     const outcome = await controller.submitCreate({ returnToBook });
     if (outcome.ok && !outcome.closed) {
@@ -473,6 +622,8 @@ export function mountProfileView(
   provider.addEventListener("change", onProviderChange);
   endpoint.addEventListener("input", onEndpointInput);
   model.addEventListener("input", onModelInput);
+  model.addEventListener("keydown", onModelKeydown);
+  model.addEventListener("blur", onModelBlur);
   reasoning.addEventListener("change", onReasoningChange);
   key.addEventListener("input", onKeyInput);
   contextWindow.addEventListener("input", onContextWindowInput);
@@ -494,6 +645,8 @@ export function mountProfileView(
       provider.removeEventListener("change", onProviderChange);
       endpoint.removeEventListener("input", onEndpointInput);
       model.removeEventListener("input", onModelInput);
+      model.removeEventListener("keydown", onModelKeydown);
+      model.removeEventListener("blur", onModelBlur);
       reasoning.removeEventListener("change", onReasoningChange);
       key.removeEventListener("input", onKeyInput);
       contextWindow.removeEventListener("input", onContextWindowInput);

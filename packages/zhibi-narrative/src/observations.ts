@@ -1,14 +1,20 @@
-// 只把可辨认的外部动作、声响、位置等句式列为现场候选。未能判断的句子由作者单独标明，
-// 不凭完整句、命中检索或同一 POV 获准。这一步不替代来源、锁定范围和时点的复核。
+// 正式稿按来源场景和授权判断。视角不明的叙述及待确认的在场动作，额外排除私念和隐秘线索。
+
 const mental = /心[里中底头想知声算动碎沉紧软凉死慌乱痛疼惊寒灰思绪情]|[放安伤动多疑私甘忍死分变寒灰定]了?心|脑[中海]|念头|内心|默[念想]|暗[想忖自]|记[得起忆]|回[忆想]|想[起到着法]|梦[见中里]|做梦|幻想|想象|臆想|妄想|假想|设想|企图|试图|想把|以为|知道|明白|认[定出为]|意识到|打算|决定|猜[测想]|推[断测]|怀疑|疑虑|料到|盘算|琢磨|仿佛|假如|如果|也许|要是|万一|既然|虽然|尽管|哪怕|听说|得知|据[说闻称]|传闻|听人说|发现|发觉|察觉|觉[得察]|感到|感觉|确认|确信|断定|担心|生怕|害怕|唯恐|恐怕|只怕|就怕|怕|恨意|怒意|杀意|敌意|不安|愧疚|委屈|困惑/u;
-const concealed = /暗[中地藏]|私下|偷偷|悄悄|悄然|背着|背地|独自|无人|没人|不为人知|瞒着|瞒过|瞒住|避人耳目|掩人耳目|神不知鬼不觉|人不知鬼不觉|不知不觉|不声不响|无声无息|悄无声息|趁人不备|趁着无人|四下无人|趁人不注意|趁人没注意|佯装|假装|伪装|装作|装成|装出|装模作样|故作|假意|假借|冒充|假冒|扮作|扮成|(?:避开|避过|躲开|躲过|绕开|甩开|支开|调开|避着|躲着).{0,4}(?:众人|所有人|大家|旁人|别人|他人|人们|人群|耳目|视线|目光|看守|守卫|门卫|警卫|巡丁|保安|同事|同伴|家人|掌柜|领班|伙计|老板|监控|镜头)|原来|其实|真正|真相|秘密|幕后|隐瞒|隐藏|故意|注定|因为|由于|为了|意味着|证明|就是|竟是|才是|趁|免得|以免|以防|防备|防着|提防|谨防|防[人被他她我]|(?:^|[，,；;])防|不知情|[没不](?:注意|留神|防备)|未察觉|只让|仅让|只对|仅对|只给.{0,6}看/u;
+const concealed = /暗[中地藏]|私下|偷偷|悄悄|悄然|背着|背地|独自|无人|没人|不为人知|瞒着|瞒过|瞒住|避人耳目|掩人耳目|神不知鬼不觉|人不知鬼不觉|不知不觉|不声不响|无声无息|悄无声息|趁人不备|趁着无人|四下无人|趁人不注意|趁人没注意|佯装|假装|伪装|装作|装成|装出|装模作样|故作|假意|假借|冒充|假冒|扮作|扮成|(?:避开|避过|躲开|躲过|躲避|绕开|甩开|支开|调开|避着|躲着).{0,4}(?:众人|所有人|大家|旁人|别人|他人|人们|人群|耳目|视线|目光|看守|守卫|门卫|警卫|巡丁|保安|同事|同伴|家人|掌柜|领班|伙计|老板|监控|镜头|检查|追查|搜查)|原来|其实|真正|真相|秘密|幕后|隐瞒|隐藏|故意|注定|竟是|才是|趁|免得|以免|以防|防备|防着|提防|谨防|防[人被他她我]|(?:^|[，,；;])防|不知情|[没不](?:注意|留神|防备)|未察觉|只让|仅让|只对|仅对|只给.{0,6}看/u;
+const inferredIntent = /因为|由于|为了|意味着|证明|就是/u;
 // 以下词语在叙述句中属于未发生意图、心理揣测、假设或避人隐匿，但在纯引号对白里可自然出现，因此仅筛叙述部分。
 const narrationMental = /似乎|好像|准备|想要|差点|险些|几乎|正要|刚要|快要|将要|本来要|原本要|欲[把将]|希望|巴不得|恨不得|梦[见到]|(?<!理)想(?=$|[，,；;。！？!?]|(?:过|了|让|叫|请|着|念|必|来|得|把|将|给|拿|取|交|递|放|留|带|收|关|开|去|走|回|藏|躲|逃|偷|换|找|说|问|看|听|买|写|借|杀|骗|趁|要))|不敢|没敢|未敢|不愿|不肯|不想|不忍|不舍|不甘|无意|刻意|执意|决意|考虑|思索|思考|思量|思忖|寻思|犹豫|纠结|迟疑|权衡|斟酌|掂量|盼着|盼望|期盼|期待|企盼|指望|奢望|渴望|愿望|祈祷|祈愿|懊悔|后悔|遗憾|庆幸|甘愿|情愿|宁愿|宁可|只愿|但愿|打定主意|拿定主意|萌生|起意|动念|意欲|存心|蓄意|筹划|图谋|估计|估算|估摸|预估|预料|料想|揣测|揣度|臆测|推想|判断|判定|兴许|或许|大概|大约|大致|多半|大半|想必|想来|按理|按说|貌似|宛如|犹如|像是|像要|说不定|说不准|保不齐|搞不好|未必|不一定|没准|准是|八成|十有八九|应该|应当|若是|若非|若不|若真|倘若|倘使|假若|假使|设若|如若|一旦|除非|只要|就算|即使|纵使|纵然|与其/u;
 const narrationConcealed = /避开|避过|躲开|躲过|绕开|甩开|支开|调开|支走|引开|调走|避着|躲着|骗过|蒙过|哄过|糊弄|蒙混|不露声色|不动声色|无意[中里间]|不经意|暗暗|暗里|私自|擅自|偷偷摸摸|鬼鬼祟祟|遮遮掩掩|背人|避人|独自一人|孤身一人|瞒天过海|躲[在进到回入]|藏[在身匿]|匿[在身迹]|潜[入进出行伏]|隐匿|暗处|密室|暗室|密道|暗道|视线外|视野外|死角|低语|耳语|私语|窃窃私语|密语|密谈|密议|密商|密谋|附耳|耳边|贴耳|咬耳朵|压低声音|压着声音|嘀咕/u;
-// 排除非物理的身份、命运、伤病、抽象安排等断言，保留具体证件名（身份证/牌/卡）。
-const abstractClaim = /身份(?![证牌卡])|身世|命运|宿命|前途|结局|安排妥当|早已安排|命中注定|因果|报应|内情|底细|来历|阴谋|诡计|骗局|企图|动机|用意|居心|心机|冤屈|恩怨|误会|谎言|有伤|受伤|重伤|轻伤|有病|生病|中毒|会死|必死|要死|将死|快死|已死|死了|丧命|遇害|身亡|永远|必然|迟早|早晚|再也[不没]/u;
+// 已发生的伤病、死亡可以作为正式前文，但不能单凭这类断言推断旁人在场。
+const omniscientClaim = /身份(?![证牌卡])|身世|命运|宿命|前途|结局|安排妥当|早已安排|命中注定|因果|报应|内情|底细|来历|阴谋|诡计|骗局|企图|动机|用意|居心|心机|冤屈|恩怨|误会|谎言|会死|必死|要死|将死|快死|永远|必然|迟早|早晚|再也[不没]/u;
+const abstractClaim = new RegExp(omniscientClaim.source + "|有伤|受伤|重伤|轻伤|有病|生病|中毒|已死|死了|丧命|遇害|身亡", "u");
 
+const privateAudio = /(?:耳机|耳麦|听筒|耳塞).{0,8}(?:传来|响起|响了)/u;
+const ambientSound = /^.{1,12}听[见到][一二三四五六七八九十几两数0-9]+声[\p{L}]{1,5}[。！？!?.]?$/u;
 const perception = /听见|听到|看见|看到|瞧见|摸到|闻到/u;
+const perceptionGlobal = new RegExp(perception.source, "gu");
+const exclusiveRecipient = /(?:只让|仅让|只给)([\p{L}·]{1,8})(?:看|听|瞧)/gu;
 const subordinateEnd = /(?:时|之时|之际|之前|之后|以前|以后)$/u;
 const eventBoundaryEnd = /(?:(?:离开|离去|走出|走进|走回|走到|走过|回到|来到|经过|路过|穿过|退出|退回|开门|关门|停下|起身|坐下|站起|翻开|打开|合上|收起|接过|拿起|取出|放下|搁下|交还|归还|锁上|反锁|驶离|驶过|靠岸|进站|出站|返航|散场|晚饭|早饭|午饭|打烊|收摊).{0,10}|[了过起完好住上下开关灭亮停响走来回进出离])[前后]$/u;
 
@@ -201,21 +207,90 @@ function handover(clauses: readonly string[]): boolean {
   return last === undefined || /^(?:又|再)?[把将][\p{L}\p{N}]{1,14}(?:“[\p{L}\p{N}]{1,8}”)?(?:一起|一块儿?)?(?:夹进|塞进|放进|收入|锁进|装进)[\p{L}\p{N}]{1,12}$/u.test(last);
 }
 
+function stripQuotedSpans(text: string): string {
+  // 仅剥离成对闭合的引语内容；引号未闭合时退回整句原文，防止截断引语掩盖叙述。
+  const closing = new Map([["“", "”"], ["「", "」"], ["『", "』"], ["‘", "’"], ['"', '"']]);
+  const stack: string[] = [];
+  let result = "";
+  let segmentStart = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (stack.length > 0 && ch === stack.at(-1)) {
+      stack.pop();
+      if (stack.length === 0) segmentStart = i + 1;
+      continue;
+    }
+    const end = closing.get(ch);
+    if (end !== undefined) {
+      if (stack.length === 0) result += text.slice(segmentStart, i);
+      stack.push(end);
+    }
+  }
+  if (stack.length > 0) return text;
+  result += text.slice(segmentStart);
+  return result;
+}
+
+function extractPerceptionActor(subject: string): { readonly actor: string; readonly exclusive: boolean } {
+  const clauseSubject = subject.slice(Math.max(subject.lastIndexOf("，"), subject.lastIndexOf(",")) + 1).trim();
+  const actor = clauseSubject.replace(/^(?:只有|唯有|仅有|唯独|仅)/u, "").replace(/(?:独自|一人|一个人|才)+$/u, "");
+  const exclusive = actor !== clauseSubject ||
+    /(?:^|[，,])(?:只有|唯有|仅有|唯独|仅)|(?:独自|一人|一个人)(?:$|[，,])/u.test(subject);
+  return { actor, exclusive };
+}
+
+/** 同一有限视角下，拦截明确归属他人或因别名冲突无法归属本人的排他感知。 */
+export function hasForeignExclusivePerception(text: string, viewerNames: readonly string[]): boolean {
+  const narration = stripQuotedSpans(text.trim());
+  let segmentStart = 0;
+  for (const match of narration.matchAll(perceptionGlobal)) {
+    const { actor, exclusive } = extractPerceptionActor(narration.slice(segmentStart, match.index));
+    if (exclusive && !viewerNames.includes(actor)) return true;
+    segmentStart = match.index + match[0].length;
+  }
+  for (const match of narration.matchAll(exclusiveRecipient)) {
+    const recipient = match[1]!;
+    if (!viewerNames.includes(recipient)) return true;
+  }
+  return false;
+}
+
+/** 无卡且未限视角的普通正式前文准入：承接跨题材客观陈述，但绝不把裸缺省等价全知。 */
+export function isCardlessContinuableStatement(text: string): boolean {
+  const sentence = text.trim();
+  if (sentence.length === 0) return false;
+  if (privateAudio.test(sentence)) return false;
+  if (postedHeading.test(sentence)) return postedMeasurements(sentence);
+  if (mental.test(sentence) || concealed.test(sentence)) return false;
+  const narration = stripQuotedSpans(sentence).trim();
+  if (narration.length === 0) return true;
+  if (/[？?]/u.test(narration)) return false;
+  const narrationForMental = narration.replace(/[：:]/gu, "，").replace(/[，,。！？!?；;\s]+$/u, "");
+  if (narrationMental.test(narrationForMental) || narrationConcealed.test(narration) || omniscientClaim.test(narration)) {
+    return false;
+  }
+  const clauses = narrationForMental.split(/[，,；;]/u).map((part) => part.trim()).filter(Boolean);
+  if (clauses.some((part) => /可能/u.test(part) && !measuredInterval.test(part))) return false;
+  const sense = perception.exec(narration);
+  if (sense !== null) {
+    const { exclusive } = extractPerceptionActor(narration.slice(0, sense.index));
+    if (exclusive || perception.test(narration.slice(sense.index + sense[0].length))) return false;
+    return /^.{1,12}听[见到][一二三四五六七八九十几两数0-9]+声[\p{L}]{1,5}[。！？!?.]?$/u.test(narration);
+  }
+  return true;
+}
+
 /** 计划中的可见动作与正式前文分开判断。前文中个人感知只对明确的感知者开放。 */
 export function isObservableAction(text: string, viewer?: { readonly names: readonly string[]; readonly limited: boolean }): boolean {
   const sentence = text.trim();
-  if (mental.test(sentence) || concealed.test(sentence)) return false;
-  if (/(?:耳机|耳麦|听筒|耳塞).{0,8}(?:传来|响起|响了)/u.test(sentence)) return false;
+  if (mental.test(sentence) || concealed.test(sentence) || inferredIntent.test(sentence)) return false;
+  if (privateAudio.test(sentence)) return false;
   if (postedHeading.test(sentence)) return postedMeasurements(sentence);
   const sense = perception.exec(sentence);
   if (sense !== null) {
-    const subject = sentence.slice(0, sense.index);
-    const clauseSubject = subject.slice(Math.max(subject.lastIndexOf("，"), subject.lastIndexOf(",")) + 1).trim();
-    const actor = clauseSubject.replace(/^(?:只有|唯有|仅有|唯独|仅)/u, "").replace(/(?:独自|一人|一个人|才)+$/u, "");
-    const exclusive = actor !== clauseSubject ||
-      /(?:^|[，,])(?:只有|唯有|仅有|唯独|仅)|(?:独自|一人|一个人)(?:$|[，,])/u.test(subject);
+    const { actor, exclusive } = extractPerceptionActor(sentence.slice(0, sense.index));
     if (viewer !== undefined) {
-      const ambient = !viewer.limited && !exclusive && /^.{1,12}听[见到][一二三四五六七八九十几两数0-9]+声[\p{L}]{1,5}[。！？!?.]?$/u.test(sentence);
+      const ambient = !viewer.limited && !exclusive && ambientSound.test(sentence);
       if (!ambient && !viewer.names.includes(actor)) return false;
       if (perception.test(sentence.slice(sense.index + sense[0].length))) return false;
     } else if (exclusive) return false;

@@ -1,0 +1,273 @@
+/* 章头元数据胶囊与文件属性浮层（纸墨日夜 token，高于全局样式特异度避免被后续 styles.css 覆盖）。 */
+.chapter-editor-header.chapter-header-enhanced {
+  gap: 8px;
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-meta-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 10px;
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-volume-tag {
+  color: var(--ink-3);
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-hair);
+  background: var(--surface-subtle);
+  color: var(--ink-2);
+  font-size: var(--type-xs);
+  line-height: 1.5;
+  letter-spacing: 0.01em;
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-meta-pill-style {
+  border-color: color-mix(in srgb, var(--reference) 26%, var(--line-hair));
+  background: var(--reference-soft);
+  color: var(--reference);
+}
+
+/* 初始本地原稿低对比静默展示，不伪称已获耐久保存回执。 */
+.chapter-editor-header.chapter-header-enhanced .chapter-actions .save-status[data-state="disk"] {
+  color: var(--ink-3);
+  opacity: 0.72;
+  font-weight: 400;
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-file-popover {
+  position: relative;
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-attr-trigger {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--line-hair);
+  background: transparent;
+  color: var(--ink-3);
+  font-size: var(--type-xs);
+  font-weight: 500;
+  user-select: none;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-attr-trigger::-webkit-details-marker {
+  display: none;
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-attr-trigger:hover {
+  color: var(--ink-1);
+  background: var(--bg-hover);
+  border-color: var(--line-bezel);
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-file-popover[open] > .chapter-attr-trigger {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-attr-card {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 25;
+  width: min(360px, 84vw);
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line-bezel);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-popover);
+  color: var(--ink-1);
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-attr-grid {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 12px;
+  margin: 0;
+  align-items: baseline;
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-attr-grid dt {
+  font-size: var(--type-xs);
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-attr-grid dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-attr-text {
+  font-size: var(--type-sm);
+  color: var(--ink-1);
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-tool-btn {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 9px;
+  font-size: var(--type-xs);
+  color: var(--ink-2);
+  border-color: var(--line-hair);
+  white-space: nowrap;
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-tool-btn:hover:not(:disabled) {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-copy-toast {
+  font-size: var(--type-xs);
+  color: var(--reference);
+  text-align: right;
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-copy-warn {
+  color: var(--warn);
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-snap-card {
+  width: min(380px, 86vw);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-snap-create {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-snap-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  min-height: 30px;
+  font-size: var(--type-xs);
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-snap-empty {
+  margin: 0;
+  font-size: var(--type-xs);
+  color: var(--ink-3);
+  line-height: 1.5;
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-snap-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 196px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-snap-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--line-hair);
+  background: var(--surface-subtle);
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-snap-item[data-active="true"] {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--accent-soft);
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-snap-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  background: transparent;
+  border: 0;
+  color: var(--ink-1);
+  text-align: left;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-snap-name {
+  font-size: var(--type-xs);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-snap-meta {
+  font-size: var(--type-xs);
+  color: var(--ink-3);
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-snap-del {
+  min-width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  color: var(--ink-3);
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-snap-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-hair);
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-snap-preview-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--type-xs);
+  color: var(--ink-2);
+}
+
+.chapter-editor-header.chapter-header-enhanced .chapter-snap-excerpt {
+  margin: 0;
+  max-height: 112px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--line-hair);
+  color: var(--ink-2);
+  font-family: var(--font-prose-serif);
+  font-size: var(--type-xs);
+  line-height: 1.6;
+  white-space: pre-wrap;
+}

@@ -40,8 +40,30 @@ export function installM12MainProbe({ electron, record, controlDir, controlUrl }
     window.on("close", () => record({ kind: "m12_window_close_event", id: window.id }));
     window.on("closed", () => record({ kind: "m12_window_closed", id: window.id }));
   });
+  let quitting = false;
+  let pendingRecoverTimer = null;
+  const clearPendingRecover = () => {
+    if (pendingRecoverTimer !== null) {
+      clearTimeout(pendingRecoverTimer);
+      pendingRecoverTimer = null;
+    }
+  };
+  const isSingleAliveWritingWindow = (expected = null) => {
+    const alive = BrowserWindow.getAllWindows().filter((item) => !item.isDestroyed());
+    if (alive.length !== 1) return null;
+    const target = alive[0];
+    if (expected !== null && target !== expected) return null;
+    if (target.webContents.isDestroyed()) return null;
+    const page = URL.parse(target.webContents.getURL());
+    return page?.protocol === "file:" && page.pathname.endsWith("/renderer/index.html") ? target : null;
+  };
+
   app.on("before-quit", () => record({ kind: "m12_before_quit" }));
-  app.on("will-quit", () => record({ kind: "m12_will_quit" }));
+  app.on("will-quit", () => {
+    quitting = true;
+    clearPendingRecover();
+    record({ kind: "m12_will_quit" });
+  });
   app.on("quit", (_event, code) => record({ kind: "m12_quit", code }));
 
   const exportFile = path.join(controlDir, "export-destination.json");
@@ -60,17 +82,52 @@ export function installM12MainProbe({ electron, record, controlDir, controlUrl }
     fs.unlinkSync(commandFile);
     record({ kind: "m12_window_command", command });
     if (command === "quit") {
+      clearPendingRecover();
       app.quit();
+      return;
+    }
+    if (command === "recover-focus") {
+      clearPendingRecover();
+      // 仅在确认只有一个存活写作窗口时通过真实 hide→show 重新置前，避免干扰任何副窗。
+      const target = isSingleAliveWritingWindow();
+      if (target === null) return;
+      const wasVisible = target.isVisible();
+      const restore = () => {
+        pendingRecoverTimer = null;
+        if (quitting || target.isDestroyed() || target.webContents.isDestroyed()) return;
+        if (isSingleAliveWritingWindow(target) === null) {
+          // 若等待恢复期间出现了副窗，仅恢复刚隐藏的写作窗可见性，不抢走副窗焦点。
+          if (!target.isVisible()) target.showInactive();
+          return;
+        }
+        app.focus({ steal: true });
+        target.show();
+        target.focus();
+        target.webContents.focus();
+        record({ kind: "m12_window_focus_recover", id: target.id, wasVisible });
+      };
+      if (wasVisible) {
+        target.hide();
+        pendingRecoverTimer = setTimeout(restore, 60);
+        pendingRecoverTimer.unref();
+      } else {
+        restore();
+      }
       return;
     }
     const [window] = BrowserWindow.getAllWindows();
     if (command.kind === "size") {
       window.setSize(command.width, command.height);
       record({ kind: "studio_window_size", frame: window.getSize(), content: window.getContentSize() });
-    } else if (command === "close") window.close();
-    // 单窗口下 macOS 可能马上把焦点交还原窗口。外改期间让真实窗口保持隐藏。
-    else if (command === "blur") window.hide();
-    else if (command === "focus") {
+    } else if (command === "close") {
+      clearPendingRecover();
+      window.close();
+    } else if (command === "blur") {
+      // 单窗口下 macOS 可能马上把焦点交还原窗口。外改期间让真实窗口保持隐藏。
+      clearPendingRecover();
+      window.hide();
+    } else if (command === "focus") {
+      clearPendingRecover();
       app.focus({ steal: true });
       if (!window.isVisible()) window.show();
       window.focus();

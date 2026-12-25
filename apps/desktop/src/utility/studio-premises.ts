@@ -70,15 +70,21 @@ export function withdrawnParts(before: readonly AuthorPremise[], after: readonly
   return [...invalid].filter((part) => !after.some((entry) => entry.text.includes(part)));
 }
 
-export function currentPremises(lines: readonly AuthorPremise[], lookup: (id: string) => StudioTopic, frozen: boolean) {
+/** 讨论和决定按当前版本取值。只继承叙述方式时，不展开同条指令里的其他分句。 */
+export function currentPremises(lines: readonly AuthorPremise[], lookup: (id: string) => StudioTopic, narrationOnly: boolean) {
   const byMessage = new Map<string, AuthorPremise>();
   let changed = false;
   for (const source of lines) {
     const message = lookup(source.topicId).messages.find((item) => item.id === source.messageId && item.role === "author");
     if (message === undefined) throw new StudioError("VERSION_CHANGED", "找不到前提所指的作者原话，请重新选择来源。");
-    if (message.premiseEdit !== undefined || !isUnchangedDerivedPremise(source, message, frozen)) changed = true;
+    if (message.premiseEdit !== undefined || !isUnchangedDerivedPremise(source, message, narrationOnly)) changed = true;
     if (message.premiseEdit === null) continue;
-    const text = !frozen && message.premiseEdit !== undefined ? message.premiseEdit : source.text;
+    let text = message.premiseEdit ?? source.text;
+    if (narrationOnly && message.premiseEdit !== undefined) {
+      const clauses = narrationClauses({ ...source, text });
+      if (clauses.length !== 1) continue;
+      text = clauses[0]!.text;
+    }
     const previous = byMessage.get(source.messageId);
     if (previous !== undefined && previous.text !== text) throw new StudioError("NEEDS_REVIEW", `同一前提存在两种写法，请在方向栏核对：${text}`);
     byMessage.set(source.messageId, { ...source, text });
@@ -159,14 +165,14 @@ export function deriveFollowupPremise(text: string): string {
     .join("");
 }
 
-/** 仅当与原文一致，或等于首轮剥离元指令/追问提取陈述/续章冻结人称的正常派生结果时，视为未改撤。 */
-function isUnchangedDerivedPremise(source: AuthorPremise, message: StudioMessage, frozen: boolean): boolean {
+/** 仅当与原文一致，或等于首轮剥离元指令/追问提取陈述/续章提取人称的正常派生结果时，视为未改撤。 */
+function isUnchangedDerivedPremise(source: AuthorPremise, message: StudioMessage, narrationOnly: boolean): boolean {
   if (source.text === message.text) return true;
   if (source.text.trim() === "") return false;
   if (source.text === deriveInitialPremise(message.text) || source.text === deriveFollowupPremise(message.text)) {
     return true;
   }
-  return frozen && narrationClauses({ topicId: source.topicId, messageId: message.id, text: message.text })
+  return narrationOnly && narrationClauses({ topicId: source.topicId, messageId: message.id, text: message.text })
     .some((item) => item.text === source.text);
 }
 

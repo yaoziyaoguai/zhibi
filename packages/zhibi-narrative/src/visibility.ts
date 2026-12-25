@@ -11,7 +11,24 @@ import type {
 
 interface Protection {
   readonly literals: Map<string, NarrativeDiagnostic>;
-  readonly ranges: Map<string, { readonly range: TextRange; readonly diagnostic: NarrativeDiagnostic }[]>;
+  readonly ranges: Map<string, { readonly range: TextRange; readonly diagnostic: NarrativeDiagnostic; readonly privateNote?: true }[]>;
+}
+
+const PRIVATE_NOTE_LINE_RE = /^[ \t]*%%[^\r\n]*/gmu;
+const PRIVATE_NOTE_LINE_STRIP_RE = /^[ \t]*%%[^\r\n]*(?:\r?\n|$)/gmu;
+
+export function privateNoteRanges(body: string): readonly TextRange[] {
+  const ranges: TextRange[] = [];
+  for (const match of body.matchAll(PRIVATE_NOTE_LINE_RE)) {
+    if (match[0].length > 0) {
+      ranges.push({ fromU16: match.index, toU16: match.index + match[0].length });
+    }
+  }
+  return ranges;
+}
+
+export function stripPrivateNoteLines(text: string): string {
+  return text.replace(PRIVATE_NOTE_LINE_STRIP_RE, "");
 }
 
 type Visibility = { readonly kind: "blocked"; readonly diagnostics: readonly NarrativeDiagnostic[] } | {
@@ -23,7 +40,7 @@ type Visibility = { readonly kind: "blocked"; readonly diagnostics: readonly Nar
   readonly diagnostics: readonly NarrativeDiagnostic[];
 };
 
-const normalized = (text: string): string => text.normalize("NFC").toLowerCase().replace(/[\p{White_Space}\p{P}\p{Cf}]+/gu, "");
+export const normalized = (text: string): string => text.normalize("NFC").toLowerCase().replace(/[\p{White_Space}\p{P}\p{Cf}]+/gu, "");
 
 function protectLiteral(protection: Protection, text: string, diagnostic: NarrativeDiagnostic): void {
   const key = normalized(text);
@@ -50,8 +67,48 @@ export function protectedFragment(protection: Protection, text: string): Narrati
   }
 }
 
-export function protectedRange(protection: Protection, chapterId: string, range: TextRange): NarrativeDiagnostic | undefined {
-  return protection.ranges.get(chapterId)?.find((item) => overlaps(item.range, range))?.diagnostic;
+const CALL_ID_PREFIXES = new Set(["call", "tool", "find", "func", "function", "item", "turn", "query", "source", "search", "toolu"]);
+
+export function toolTokens(id: string): string[] {
+  return id.split(/[_\-\s/|:.]+/u).map(normalized)
+    .filter((token) => token.length >= 4 && !/^\d+$/u.test(token) && !CALL_ID_PREFIXES.has(token));
+}
+
+/** 仅检查工具参数的字面边界。命中原句仍要单独按其来源、视角和时点核对。 */
+export function toolLiteralBlocked(
+  protection: Protection, query: string, isPublic: (key: string) => boolean,
+): boolean {
+  if (protectedText(protection, query) !== undefined) return true;
+  const whole = normalized(query);
+  const parts = [whole, ...query.split(/[\p{White_Space}\p{P}|]+/u).map(normalized)];
+  for (const literal of protection.literals.keys()) {
+    if (parts.some((part) => part.length >= 2 && literal.includes(part) && !isPublic(part))) return true;
+    // 防止将受限摘句接在其他关键词后绕过分词。
+    if (overlapBlocked(whole, literal, isPublic)) return true;
+  }
+  return false;
+}
+
+export function overlapBlocked(query: string, source: string, isPublic: (key: string) => boolean): boolean {
+  const chars = Array.from(query);
+  for (let start = 0; start + 4 <= chars.length; start++) {
+    let part = chars.slice(start, start + 4).join("");
+    if (!source.includes(part)) continue;
+    for (let end = start + 4; end < chars.length && source.includes(part + chars[end]!); end++) part += chars[end]!;
+    if (!isPublic(part)) return true;
+  }
+  return false;
+}
+
+export function protectedRange(
+  protection: Protection,
+  chapterId: string,
+  range: TextRange,
+  options?: { readonly ignorePrivateNotes?: boolean },
+): NarrativeDiagnostic | undefined {
+  return protection.ranges.get(chapterId)?.find((item) =>
+    !(options?.ignorePrivateNotes && item.privateNote) && overlaps(item.range, range),
+  )?.diagnostic;
 }
 
 function pointQuote(point: BookPoint | null | undefined): BookQuoteRef | null {
@@ -223,9 +280,55 @@ export function visibility(snapshot: NarrativeSnapshot, target: NarrativeTarget)
   if ("code" in location) return { kind: "blocked", diagnostics: [location] };
   const diagnostics: NarrativeDiagnostic[] = [];
   const protection = protectNotes(snapshot.privateNotes ?? []);
+  const knownPublicTerms = new Set<string>();
+  for (const entity of snapshot.entities) {
+    if (typeof entity.name === "string") {
+      const key = normalized(entity.name);
+      if (key.length > 0) knownPublicTerms.add(key);
+    }
+    if (Array.isArray(entity.aliases)) {
+      for (const alias of entity.aliases) {
+        if (typeof alias === "string") {
+          const key = normalized(alias);
+          if (key.length > 0) knownPublicTerms.add(key);
+        }
+      }
+    }
+  }
+  for (const chapter of snapshot.chapters) {
+    if ("title" in chapter && typeof chapter.title === "string") {
+      const key = normalized(chapter.title);
+      if (key.length > 0) knownPublicTerms.add(key);
+    }
+  }
   for (const chapter of snapshot.chapters) {
     if (chapter.note !== undefined && chapter.note !== null) {
       protectLiteral(protection, chapter.note, { code: "locked-material", chapterId: chapter.id });
+    }
+    const noteRanges = privateNoteRanges(chapter.body);
+    if (noteRanges.length > 0) {
+      const list = protection.ranges.get(chapter.id) ?? [];
+      for (const range of noteRanges) {
+        const diagnostic: NarrativeDiagnostic = { code: "locked-material", chapterId: chapter.id, range };
+        list.push({ range, diagnostic, privateNote: true });
+        const rawLine = slice(chapter.body, range);
+        const payload = rawLine.replace(/^[ \t]*%%[ \t]*/u, "").trim();
+        if (payload.length > 0) {
+          // 仅对长度足够且不是公开人名/别名/章名的实质备忘或其分句加入字面量黑名单，
+          // 防止“%% 崔掌柜”这类短书签被去掉标点后误杀全书正常人名；该行本身仍由 ranges 硬隔离。
+          const payloadKey = normalized(payload);
+          if (payloadKey.length >= 6 && !knownPublicTerms.has(payloadKey)) {
+            protectLiteral(protection, payload, diagnostic);
+          }
+          for (const clause of payload.split(/[，,。！？!?；;：:\s]+/u)) {
+            const clauseKey = normalized(clause);
+            if (clauseKey.length >= 6 && !knownPublicTerms.has(clauseKey)) {
+              protectLiteral(protection, clause, diagnostic);
+            }
+          }
+        }
+      }
+      protection.ranges.set(chapter.id, list);
     }
   }
 
@@ -305,15 +408,20 @@ export function viewAt(snapshot: NarrativeSnapshot, target: NarrativeTarget): Vi
   return { kind: "ready", reading, world, pov, facts: view.facts, diagnostics: view.diagnostics };
 }
 
-export function selectionBoundaries(snapshot: NarrativeSnapshot, selection: TextRange & { readonly chapterId: string }): SelectionResult {
+export function selectionBoundaries(
+  snapshot: NarrativeSnapshot,
+  selection: TextRange & { readonly chapterId: string },
+  options?: { readonly allowMaskedNotes?: boolean },
+): SelectionResult {
   const book = locateBook(snapshot);
-  return partitionSelection(book, snapshot, selection);
+  return partitionSelection(book, snapshot, selection, options);
 }
 
 export function partitionSelection(
   book: BookLocations,
   snapshot: NarrativeSnapshot,
   { chapterId, fromU16, toU16 }: TextRange & { readonly chapterId: string },
+  options?: { readonly allowMaskedNotes?: boolean },
 ): SelectionResult {
   const chapter = orderedChapter(book, chapterId);
   if (chapter === undefined) return { kind: "blocked", diagnostics: [{ code: "target-unavailable", chapterId }] };
@@ -336,12 +444,28 @@ export function partitionSelection(
       cuts.add(range.toU16);
     }
   }
-  const segments: TextRange[] = [];
+  const noteRanges = !options?.allowMaskedNotes ? privateNoteRanges(chapter.document.body) : [];
+  if (noteRanges.length > 0) {
+    for (const nr of noteRanges) {
+      cuts.add(nr.fromU16);
+      cuts.add(nr.toU16);
+      if (chapter.document.body[nr.toU16] === "\n") cuts.add(nr.toU16 + 1);
+    }
+  }
+  const rawSegments: TextRange[] = [];
   let start = fromU16;
   for (const cut of [...cuts].filter((offset) => fromU16 < offset && offset < toU16).sort((a, b) => a - b)) {
-    segments.push({ fromU16: start, toU16: cut });
+    rawSegments.push({ fromU16: start, toU16: cut });
     start = cut;
   }
-  segments.push({ fromU16: start, toU16 });
+  rawSegments.push({ fromU16: start, toU16 });
+  const segments = noteRanges.length === 0
+    ? rawSegments
+    : rawSegments.filter((seg) =>
+        !noteRanges.some((nr) => overlaps(nr, seg)) && slice(chapter.document.body, seg).trim().length > 0,
+      );
+  if (noteRanges.length > 0 && segments.length === 0) {
+    return { kind: "blocked", diagnostics: [{ code: "locked-material", chapterId, range: { fromU16, toU16 } }] };
+  }
   return { kind: "ready", segments, diagnostics: [] };
 }

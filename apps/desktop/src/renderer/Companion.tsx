@@ -123,16 +123,16 @@ export function CompanionHeader({ task, session, busy, reading, hasSelection, pr
   const materialNote = companionMaterialStatus({ snapshot, changed, previewMaterials, action, previewBlocked });
   return <header className="companion-head" data-testid="companion-header">
     <div className="companion-title">
-      <h2><InkIcon name="quill" size={17} />伴写</h2>
+      <h2><InkIcon name="sparkle" size={16} />AI 伴写</h2>
       <div className="companion-title-actions">
         <button className="zstudio-link companion-expand" type="button" data-testid="companion-expand" onClick={onExpand}>
-          <InkIcon name="focus" size={13} />展开工作台</button>
-        <button className="btn btn-ghost companion-close" type="button" data-testid="studio-close" aria-label="收起伴写，回到书稿" title="收起伴写 (Esc)" onClick={onClose}>
+          <InkIcon name="focus" size={13} />宽屏</button>
+        <button className="btn btn-ghost companion-close" type="button" data-testid="studio-close" aria-label="收起 AI 助手，回到书稿" title="收起 AI 助手 (Esc)" onClick={onClose}>
           <span className="companion-back">回书稿</span><InkIcon name="close" size={15} /></button>
       </div>
     </div>
-    <nav className="companion-tabs" aria-label="伴写操作">
-      {(["discuss", "revise", "review"] as const).map((key) =>
+    <nav className="companion-tabs" aria-label="AI 助手操作">
+      {(["revise", "discuss", "review"] as const).map((key) =>
         <button key={key} type="button" disabled={busy || key === "revise" && !snapshot.span}
           aria-pressed={action === key && !reference} data-testid={"companion-" + key}
           onClick={() => onChoose(key)}>{labels[key]}</button>)}
@@ -140,11 +140,11 @@ export function CompanionHeader({ task, session, busy, reading, hasSelection, pr
     </nav>
     <div className="companion-source" data-changed={changed}>
       <div className="companion-source-head">
-        <span className="companion-source-kicker">{changed ? "正文已变 · 原快照" : snapshot.span ? "本次选区" : "本次章节"}</span>
+        <span className="companion-source-kicker">{changed ? "正文已变 · 原快照" : snapshot.span ? "已选片段" : "当前章节"}</span>
         <strong title={snapshot.title}>{snapshot.title}</strong>
         {!reading && <button className="zstudio-link companion-retake" type="button" data-testid="companion-retake"
           disabled={busy || !hasSelection && snapshot.span !== null} title="先在正文中选中一段，再更新本次范围"
-          onClick={onRetake}>{hasSelection ? "更新选区" : snapshot.span ? "重新圈选" : "更新本章"}</button>}
+          onClick={onRetake}>{hasSelection ? "同步选区" : snapshot.span ? "重选" : "同步本章"}</button>}
       </div>
       <p className="companion-source-note" data-testid="companion-material-status">{materialNote}</p>
       {snapshot.span && <blockquote data-testid="companion-anchor" title={snapshot.span.quote}>{snapshot.span.quote}</blockquote>}

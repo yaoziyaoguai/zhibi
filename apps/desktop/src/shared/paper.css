@@ -1,47 +1,72 @@
-/* 两个窗口共用语义色，独立档案窗不读写作窗口的存储。 */
+/* 两个窗口共用语义色、现代圆角与六档字号标尺，独立档案窗不读写作窗口的存储。 */
 :root {
-  color-scheme: dark;
-  --bg-void: light-dark(#e7e3da, #0e1012);
-  --bg-rail: light-dark(#eeeae1, #131619);
-  --bg-studio: light-dark(#f4f1e9, #161a1d);
-  --bg-stage: light-dark(#fcfaf5, #1b1f23);
-  --bg-elevated: light-dark(#fffefb, #23282d);
-  --surface-subtle: light-dark(#f2eee5, #181c20);
-  --bg-hover: light-dark(#2c261d0d, #f5f0e80d);
-  --line-hair: light-dark(#3b312418, #f2ede614);
-  --line-bezel: light-dark(#3b312430, #f2ede629);
-  --line-focus: light-dark(#8a4b16, #dfa96a);
-  --ink-prose: light-dark(#24211c, #e4dfd6);
-  --ink-1: light-dark(#1c1a16, #f1eee8);
-  --ink-2: light-dark(#524d45, #b7bec6);
-  --ink-3: light-dark(#6a6359, #969fa9);
+  color-scheme: light dark;
+  --bg-void: light-dark(#f2f4f8, #0b0d12);
+  --bg-rail: light-dark(#f7f8fb, #10131a);
+  --bg-studio: light-dark(#fafafd, #131720);
+  --bg-stage: light-dark(#ffffff, #161a24);
+  --bg-elevated: light-dark(#ffffff, #1c212e);
+  --surface-subtle: light-dark(#eef0f6, #181d28);
+  --bg-hover: light-dark(rgba(15, 23, 42, 0.045), rgba(255, 255, 255, 0.055));
+  --line-hair: light-dark(rgba(15, 23, 42, 0.075), rgba(255, 255, 255, 0.075));
+  --line-bezel: light-dark(rgba(15, 23, 42, 0.13), rgba(255, 255, 255, 0.14));
+  --line-focus: light-dark(#5b5bd6, #818cf8);
+  --ink-prose: light-dark(#1e293b, #e5e7eb);
+  --ink-1: light-dark(#0f172a, #f3f4f6);
+  --ink-2: light-dark(#475569, #9ca3af);
+  --ink-3: light-dark(#64748b, #8b95a5);
   --ink-muted: var(--ink-3);
-  --accent: light-dark(#8a4b16, #dfa96a);
-  --accent-hover: light-dark(#733d10, #ecc089);
-  --accent-ink: light-dark(#fffefb, #17120c);
-  --accent-soft: light-dark(#8a4b161c, #dfa96a1f);
+  --accent: light-dark(#5b5bd6, #7c82ff);
+  --accent-hover: light-dark(#4c4cc4, #9398ff);
+  --accent-ink: light-dark(#ffffff, #0b0d12);
+  --accent-soft: light-dark(rgba(91, 91, 214, 0.1), rgba(124, 130, 255, 0.16));
   --bg-active: var(--accent-soft);
-  --seal: light-dark(#b84438, #c95447);
-  --seal-soft: light-dark(#b844381a, #c9544722);
-  --reference: light-dark(#1e6362, #86c7c0);
-  --reference-soft: light-dark(#1e636214, #86c7c017);
-  --signal-conflict: light-dark(#a62c40, #f58a96);
-  --signal-conflict-soft: light-dark(#a62c4014, #f58a961c);
-  --signal-warn: light-dark(#8c4c0e, #f2ba6d);
-  --signal-warn-soft: light-dark(#8c4c0e14, #f2ba6d1a);
-  --signal-ok: light-dark(#1a694c, #79d2a2);
-  --signal-ok-soft: light-dark(#1a694c14, #79d2a21c);
-  --backdrop: light-dark(#241d153d, #07090b6b);
-  --shadow-soft: 0 2px 10px light-dark(#241b0f10, #00000047), 0 1px 2px light-dark(#241b0f0a, #0000002e);
-  --shadow-popover: 0 14px 40px light-dark(#241b0f1f, #0000006b), 0 2px 10px light-dark(#241b0f0f, #00000038);
+  --seal: light-dark(#e11d48, #fb7185);
+  --seal-soft: light-dark(rgba(225, 29, 72, 0.1), rgba(251, 113, 133, 0.15));
+  --reference: light-dark(#0d9488, #2dd4bf);
+  --reference-soft: light-dark(rgba(13, 148, 136, 0.1), rgba(45, 212, 191, 0.14));
+  --signal-conflict: light-dark(#e11d48, #fb7185);
+  --signal-conflict-soft: light-dark(rgba(225, 29, 72, 0.1), rgba(251, 113, 133, 0.15));
+  --signal-warn: light-dark(#d97706, #fbbf24);
+  --signal-warn-soft: light-dark(rgba(217, 119, 6, 0.1), rgba(251, 191, 36, 0.15));
+  --signal-ok: light-dark(#059669, #34d399);
+  --signal-ok-soft: light-dark(rgba(5, 150, 105, 0.1), rgba(52, 211, 153, 0.15));
+  --backdrop: light-dark(rgba(15, 23, 42, 0.28), rgba(5, 7, 11, 0.56));
+  --glass-surface: light-dark(rgba(255, 255, 255, 0.88), rgba(22, 26, 36, 0.88));
+  --paper-bg: var(--bg-stage);
+  --paper-ink: var(--ink-prose);
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-pill: 999px;
+  --shadow-soft: 0 1px 2px light-dark(rgba(15, 23, 42, 0.04), rgba(0, 0, 0, 0.28)),
+    0 4px 12px light-dark(rgba(15, 23, 42, 0.045), rgba(0, 0, 0, 0.26));
+  --shadow-card: 0 2px 6px light-dark(rgba(15, 23, 42, 0.04), rgba(0, 0, 0, 0.32)),
+    0 12px 28px light-dark(rgba(15, 23, 42, 0.06), rgba(0, 0, 0, 0.34));
+  --shadow-popover: 0 16px 44px light-dark(rgba(15, 23, 42, 0.14), rgba(0, 0, 0, 0.56)),
+    0 2px 8px light-dark(rgba(15, 23, 42, 0.06), rgba(0, 0, 0, 0.34));
+  --font-display: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
   --font-title: "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", serif;
-  --font-ui: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif;
+  --font-ui: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --font-reading: var(--font-title);
+  --type-xxs: 11px;
+  --type-xs: 12px;
+  --type-sm: 13px;
+  --type-md: 14px;
+  --type-lg: 16px;
+  --type-xl: 18px;
   --text-size: 18px;
 }
 :root[data-theme="day"] { color-scheme: light; }
+:root[data-theme="night"] { color-scheme: dark; }
 :root[data-theme="system"] { color-scheme: light dark; }
+:root[data-paper="warm"] {
+  --paper-bg: light-dark(#faf6ee, #1a1917);
+  --paper-ink: light-dark(#26221c, #e6e1d6);
+}
 :root[data-typeface="sans"] { --font-reading: var(--font-ui); }
 :root[data-size="16"] { --text-size: 16px; }
 :root[data-size="20"] { --text-size: 20px; }

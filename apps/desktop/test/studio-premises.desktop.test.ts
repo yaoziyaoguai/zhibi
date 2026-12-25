@@ -77,7 +77,7 @@ for (const viewport of viewports) it.runIf(process.platform === "darwin")(`ÂâçÊè
         await instruct(app, text);
         await clickWindow(app, "studio-lenses");
         await clickWindow(app, "studio-lenses-off");
-        await clickWindow(app, "studio-lenses");
+        await clickWindow(app, "studio-hide-panel");
         await submit(session);
         respond(session, postOffice);
       }

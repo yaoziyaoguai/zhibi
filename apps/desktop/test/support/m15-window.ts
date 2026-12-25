@@ -244,7 +244,10 @@ export async function configureProfiles(app: DesktopHarness, returnOnLast = fals
         field('key', ${JSON.stringify(profile.syntheticKey)});
         form.querySelector('${closeAfterSave ? "#profile-return" : "#profile-save"}').click();
         if (form.querySelector('#profile-key').value !== '') throw new Error('提交后未清空输入框');
-      })()`);
+      })()`).catch((error: unknown) => {
+        // 保存并返回也可能早于 CDP 回包销毁窗口。下方独立核对 Main 关闭、两份档案和两次加密。
+        if (!closeAfterSave || !(error instanceof Error) || error.message !== "CDP Runtime.evaluate: 窗口连接已关闭") throw error;
+      });
       if (closeAfterSave) break;
       await profilePage.waitFor(() => profilePage.evalJs<boolean>(`document.querySelector('#profile-status').dataset.tone === 'success'
         && document.querySelector('#profile-key').value === ''`), "档案保存且已清空凭据");

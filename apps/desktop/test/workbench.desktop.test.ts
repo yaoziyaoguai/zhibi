@@ -63,7 +63,9 @@ for (const size of viewports) {
           expect(measured.adjacent).toBe(true);
           expect(measured.lines).toBeGreaterThanOrEqual(5);
         } else {
-          expect(measured.left).toBe(0);
+          expect(measured.left).toBeGreaterThan(420);
+          expect(measured.width).toBeGreaterThanOrEqual(360);
+          expect(measured.adjacent).toBe(true);
           await click("studio-close");
           await waitBody(app, first);
           await click("studio-resume");
@@ -207,24 +209,41 @@ for (const size of viewports) {
         expect(authorFiles(book)).toEqual(before);
         await screenshot(app, "01-埋伏笔");
         await click("maintenance-apply");
+        await click("nav-threads");
         await app.waitFor(() => exists(app, "studio-thread"), "新伏笔");
+        expect(await app.getTextByTestId("thread-summary")).not.toContain("铜扣是船票的另一半");
+        await click("nav-chapters");
         await click("chapter-item-ch_collar");
         await waitBody(app, second);
         await selectFormal(app, "那枚铜扣");
+        await click("nav-threads");
         await click("thread-summary");
         await click("thread-resolve");
         await click("maintenance-apply");
         await app.waitFor(() => exists(app, "thread-reopen"), "回收完成");
         const resolved = authorFiles(book);
         expect(resolved["outline.yaml"]).not.toBe(before["outline.yaml"]);
+        await click("nav-chapters");
+        async function hoverChapter() {
+          const point = await app.evalJs<{ x: number; y: number }>(`(() => {
+            const rect = document.querySelector('[data-testid=chapter-item-ch_collar]').getBoundingClientRect();
+            return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+          })()`);
+          await app.sendCdp("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
+        }
+        await hoverChapter();
         await click("chapter-up-ch_collar");
         await app.waitFor(() => exists(app, "maintenance-blocked"), "回收不能早于埋下");
         await screenshot(app, "02-时间矛盾");
         await click("maintenance-cancel");
         expect(authorFiles(book)).toEqual(resolved);
+        await click("nav-threads");
+        if (!(await exists(app, "thread-reopen"))) await click("thread-summary");
         await click("thread-reopen");
         await click("maintenance-apply");
         await app.waitFor(() => exists(app, "thread-resolve"), "撤销回收");
+        await click("nav-chapters");
+        await hoverChapter();
         await click("chapter-up-ch_collar");
         await app.waitFor(() => exists(app, "maintenance-apply"), "章序预览");
         await screenshot(app, "03-换序预览");
@@ -238,6 +257,7 @@ for (const size of viewports) {
       await studioWindow(sample, "reopened", async ({ app }) => {
         await openBook(app, sample.book, "ch_collar");
         expect(await app.evalJs("document.querySelector('[data-chapter-id]').dataset.chapterId")).toBe("ch_collar");
+        await clickWindow(app, "nav-threads");
         await clickWindow(app, "thread-summary");
         await clickWindow(app, "studio-thread-source");
         await waitBody(app, first);

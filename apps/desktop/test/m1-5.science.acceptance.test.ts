@@ -271,7 +271,7 @@ function archiveBook(session: StudioSession, identity: { bookId: string; realBoo
 async function disableAssistance(app: DesktopHarness) {
   await clickWindow(app, "studio-lenses");
   await clickWindow(app, "studio-lenses-off");
-  await clickWindow(app, "studio-lenses");
+  await clickWindow(app, "studio-hide-panel");
   expect(await app.evalJs(`document.querySelector('[data-testid=studio-lenses]').dataset.lenses`)).toBe("");
 }
 

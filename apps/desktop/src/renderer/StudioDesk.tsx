@@ -1,11 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, type SetStateAction } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type SetStateAction } from "react";
 import type { BookPovSpec, BookWorkspaceListing, WorkspacePortClient } from "@zhibi/book/client";
 import type { DesktopShellState } from "../shared/shell-contract.js";
 import { suggestLenses, type CreativeLens } from "../shared/creative-lenses.js";
 import { lensNames, StudioLensSettings, StudioPreviewLenses } from "./StudioLenses.js";
 import {
   currentBrief, sameChapter, type DecisionDestination, type ChapterBrief, exactSpan, polishLabels, sameCandidate, targetLabel, type Polish, type CandidateRef, type DecisionRef, type ExactSpan, type OfficialTarget,
-  type ReviewMode, type SceneChoice, type StudioCandidate, type StudioDecision, type StudioIntent, type StudioMessage, type StudioOpinion,
+  type ReviewMode, type SceneChoice, type StudioCandidate, type StudioDecision, type StudioIntent, type StudioMaterial, type StudioMessage, type StudioOpinion,
   type StudioPreview, type StudioRun, type StudioTaskInput, type StudioTopic, type StudioTopicSummary, type WritingTarget,
 } from "../shared/studio-contract.js";
 import { errorMessage } from "./chapter-session.js";
@@ -15,13 +15,29 @@ import { BriefEditor, LocalNote } from "./StudioBrief.js";
 import { PassagePicker, candidateKey, candidateLabel, StudioManuscript, type ComparePair, type ReaderJump, type ReaderPosition } from "./StudioManuscript.js";
 import { Handoff, handoffQuotes, latestMatrixMessage, MaterialList, reviewLabels, StudioDiscussion, StudioOpinions, type DirectionDraft, type StudioSource } from "./StudioNotes.js";
 import { InkIcon } from "./InkIcon.js";
-import { Landscape } from "./BookShelf.js";
 import { formatUsageBrief, formatUsageDetail, RunProgress, StreamReader, type LiveRun } from "./StudioProgress.js";
 import "./studio.css";
 import type { ChapterSession } from "./chapter-session.js";
 import { CompanionHeader, countCompanionMaterials, matchesSnapshot, Replacement, type CompanionAction, type CompanionTask } from "./Companion.js";
-import { applyStarterExample, isStarterExampleText, starterExampleText, type OnboardingEntry } from "./onboarding-state.js";
+import { applyStarterExample, isStarterExampleText, starterExampleText, type OnboardingEntry, type OnboardingEntryIntent } from "./onboarding-state.js";
 import { FirstChapterStudio, resolveFirstChapterStudioStage, type FirstChapterStudioStateInput } from "./FirstChapterStudio.js";
+import { resolveSelectionToolbarFocusIndex, resolveStudioSplitState } from "./studio-layout.js";
+import {
+  assembleStudioTask,
+  buildLivePreviewFingerprint,
+  buildPreviewScopeKey,
+  computeCheckedMaterialKeys,
+  evaluateSendReadiness,
+  formatPreviewCapsule,
+  hasEmptyContinuationNotice,
+  isEmptyContinuationPreview,
+  resolveStudioInstruction,
+  type PreviewSnapshot,
+} from "./studio-preview-state.js";
+import { useStudioLivePreview } from "./useStudioLivePreview.js";
+import { loadModelRouting, resolveRoutedProfileId, saveModelRouting, type ModelRoutingPreference } from "./model-routing.js";
+import type { ChapterCritiqueAnchor } from "./ChapterEditor.js";
+import "./editor-flow.css";
 
 type Scope = "append" | "chapter" | "selection" | "cursor";
 type Entrance = "draft" | "discuss";
@@ -50,6 +66,7 @@ interface Props {
   readonly maintenanceEpoch: number;
   readonly onPlant: () => void;
   readonly onDockChange: (target: OfficialTarget | null) => void;
+  readonly onSplitChange?: (split: boolean) => void;
   readonly visible: boolean;
   readonly onShow: () => void;
   readonly onClose: () => void;
@@ -62,10 +79,13 @@ interface Props {
   readonly factClient: WorkspacePortClient;
   readonly onFactSaved: () => void;
   readonly onQuickCreateChapter?: (volumeId: string, title?: string, currentIdea?: string) => void;
-  readonly launchRequest?: { readonly id: string; readonly source?: StudioSource; readonly instruction?: string; readonly matrix?: boolean; readonly revise?: boolean };
+  readonly launchRequest?: { readonly id: string; readonly source?: StudioSource; readonly instruction?: string; readonly matrix?: boolean; readonly revise?: boolean; readonly inlineMode?: "selection" | "cursor"; readonly polish?: Polish };
+  readonly onCritiqueAnchorsChange?: (anchors: readonly ChapterCritiqueAnchor[]) => void;
+  readonly focusOpinionRequest?: { readonly id: string; readonly opinionId: string };
   readonly onboardingEntry?: OnboardingEntry;
   readonly showStarterExample?: boolean;
   readonly firstChapterIdea?: string;
+  readonly firstChapterIntent?: OnboardingEntryIntent;
   readonly onExitFirstChapter?: () => void;
 }
 
@@ -81,8 +101,36 @@ interface EditBuffer {
   readonly saving: boolean;
 }
 
-const intents = { draft: "写成整章", discuss: "聊一个主题", revise: "返修选区", review: "审稿" };
+const intents = { draft: "写成整章", discuss: "剧情讨论", revise: "返修选区", review: "审稿" };
 const outcomes = { running: "进行中", failed: "未完成", cancelled: "已停止", completed: "已完成" };
+
+export function matchMentionAtCursor(
+  value: string,
+  cursor: number,
+): { readonly start: number; readonly end: number; readonly query: string } | null {
+  const before = value.slice(0, cursor);
+  // 限制 @ 必须位于行首或空白/中文标点后，防止邮箱（如 test@example.com）误触。
+  const match = /(?:^|[\s，,。！？!?；;：:（(“‘「『《])@([\p{L}\p{N}_-]{0,16})$/u.exec(before);
+  if (!match) return null;
+  const query = match[1] ?? "";
+  return { start: cursor - 1 - query.length, end: cursor, query };
+}
+
+function mergeRemovedMaterials(
+  omitted: readonly string[],
+  ...sources: readonly (readonly StudioMaterial[] | undefined)[]
+): readonly StudioMaterial[] {
+  if (omitted.length === 0) return [];
+  const omittedSet = new Set(omitted);
+  const byKey = new Map<string, StudioMaterial>();
+  for (const list of sources) {
+    if (list === undefined) continue;
+    for (const item of list) {
+      if (omittedSet.has(item.key) && !byKey.has(item.key)) byKey.set(item.key, item);
+    }
+  }
+  return [...byKey.values()];
+}
 
 function sameDestination(a: WritingTarget, b: WritingTarget): boolean {
   if (a.kind === "append" && b.kind === "append") {
@@ -437,8 +485,8 @@ export function resolveMatrixNavigation(input: MatrixNavigationInput): MatrixNav
   return { kind: "enter-matrix", ensureScope: true, clearInstruction: false };
 }
 
-export function StudioDesk({ client, listing, profiles, profileStates, profilesCorrupt, chapterId, hasSelection, session, onDockChange, onPlant, maintenanceEpoch, visible, onShow, onClose, captureTarget, onAdopt,
-  onReadChapter, onFocusBody, onOpenSource, onConfigure, factClient, onFactSaved, onQuickCreateChapter, launchRequest, onboardingEntry, showStarterExample, firstChapterIdea, onExitFirstChapter }: Props) {
+export function StudioDesk({ client, listing, profiles, profileStates, profilesCorrupt, chapterId, hasSelection, session, onDockChange, onSplitChange, onPlant, maintenanceEpoch, visible, onShow, onClose, captureTarget, onAdopt,
+  onReadChapter, onFocusBody, onOpenSource, onConfigure, factClient, onFactSaved, onQuickCreateChapter, launchRequest, onCritiqueAnchorsChange, focusOpinionRequest, onboardingEntry, showStarterExample, firstChapterIdea, firstChapterIntent, onExitFirstChapter }: Props) {
   const chapter = listing.chapters.find((item) => item.id === chapterId);
   const initialVolume = chapter === undefined ? listing.book.volumes[0] : listing.book.volumes.find((item) => item.id === chapter.volumeId);
   const [volumeId, setVolumeId] = useState(initialVolume === undefined ? "" : initialVolume.id);
@@ -478,11 +526,53 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   const [matrixJump, setMatrixJump] = useState(0);
   const matrixJumpCounter = useRef(0);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [draftMenuOpen, setDraftMenuOpen] = useState(false);
+  const [instructionComposing, setInstructionComposing] = useState(false);
+  const [previewOmitted, setPreviewOmitted] = useState<readonly string[]>([]);
+  const [previewRemoved, setPreviewRemoved] = useState<readonly StudioMaterial[]>([]);
+  const [previewPickup, setPreviewPickup] = useState<string | undefined>(undefined);
   const [panel, setPanel] = useState<Panel | null>(null);
   const [pending, setPending] = useState<PendingPreview | null>(null);
+  const draftMenuRef = useRef<HTMLDivElement>(null);
+  const draftMenuToggleRef = useRef<HTMLButtonElement>(null);
+  const selectionBarRef = useRef<HTMLDivElement>(null);
+  const [sessionSnapshot, setSessionSnapshot] = useState(() => ({
+    id: session?.id ?? null,
+    chapterId: session?.document.id ?? null,
+    composing: session?.view.composing ?? false,
+    clean: session !== null && !session.needsProtection && session.view.connected && !session.view.frozen && session.document.checkoutToken !== null,
+    sha: session?.view.sha ?? null,
+  }));
+  useLayoutEffect(() => {
+    const read = () => ({
+      id: session?.id ?? null,
+      chapterId: session?.document.id ?? null,
+      composing: session?.view.composing ?? false,
+      clean: session !== null && !session.needsProtection && session.view.connected && !session.view.frozen && session.document.checkoutToken !== null,
+      sha: session?.view.sha ?? null,
+    });
+    const sync = () => {
+      const next = read();
+      setSessionSnapshot((prev) =>
+        prev.id === next.id &&
+        prev.chapterId === next.chapterId &&
+        prev.composing === next.composing &&
+        prev.clean === next.clean &&
+        prev.sha === next.sha
+          ? prev
+          : next,
+      );
+    };
+    sync();
+    return session?.subscribe(sync);
+  }, [session]);
   const [live, setLive] = useState<readonly LiveRun[]>([]);
   const [status, setStatus] = useState<string | null>(null);
   const [taskError, setError] = useState<string | null>(null);
+  const [routingPref, setRoutingPref] = useState<ModelRoutingPreference>(() => loadModelRouting());
+  const [routingOpen, setRoutingOpen] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState<{ readonly start: number; readonly end: number; readonly query: string } | null>(null);
+  const [mentionActiveIdx, setMentionActiveIdx] = useState(0);
   const error = profilesCorrupt ? "档案状态异常，发送已暂停。请在模型档案窗核对。" : taskError;
   const [staleBrief, setStaleBrief] = useState<{ topicId: string; version: number } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -522,6 +612,93 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   useEffect(() => {
     if (profileChoice === null && firstConfiguredId !== undefined) setProfileChoice(firstConfiguredId);
   }, [profileChoice, firstConfiguredId]);
+  // 双槽自动分流：仅在作者配置了独立轻量辅助模型且任务切换至审稿/提炼时自动选用
+  useEffect(() => {
+    if (configured.length < 2 || !routingPref.fastProfileId) return;
+    const availableIds = configured.map((p) => p.id);
+    const nextId = resolveRoutedProfileId({
+      intent,
+      routing: routingPref,
+      availableIds,
+      fallbackId: profileChoice ?? availableIds[0]!,
+    });
+    if (intent === "review" && nextId === routingPref.fastProfileId && nextId !== profileChoice) {
+      setProfileChoice(nextId);
+    }
+  }, [intent, routingPref.fastProfileId, configured.length]);
+
+  useEffect(() => {
+    if (!onCritiqueAnchorsChange) return;
+    if (!topic || !chapterId) {
+      onCritiqueAnchorsChange([]);
+      return;
+    }
+    const anchors: ChapterCritiqueAnchor[] = [];
+    for (const op of topic.opinions) {
+      const parentRun = topic.runs.find((r) => r.opinionIds.includes(op.id));
+      if (parentRun?.task.target?.kind === "chapter" && parentRun.task.target.chapterId === chapterId && !parentRun.task.candidate) {
+        anchors.push({ opinionId: op.id, span: op.span, text: op.text });
+      }
+    }
+    onCritiqueAnchorsChange(anchors);
+  }, [topic, chapterId, onCritiqueAnchorsChange]);
+
+  const lastFocusOpinionId = useRef<string | null>(null);
+  useEffect(() => {
+    if (!focusOpinionRequest || lastFocusOpinionId.current === focusOpinionRequest.id) return;
+    lastFocusOpinionId.current = focusOpinionRequest.id;
+    setPanel("opinions");
+    onShow();
+  }, [focusOpinionRequest, onShow]);
+
+  const mentionItems = useMemo(() => {
+    if (!mentionQuery) return [] as { id: string; kind: string; label: string; insert: string }[];
+    const q = mentionQuery.query.trim().toLowerCase();
+    const list: { id: string; kind: string; label: string; insert: string }[] = [];
+    for (const entity of listing.entities) {
+      if (!q || entity.name.toLowerCase().includes(q) || entity.aliases.some((a) => a.toLowerCase().includes(q))) {
+        list.push({ id: `ent:${entity.id}`, kind: "设定", label: entity.name, insert: `「${entity.name}」` });
+      }
+    }
+    for (const ch of listing.chapters) {
+      if (!q || ch.title.toLowerCase().includes(q)) {
+        list.push({ id: `ch:${ch.id}`, kind: "章节", label: ch.title, insert: `《${ch.title}》` });
+      }
+    }
+    for (const line of listing.book.foreshadows) {
+      if (line.resolvedAt !== undefined) continue;
+      if (!q || line.note.toLowerCase().includes(q)) {
+        const snippet = line.note.slice(0, 18);
+        list.push({ id: `fs:${line.id}`, kind: "伏笔", label: snippet, insert: `伏笔「${snippet}」` });
+      }
+    }
+    return list.slice(0, 8);
+  }, [mentionQuery, listing.entities, listing.chapters, listing.book.foreshadows]);
+
+  function syncMentionTrigger(value: string, cursor: number, isComposing: boolean) {
+    if (isComposing) { setMentionQuery(null); return; }
+    const hit = matchMentionAtCursor(value, cursor);
+    if (!hit) {
+      setMentionQuery(null);
+      return;
+    }
+    setMentionQuery(hit);
+    setMentionActiveIdx(0);
+  }
+
+  function applyMentionInsert(insert: string) {
+    if (!mentionQuery) return;
+    const before = instruction.slice(0, mentionQuery.start);
+    const after = instruction.slice(mentionQuery.end);
+    const next = `${before}${insert}${after}`;
+    setInstruction(next);
+    setMentionQuery(null);
+    const nextCursor = before.length + insert.length;
+    requestAnimationFrame(() => {
+      input.current?.focus();
+      input.current?.setSelectionRange(nextCursor, nextCursor);
+    });
+  }
   const selectedVersion = selectedProfile && profileStates?.[selectedProfile.id]?.stateVersion;
   const currentChoice = useRef({ id: selectedProfile?.id, version: selectedVersion });
   useLayoutEffect(() => {
@@ -537,7 +714,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     }
     setError(profilesCorrupt ? null :
       lost ? "档案" + profileHint(profileChoice) + "。输入已保留，请重新选择。" :
-      "档案已变化，原确认已失效。请重新预览取材。");
+      "档案已变化，原确认已失效。请重新核对参考。");
   }, [profileChoice, profilesCorrupt, selectedProfile, selectedVersion, pending]);
   const volume = listing.book.volumes.find((item) => item.id === volumeId);
   const preceding = volume === undefined ? undefined : listing.chapters.findLast((item) => item.volumeIndex <= volume.index);
@@ -576,8 +753,24 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   const brief = topic && !continuing ? currentBrief(topic, destination, currentDecisions) : undefined;
 
   const onSourceChapter = companion !== null && chapter !== undefined && companion.snapshot.chapterId === chapterId;
-  const side = onSourceChapter && !wide && !matrix && !edit && !compare &&
-    (view !== "reading" || !candidate || candidate.replacement !== null && candidate.target.kind === "chapter" && candidate.target.span !== null);
+  const splitState = resolveStudioSplitState({
+    // 保留其他章的伴写目标，避免把它停靠在当前正式稿旁边。
+    hasChapter: chapter !== undefined && (companion === null || onSourceChapter),
+    onSourceChapter,
+    wide,
+    matrix,
+    editing: edit !== null,
+    comparing: compare !== null || readingTrials,
+    factOpen: fact !== null,
+    view,
+    hasCandidate: candidate !== null,
+    isSpanReplacementCandidate:
+      candidate !== null &&
+      candidate.replacement !== null &&
+      candidate.target.kind === "chapter" &&
+      candidate.target.span !== null,
+  });
+  const { companionSide, deskSide, side, sideKind, canExpandWide, canCollapseToDeskSplit } = splitState;
   const firstGuideActive = firstChapterIdea !== undefined && !side;
   const canWriteFirstMyself = onQuickCreateChapter !== undefined && volume !== undefined && listing.chapters.length === 0;
   const firstStudioState: FirstChapterStudioStateInput | null = firstGuideActive ? {
@@ -602,9 +795,9 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   const firstStage = firstStudioState === null ? null : resolveFirstChapterStudioStage(firstStudioState);
   const highlightPreview = firstStage?.highlight === "preview";
   const highlightWriteMyself = firstStage?.highlight === "write-myself" && isEmptyWelcome && !matrix;
-  // 旧候选可以留在宽工作台供阅读。自由指令应按当下的正式稿取材。
-  const companionTarget = side || taskFocus?.companion ? companion?.snapshot : undefined;
-  const sidePrompt = side && !stream && view !== "stream" && taskFocus !== null && (isNew || taskFocus.intent !== "discuss" && !taskFocus.opinion);
+  // 旧候选可以留在宽工作台供阅读。自由指令应按当下的正式稿取材，绝不混淆普通分屏与真实伴写快照。
+  const companionTarget = companionSide || taskFocus?.companion ? companion?.snapshot : undefined;
+  const sidePrompt = companionSide && !stream && view !== "stream" && taskFocus !== null && (isNew || taskFocus.intent !== "discuss" && !taskFocus.opinion);
   const recoveryVisible = isRecoveryCardVisible({
     factOpen: fact !== null,
     sidePrompt,
@@ -616,40 +809,260 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   });
   const recovery = recoveryVisible && latestRun !== undefined ? classifyRunRecovery(latestRun, instruction) : null;
   const topError = shouldSuppressTopError({ error, profilesCorrupt: Boolean(profilesCorrupt), recoveryVisible, latestRun }) ? null : error;
+  const previewScopeKey = useMemo(() => {
+    const taskFocusKey = taskFocus === null
+      ? ""
+      : JSON.stringify([
+          taskFocus.companion ?? false,
+          taskFocus.intent,
+          taskFocus.target.kind === "chapter"
+            ? [taskFocus.target.chapterId, taskFocus.target.fileHashHex, taskFocus.target.span?.from, taskFocus.target.span?.to, taskFocus.target.cursor]
+            : [taskFocus.target.volumeId, taskFocus.target.previous?.chapterId, taskFocus.target.previous?.fileHashHex],
+          taskFocus.candidate?.ref,
+          taskFocus.parents?.map((item) => item.ref),
+          taskFocus.span?.from,
+          taskFocus.span?.to,
+          taskFocus.opinion?.id,
+          taskFocus.reviewMode,
+        ]);
+    return buildPreviewScopeKey({
+      topicId: topic?.id ?? null,
+      topicRevision: topic?.revision ?? 0,
+      intent,
+      scope,
+      volumeId,
+      chapterId,
+      continuing,
+      matrix,
+      allowDraft,
+      taskFocusKey,
+      maintenanceEpoch,
+    });
+  }, [topic?.id, topic?.revision, intent, scope, volumeId, chapterId, continuing, matrix, allowDraft, taskFocus, maintenanceEpoch]);
+  const prevPreviewScopeRef = useRef(previewScopeKey);
+  useEffect(() => {
+    if (prevPreviewScopeRef.current === previewScopeKey) return;
+    prevPreviewScopeRef.current = previewScopeKey;
+    setPreviewOmitted([]);
+    setPreviewRemoved([]);
+    setPreviewPickup(undefined);
+  }, [previewScopeKey]);
+  const previewFingerprint = useMemo(
+    () =>
+      buildLivePreviewFingerprint({
+        scopeKey: previewScopeKey,
+        instruction,
+        title,
+        profileId: selectedProfile?.id ?? "preview",
+        profileVersion: selectedVersion,
+        povMode,
+        entityId,
+        world,
+        styleId,
+        restricted,
+        polish,
+        useCurrent,
+        reference,
+        lenses: canUseLenses ? lensChoice : undefined,
+        sourcesCount: sources.length,
+        sourcesHash: sources.map((item) => `${item.chapter}:${item.fileHashHex}:${item.quote}`).join("|"),
+        decisionsKey: currentDecisions.map((ref) => `${ref.topicId}:${ref.id}:${ref.version}`).join(","),
+        briefVersion: brief?.version,
+        pickup: previewPickup,
+        omitted: previewOmitted,
+        sessionSha: sessionSnapshot.sha,
+        sessionClean: sessionSnapshot.clean,
+      }),
+    [
+      previewScopeKey,
+      instruction,
+      title,
+      selectedProfile?.id,
+      selectedVersion,
+      povMode,
+      entityId,
+      world,
+      styleId,
+      restricted,
+      polish,
+      useCurrent,
+      reference,
+      canUseLenses,
+      lensChoice,
+      sources,
+      currentDecisions,
+      brief?.version,
+      previewPickup,
+      previewOmitted,
+      sessionSnapshot.sha,
+      sessionSnapshot.clean,
+    ],
+  );
+  const composerActive =
+    visible &&
+    fact === null &&
+    !busy &&
+    stream === undefined &&
+    edit === null &&
+    !profilesCorrupt &&
+    (!reading || expanded) &&
+    !(companionSide && candidate !== null && view === "reading");
+  const livePreview = useStudioLivePreview({
+    enabled: composerActive,
+    composing: instructionComposing || sessionSnapshot.composing,
+    pausedByPanel: pending !== null && panel === "materials",
+    scopeKey: previewScopeKey,
+    fingerprint: previewFingerprint,
+    runPreview: async () => {
+      const target = await resolveReadOnlyTarget(scope);
+      if (target === undefined) return null;
+      if (target === null && intent !== "discuss") return null;
+      if (allowDraft && (target === null || optionReply === undefined)) return null;
+      const text = resolveStudioInstruction({
+        instruction,
+        intent,
+        audition: false,
+        continuing,
+        polish,
+        hasBriefOrDecisions: Boolean(brief || currentDecisions.length > 0),
+        taskFocus,
+        allowEmpty: true,
+      });
+      const scene = candidateAction === undefined
+        ? sceneChoice()
+        : { ...candidateAction.scene, ...(polish === "style" && styleId !== "" ? { styleId } : {}) };
+      const task = assembleStudioTask({
+        topic,
+        intent,
+        instruction: text,
+        target,
+        profileId: selectedProfile?.id ?? "preview",
+        profileVersion: selectedVersion,
+        audition: false,
+        continuing,
+        allowDraft,
+        matrix,
+        restricted,
+        polish,
+        useCurrent,
+        changedDirection,
+        decisions: continuing || topic === null || (intent === "review" && candidateAction === undefined) ? [] : taskDecisions(topic, target),
+        taskFocus,
+        reply,
+        optionReply,
+        canUseLenses,
+        lensChoice,
+        sources,
+        scene,
+        pickup: previewPickup,
+        omitted: previewOmitted,
+      });
+      const data = await client.preview(topic === null ? null : topic.id, task);
+      return {
+        topicId: topic === null ? null : topic.id,
+        task,
+        data,
+        omitted: previewOmitted,
+        removed: mergeRemovedMaterials(previewOmitted, previewRemoved, data.materials),
+        checkedKeys: computeCheckedMaterialKeys(data.materials, previewOmitted),
+      };
+    },
+  });
+  const activeSummary: PreviewSnapshot | null = pending !== null
+    ? {
+        topicId: topic?.id ?? null,
+        task: pending.task,
+        data: pending.data,
+        omitted: pending.omitted,
+        removed: pending.removed ?? [],
+        checkedKeys: computeCheckedMaterialKeys(pending.data.materials, pending.omitted),
+      }
+    : livePreview.summary;
   const previewMaterials = pending === null ? null :
     pending.data.materials.filter((item) => !pending.omitted.includes(item.key));
+  const companionPreviewMaterials = activeSummary === null ? null :
+    activeSummary.data.materials.filter((item) => !activeSummary.omitted.includes(item.key));
+  const pendingEmptyContinuation = pending !== null && isEmptyContinuationPreview(pending.task, pending.data);
   const emptyPreview = pending !== null && !pending.task.continuation && pending.data.materials.length === 0
     ? describeEmptyPreview(pending.task, pending.data, pending.omitted.length, chapter !== undefined) : null;
   const referenceRead = useRef(0);
   useLayoutEffect(() => {
-    const sync = () => { if (!session?.view.composing) onDockChange(visible && side ? companion.snapshot : null); };
+    const sync = () => { if (!session?.view.composing) onDockChange(visible && companionSide && companion !== null ? companion.snapshot : null); };
     if (!session?.view.composing) { sync(); return; }
     const stop = session.subscribe(() => {
       if (!session.view.composing) { stop(); sync(); }
     });
     return stop;
-  }, [visible, side, companion, onDockChange, session]);
+  }, [visible, companionSide, companion, onDockChange, session]);
+
+  // 普通右侧分屏走独立 onSplitChange，让 App 复用 data-companion 布局保持正文可见，绝不虚构 OfficialTarget。
+  const onSplitChangeRef = useRef(onSplitChange);
+  onSplitChangeRef.current = onSplitChange;
+  useLayoutEffect(() => {
+    if (onSplitChange === undefined) return;
+    const sync = () => { if (!session?.view.composing) onSplitChange(visible && deskSide); };
+    if (!session?.view.composing) { sync(); return; }
+    const stop = session.subscribe(() => {
+      if (!session.view.composing) { stop(); sync(); }
+    });
+    return stop;
+  }, [visible, deskSide, onSplitChange, session]);
+  useLayoutEffect(() => () => { onSplitChangeRef.current?.(false); }, []);
+
+  useEffect(() => {
+    if (!draftMenuOpen) return;
+    if (visible) { setDraftMenuOpen(false); return; }
+    const onPointerDown = (event: PointerEvent) => {
+      if (!draftMenuRef.current?.contains(event.target as Node)) setDraftMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setDraftMenuOpen(false);
+        draftMenuToggleRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [draftMenuOpen, visible]);
 
   useLayoutEffect(() => {
-    if (!pending || !companionTarget) return;
+    if (!pending && !livePreview.summary) return;
+    if (!companionTarget) return;
     const sync = () => {
       if (session?.view.composing || matchesSnapshot(session, companionTarget)) return;
-      setPending(null);
-      setPanel((open) => open === "materials" ? null : open);
-      setError("正式稿已变化，预览已失效。请核对原文并更新本次选区或章节。");
+      livePreview.clearSummary();
+      if (pending) {
+        setPending(null);
+        setPanel((open) => open === "materials" ? null : open);
+        setError("正式稿已变化，预览已失效。请核对原文并更新本次选区或章节。");
+      }
     };
     sync();
     return session?.subscribe(sync);
-  }, [pending, session, companionTarget]);
+  }, [pending, livePreview.summary, session, companionTarget, livePreview.clearSummary]);
 
   useLayoutEffect(() => {
     if (!maintenanceEpoch) return;
     setPending(null);
+    setPreviewOmitted([]);
+    setPreviewRemoved([]);
+    setPreviewPickup(undefined);
+    livePreview.clearSummary();
     setPanel(null);
     referenceRead.current += 1;
     setPinned(undefined);
-    if (pending || pinned) setStatus("卷章或伏笔已更新，请重新核对取材。");
+    if (pending || pinned) setStatus("卷章或伏笔已更新，请重新核对参考。");
   }, [maintenanceEpoch]);
+
+  useLayoutEffect(() => {
+    if (!profilesCorrupt && (!profileChoice || selectedProfile)) return;
+    livePreview.clearSummary();
+  }, [profilesCorrupt, profileChoice, selectedProfile, livePreview.clearSummary]);
 
   function setActive(next: StudioTopic | null) {
     topicRef.current = next;
@@ -679,6 +1092,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
 
   function invalidate() {
     setPending(null);
+    setPanel((open) => open === "materials" ? null : open);
     setError(null);
     setStatus(null);
   }
@@ -687,7 +1101,9 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     const owner = document.activeElement;
     requestAnimationFrame(() => {
       // 作者已转到前提、备注或正文时，迟一帧挂载的指令框不能夺走输入。
-      if (document.activeElement === owner || document.activeElement === document.body) input.current?.focus({ preventScroll: true });
+      if (document.activeElement !== owner && document.activeElement !== document.body) return;
+      input.current?.focus({ preventScroll: true });
+      input.current?.closest("form")?.scrollIntoView({ block: "nearest", inline: "nearest" });
     });
   }
 
@@ -732,6 +1148,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   function applyMatrixNavigation(decision: MatrixNavigationDecision) {
     if (decision.kind === "jump-existing") {
       switchEntrance("discuss");
+      setWide(true);
       matrixJumpCounter.current += 1;
       setMatrixJump(matrixJumpCounter.current);
       return;
@@ -739,6 +1156,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     if (decision.kind === "new-matrix-topic") {
       startNew("discuss", decision.resetInstruction);
       setMatrix(true);
+      setWide(true);
       setScope(chapter === undefined ? "append" : "chapter");
       setExpanded(true);
       return;
@@ -747,6 +1165,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       invalidate();
       setPanel((open) => open === "materials" ? null : open);
       setMatrix(decision.nextMatrix);
+      if (decision.nextMatrix) setWide(true);
       if (decision.ensureScope) {
         setScope((current) => current === "none" ? (chapter === undefined ? "append" : "chapter") : current);
         setExpanded(true);
@@ -756,6 +1175,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     }
     switchEntrance("discuss");
     setMatrix(true);
+    setWide(true);
     setScope((current) => current === "none" ? (chapter === undefined ? "append" : "chapter") : current);
     setExpanded(true);
     focusInput();
@@ -772,7 +1192,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       hasExistingMatrix: existing !== undefined,
       hasTaskFocus: taskFocus !== null,
       factOpen: fact !== null,
-      side,
+      side: companionSide,
     }));
   }
 
@@ -796,6 +1216,8 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   }
 
   function startNext() {
+    setDraftMenuOpen(false);
+    setWide(false);
     startNew("draft");
     setContinuing(true);
     if (!initialVolume) return;
@@ -817,6 +1239,8 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   }
 
   function resumeOrStart(next: Entrance) {
+    setDraftMenuOpen(false);
+    if (!visible) setWide(false);
     if (!companion && topic === null && taskFocus === null && fact === null && entrance === next) {
       if (chapter !== undefined && instruction === "") setVolumeId(chapter.volumeId);
       onShow();
@@ -829,6 +1253,24 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   useEffect(() => {
     if (launchRequest === undefined || launchId.current === launchRequest.id) return;
     launchId.current = launchRequest.id;
+    if (launchRequest.inlineMode) {
+      onShow();
+      if (launchRequest.inlineMode === "selection" && chapter !== undefined) {
+        work(async () => {
+          const target = await captureSelection();
+          changeTask({ intent: "revise", target });
+          if (launchRequest.polish) setPolish(launchRequest.polish);
+          if (launchRequest.instruction) setInstruction(launchRequest.instruction);
+          focusInput();
+        });
+      } else {
+        setEntrance("draft");
+        setScope(chapter !== undefined ? "cursor" : "append");
+        if (launchRequest.instruction) setInstruction(launchRequest.instruction);
+        focusInput();
+      }
+      return;
+    }
     const isSidebarMatrix = Boolean(launchRequest.matrix) && !launchRequest.instruction && !launchRequest.source && !launchRequest.revise;
     if (isSidebarMatrix) {
       const existing = topicRef.current === null ? undefined : latestMatrixMessage(topicRef.current.messages);
@@ -841,14 +1283,16 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         hasExistingMatrix: existing !== undefined,
         hasTaskFocus: taskFocus !== null,
         factOpen: fact !== null,
-        side,
+        side: companionSide,
       }));
       return;
     }
     const preserveMatrixInstruction = Boolean(launchRequest.matrix) && launchRequest.instruction === "";
+    if (!visible) setWide(Boolean(launchRequest.matrix));
     startNew(launchRequest.revise ? "draft" : "discuss", !preserveMatrixInstruction);
     if (launchRequest.matrix) {
       setMatrix(true);
+      setWide(true);
       setScope(chapter === undefined ? "append" : "chapter");
       setExpanded(true);
     }
@@ -860,18 +1304,20 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     if (launchRequest.instruction !== undefined && !preserveMatrixInstruction) setInstruction(launchRequest.instruction);
   }, [launchRequest]);
 
-  // 首章实操仅在当前实例空书起步态把初始想法一次性灌入原生 draft 指令框，绝不覆写手改、退出时绝不清空。
+  // 首章实操仅在当前实例空书起步态把初始想法一次性灌入原生指令框，绝不覆写手改、退出时绝不清空。
   useEffect(() => {
     if (firstChapterIdea === undefined || firstChapterAppliedRef.current) return;
     firstChapterAppliedRef.current = true;
     if (listing.chapters.length !== 0 || topicRef.current !== null || continuing) return;
-    setEntrance("draft");
-    setScope("append");
+    const nextEntrance = firstChapterIntent ?? "draft";
+    setEntrance(nextEntrance);
+    setScope(nextEntrance === "discuss" ? "none" : "append");
+    setView(nextEntrance === "discuss" ? "discussion" : "reading");
     setInstruction((current) => (current.length === 0 ? firstChapterIdea : current), false);
     setStarterExampleApplied(false);
     if (visible) focusInput();
     else firstChapterPendingFocusRef.current = true;
-  }, [firstChapterIdea]);
+  }, [firstChapterIdea, firstChapterIntent]);
 
   useEffect(() => {
     if (!visible || !firstChapterPendingFocusRef.current) return;
@@ -966,6 +1412,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   async function openTopic(id: string) {
     if (edit !== null) await saveEdit();
     setCompanion(null);
+    if (!visible) setWide(false);
     const previous = topicRef.current?.id;
     const next = await client.readTopic(id);
     const latest = next.runs.at(-1);
@@ -1068,10 +1515,97 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     }
   }, [visible, onFocusBody]);
 
+  async function resolveReadOnlyTarget(requestedScope = scope): Promise<WritingTarget | null | undefined> {
+    if (taskFocus !== null) {
+      if (companionTarget && !matchesSnapshot(session, companionTarget)) return undefined;
+      return taskFocus.target;
+    }
+    if (requestedScope === "none") return null;
+    if (requestedScope === "append") {
+      if (volume === undefined) return undefined;
+      const named = title.trim();
+      const appendBase = {
+        kind: "append" as const,
+        volumeId: volume.id,
+        volumeTitle: volume.title,
+        title: named || `第 ${listing.chapters.filter((item) => item.volumeId === volume.id).length + 1} 章`,
+        ...(named === "" ? {} : { authorTitle: true as const }),
+      };
+      if (preceding === undefined) return { ...appendBase, previous: null };
+      if (
+        session !== null &&
+        session.document.id === preceding.id &&
+        !session.needsProtection &&
+        !session.view.frozen &&
+        session.view.connected &&
+        session.document.checkoutToken !== null
+      ) {
+        return {
+          ...appendBase,
+          previous: {
+            chapterId: session.document.id,
+            title: session.document.title,
+            fileHashHex: session.view.sha,
+            checkoutToken: session.document.checkoutToken,
+          },
+        };
+      }
+      if (session !== null && session.document.id === preceding.id && session.needsProtection) {
+        return undefined;
+      }
+      const doc = await factClient.read({ id: preceding.id });
+      if (doc.kind !== "chapter" || doc.checkoutToken === null || doc.hasOrderConflict) return undefined;
+      return {
+        ...appendBase,
+        previous: {
+          chapterId: doc.id,
+          title: doc.title,
+          fileHashHex: doc.fileHashHex,
+          checkoutToken: doc.checkoutToken,
+        },
+      };
+    }
+    if (requestedScope === "chapter") {
+      if (
+        session === null ||
+        session.needsProtection ||
+        session.view.frozen ||
+        !session.view.connected ||
+        session.document.checkoutToken === null
+      ) {
+        return undefined;
+      }
+      return {
+        kind: "chapter",
+        chapterId: session.document.id,
+        title: session.document.title,
+        fileHashHex: session.view.sha,
+        checkoutToken: session.document.checkoutToken,
+        editSessionId: session.id,
+        editSeq: session.view.editSeq,
+        span: null,
+      };
+    }
+    // 非伴写 selection/cursor 需读取编辑器选区，后台只读预览绝不触发 captureTarget/flush。
+    return undefined;
+  }
+
   function closeCompanion() {
     referenceRead.current += 1;
     refocus.current = true;
     onClose();
+  }
+
+  function closeDesk() {
+    const finish = () => {
+      if (side || chapter !== undefined) {
+        referenceRead.current += 1;
+        refocus.current = true;
+      }
+      onClose();
+    };
+    if (edit === null) finish();
+    else onCandidate(finish);
   }
 
   function captureFact(extract: boolean) {
@@ -1102,22 +1636,20 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     return { ...scene, pov: { mode: povMode, entity: entityId } };
   }
 
-  function taskInstruction(intent: StudioIntent): string {
-    if (instruction.trim().length > 0) return instruction;
-    if (continuing) return "继续";
-    if (taskFocus?.opinion !== undefined) return "只对照这条审稿意见，修改指定范围的文字。";
-    if (intent === "revise" && polish !== undefined) return `对指定选区进行${polishLabels[polish]}。`;
-    if (intent === "review") return taskFocus?.reviewMode === "continuity" ? "核对连续性，引用可查证的前文原句。" : "请以读者的角度指出具体的阅读问题。";
-    if (taskFocus?.parents?.length === 1) return "在相同目标与创作要求下另写一版，提供不同的叙事选择。";
-    if (intent === "draft" && (brief || currentDecisions.length > 0)) return "按本次已选的方向与场景顺序写成完整章节。";
-    throw new Error("请先写下这次想说的话。");
-  }
-
   function submit(showOnly: boolean, withDraft = allowDraft, mode?: "audition" | "write") {
     if (companion && !companionTarget) setCompanion(null);
     const audition = mode === "audition";
     const requested = audition ? "discuss" : mode === "write" ? "draft" : intent;
-    if (pending !== null && pending.task.intent === requested && !!pending.task.audition === audition && (pending.task.allowDraft === true) === withDraft) { setPanel("materials"); return; }
+    if (
+      showOnly &&
+      pending !== null &&
+      pending.task.intent === requested &&
+      !!pending.task.audition === audition &&
+      (pending.task.allowDraft === true) === withDraft
+    ) {
+      setPanel("materials");
+      return;
+    }
     const requestScope = (withDraft || audition) && scope === "none" ? "append" : scope;
     if (audition) setScope(requestScope);
     if (withDraft) { setAllowDraft(true); setScope(requestScope); }
@@ -1130,55 +1662,95 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         return;
       }
       checkCompanion();
-      const text = audition && !instruction.trim() ? "按当前选择试写同一场面。" : taskInstruction(requested);
+      const text = resolveStudioInstruction({
+        instruction,
+        intent: requested,
+        audition,
+        continuing,
+        polish,
+        hasBriefOrDecisions: Boolean(brief || currentDecisions.length > 0),
+        taskFocus,
+        allowEmpty: showOnly,
+      });
       const target = await getTarget(requestScope);
       if (target === null && requested !== "discuss") throw new Error("请先选定写作目标。");
       if (withDraft && (target === null || optionReply === undefined)) throw new Error("请为起草选定走向的原答复与章节目标。");
-      const selection = taskFocus?.span;
-      const scene = candidateAction === undefined ? sceneChoice() : { ...candidateAction.scene,
-        ...(polish === "style" && styleId !== "" ? { styleId } : {}) };
-      const task: StudioTaskInput = {
-        expectedRevision: topic === null ? 0 : topic.revision,
-        intent: requested, instruction: text, target, profileId: selectedProfile?.id ?? "preview",
-        ...(selectedVersion === undefined ? {} : { profileVersion: selectedVersion }),
-        ...(audition ? { audition: true } : {}),
-        ...(continuing ? { continuation: true } : {}),
-        decisions: continuing || topic === null || requested === "review" && candidateAction === undefined ? [] : taskDecisions(topic, target),
-        ...(useCurrent && changedDirection ? { useCurrent: true } : {}),
-        ...(intent === "revise" && polish !== undefined ? { polish } : {}),
-        ...(restricted ? { restricted: true } : {}),
-        ...(matrix && requested === "discuss" ? { matrix: true } : {}),
-        ...(!continuing && requested === "draft" && taskFocus === null && reply !== undefined && (reply.target === null || target !== null && sameDestination(reply.target, target)) ? { contextId: reply.id } : {}),
-        ...(taskFocus?.candidate === undefined ? {} : { candidate: taskFocus.candidate.ref }),
-        ...(taskFocus?.parents === undefined ? {} : { parents: taskFocus.parents.map((parent) => parent.ref) }),
-        ...(selection === undefined ? {} : { span: selection }),
-        ...(taskFocus?.opinion === undefined ? {} : { opinionId: taskFocus.opinion.id }),
-        ...(taskFocus?.reviewMode === undefined ? {} : { reviewMode: taskFocus.reviewMode }),
-        ...(requested === "discuss" && reply !== undefined ? {
-          messageId: reply.id, allowDraft: withDraft,
-          ...(optionReply !== undefined && optionReply.id !== reply.id ? { optionMessageId: optionReply.id } : {}),
-        } : {}),
-        ...(canUseLenses && lensChoice !== undefined ? { lenses: lensChoice } : {}),
-        ...(sources.length === 0 || requested === "review" ? {} : { sources }),
+      const isPrimaryFlow = !audition && mode === undefined && withDraft === allowDraft;
+      const activeOmitted = isPrimaryFlow ? previewOmitted : [];
+      const activeRemoved = isPrimaryFlow ? previewRemoved : [];
+      const activePickup = isPrimaryFlow ? previewPickup : undefined;
+      const scene = candidateAction === undefined
+        ? sceneChoice()
+        : { ...candidateAction.scene, ...(polish === "style" && styleId !== "" ? { styleId } : {}) };
+      const task = assembleStudioTask({
+        topic,
+        intent: requested,
+        instruction: text,
+        target,
+        profileId: selectedProfile?.id ?? "preview",
+        profileVersion: selectedVersion,
+        audition,
+        continuing,
+        allowDraft: withDraft,
+        matrix,
+        restricted,
+        polish,
+        useCurrent,
+        changedDirection,
+        decisions: continuing || topic === null || (requested === "review" && candidateAction === undefined) ? [] : taskDecisions(topic, target),
+        taskFocus,
+        reply,
+        optionReply,
+        canUseLenses,
+        lensChoice,
+        sources,
         scene,
-      };
+        pickup: activePickup,
+        omitted: activeOmitted,
+      });
       const data = await client.preview(topic === null ? null : topic.id, task);
-      if (showOnly || data.blocked || data.materials.length > 0 || (data.lenses !== undefined && data.lenses.length > 0)) {
-        setPending({ task, data, omitted: [] });
+      const removed = mergeRemovedMaterials(activeOmitted, activeRemoved, data.materials);
+      const snapshot: PreviewSnapshot = {
+        topicId: topic === null ? null : topic.id,
+        task,
+        data,
+        omitted: activeOmitted,
+        removed,
+        checkedKeys: computeCheckedMaterialKeys(data.materials, activeOmitted),
+      };
+      const readiness = evaluateSendReadiness({
+        showOnly,
+        firstGuideActive,
+        topicId: topic === null ? null : topic.id,
+        freshTask: task,
+        freshPreview: data,
+        activeOmitted,
+        summary: livePreview.summary,
+      });
+      if (readiness.kind === "review") {
+        setPending({ task, data, omitted: activeOmitted, removed });
+        if (isPrimaryFlow) livePreview.applyManualSnapshot(snapshot, previewFingerprint);
         setPanel("materials");
         return;
       }
-      await send(task, data, []);
+      await send(task, data, readiness.omitted, readiness.checkedKeys);
     });
   }
 
-  async function send(task: StudioTaskInput, preview: StudioPreview, omitted: readonly string[]) {
+  async function send(
+    task: StudioTaskInput,
+    preview: StudioPreview,
+    omitted: readonly string[],
+    explicitCheckedKeys?: readonly string[],
+  ) {
     checkCompanion();
-    if (preview.blocked) throw new Error("这次取材需要先核对，请调整后再发送。");
+    if (preview.blocked) throw new Error("本次带入的参考待核对，请调整后再发送。");
+    if (task.instruction.trim() === "") throw new Error("请先写下这次想说的话。");
     const verifyProfile = () => {
       if (currentChoice.current.id !== task.profileId || currentChoice.current.version !== task.profileVersion) {
         setPending(null);
-        throw new Error("模型档案已变更，请重新预览。");
+        livePreview.clearSummary();
+        throw new Error("模型档案已变更，请重新核对参考。");
       }
     };
     verifyProfile();
@@ -1188,11 +1760,19 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       setActive(current);
     } else if (current.revision !== task.expectedRevision) {
       setPending(null);
-      throw new Error("主题已有新内容，请核对版本后重新预览。");
+      livePreview.clearSummary();
+      throw new Error("主题已有新内容，请核对版本后重新查看参考。");
     }
-    const materials = preview.materials.filter((item) => !omitted.includes(item.key));
-    const approved: StudioTaskInput = { ...task, expectedRevision: current.revision, omitted,
-      reviewedMaterials: materials.map((item) => item.key) };
+    const omittedSet = new Set(omitted);
+    const materials = preview.materials.filter((item) => !omittedSet.has(item.key));
+    const checkedKeys = (explicitCheckedKeys ?? computeCheckedMaterialKeys(preview.materials, omitted))
+      .filter((key) => !omittedSet.has(key));
+    const approved: StudioTaskInput = {
+      ...task,
+      expectedRevision: current.revision,
+      omitted,
+      reviewedMaterials: checkedKeys,
+    };
     checkCompanion();
     verifyProfile();
     const { runId } = await client.run(current.id, approved);
@@ -1207,6 +1787,10 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     setAllowDraft(false);
     setSources([]);
     setPending(null);
+    setPreviewOmitted([]);
+    setPreviewRemoved([]);
+    setPreviewPickup(undefined);
+    livePreview.clearSummary();
     setPanel(null);
     setInstruction((value) => value === instruction ? "" : value);
     const fresh = await client.readTopic(current.id);
@@ -1216,26 +1800,51 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
 
   function toggleMaterial(from: PendingPreview, key: string) {
     const omitted = from.omitted.includes(key) ? from.omitted.filter((value) => value !== key) : [...from.omitted, key];
-    const removed = [...from.data.materials, ...(from.removed ?? [])].filter((item) => omitted.includes(item.key));
+    const removed = mergeRemovedMaterials(omitted, from.data.materials, from.removed);
     const task = from.task.pickup === key ? { ...from.task, pickup: undefined } : from.task;
     refreshMaterials(from, task, omitted, removed);
   }
 
   function refreshMaterials(from: PendingPreview, task: StudioTaskInput, omitted = from.omitted, removed = from.removed) {
     work(async () => {
-      const data = await client.preview(topic?.id ?? null, { ...task, omitted });
-      setPending((current) => current === from ? { task, data, omitted, removed } : current);
+      const nextTask: StudioTaskInput = { ...task, ...(omitted.length > 0 ? { omitted } : { omitted: undefined }) };
+      const data = await client.preview(topic?.id ?? null, nextTask);
+      const mergedRemoved = mergeRemovedMaterials(omitted, removed, data.materials);
+      setPreviewOmitted(omitted);
+      setPreviewRemoved(mergedRemoved);
+      setPreviewPickup(nextTask.pickup);
+      setPending((current) => current === from ? { task: nextTask, data, omitted, removed: mergedRemoved } : current);
+      livePreview.applyManualSnapshot({
+        topicId: topic?.id ?? null,
+        task: nextTask,
+        data,
+        omitted,
+        removed: mergedRemoved,
+        checkedKeys: computeCheckedMaterialKeys(data.materials, omitted),
+      });
     });
   }
 
   function updatePreviewLenses(lenses: readonly CreativeLens[], from: PendingPreview) {
     const task = { ...from.task, lenses };
     const omitted = from.omitted;
+    const removed = from.removed ?? [];
     setLensChoice(lenses);
     setPending(null);
     work(async () => {
       const data = await client.preview(topic?.id ?? null, { ...task, omitted });
-      setPending({ task, data, omitted, removed: from.removed });
+      const mergedRemoved = mergeRemovedMaterials(omitted, removed, data.materials);
+      setPreviewOmitted(omitted);
+      setPreviewRemoved(mergedRemoved);
+      setPending({ task, data, omitted, removed: mergedRemoved });
+      livePreview.applyManualSnapshot({
+        topicId: topic?.id ?? null,
+        task,
+        data,
+        omitted,
+        removed: mergedRemoved,
+        checkedKeys: computeCheckedMaterialKeys(data.materials, omitted),
+      });
     });
   }
 
@@ -1248,7 +1857,18 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       setTaskFocus({ ...taskFocus, intent: task.intent, target });
       if (companion) setCompanion({ ...companion, snapshot: target });
       setScope("selection");
+      setPreviewOmitted([]);
+      setPreviewRemoved([]);
+      setPreviewPickup(undefined);
       setPending({ task, data, omitted: [] });
+      livePreview.applyManualSnapshot({
+        topicId: topic === null ? null : topic.id,
+        task,
+        data,
+        omitted: [],
+        removed: [],
+        checkedKeys: computeCheckedMaterialKeys(data.materials, []),
+      });
       setStatus(`已限定为《${target.title}》中的一段 · ${intents[task.intent]}`);
     });
   }
@@ -1473,7 +2093,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       update(await client.editTopic({ kind: "privateNote", topicId: current.id, expectedRevision: current.revision, text }));
       setTopics(await client.listTopics());
       setPending(null);
-      setStatus(text === "" ? "本机备注已清空。" : "备注已保存在本机。");
+      setStatus(text === "" ? "私密便签已清空。" : "私密便签已保存在本机。");
     });
   }
 
@@ -1519,39 +2139,166 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       }}><InkIcon name="pin" size={14} /> 分屏参考</button>;
   }
 
+  function handleDraftMenuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    const items = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'),
+    );
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (items.length === 0) return;
+      const next = event.key === "ArrowDown"
+        ? (current + 1 + items.length) % items.length
+        : (current - 1 + items.length) % items.length;
+      items[next]?.focus();
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      items[0]?.focus();
+    } else if (event.key === "End") {
+      event.preventDefault();
+      items.at(-1)?.focus();
+    }
+  }
+
   function launcher() {
     return <div className="zstudio-launcher" data-testid="studio-launcher">
-      {!chapter && <span className="zstudio-kicker">沉浸写作</span>}
-      {chapter && <button type="button" className="btn zstudio-advance" data-testid="studio-next" disabled={busy}
-        title="以正式稿为准，可先看接续依据" onClick={startNext}>写下一章 <InkIcon name="right" size={14} /></button>}
-      <button type="button" className={chapter ? "btn btn-ghost" : "btn btn-primary"} data-testid="studio-open-draft" onClick={() => resumeOrStart("draft")}><InkIcon name="edit" />写成整章</button>
-      <button type="button" className="btn btn-ghost" data-testid="studio-open-discuss" onClick={() => resumeOrStart("discuss")}><InkIcon name="chat" />聊一个主题</button>
-      {chapter && <button className="zstudio-link companion-launch" type="button" data-testid="companion-open" disabled={busy}
-        onClick={() => beginCompanion("discuss")}><InkIcon name="quill" />伴写</button>}
-      {chapter && referenceButton()}
-      {(companion || topic !== null || instruction !== "" || fact !== null || pending !== null) && <button type="button" className="zstudio-link zstudio-resume-pill" data-testid="studio-resume" onClick={onShow}>{side ? "回到伴写" : "回工作台"}</button>}
+      {!chapter ? <>
+        <span className="zstudio-kicker">AI 助手</span>
+        <button type="button" className="btn btn-primary" data-testid="studio-open-draft" onClick={() => resumeOrStart("draft")}><InkIcon name="sparkle" size={14} />起草章节</button>
+        <button type="button" className="btn btn-ghost" data-testid="studio-open-discuss" onClick={() => resumeOrStart("discuss")}><InkIcon name="chat" size={14} />聊剧情</button>
+      </> : <div className="zstudio-launcher-intents" role="group" aria-label="AI 创作入口">
+        <div className="zstudio-intent-group" ref={draftMenuRef}>
+          <button type="button" className="btn zstudio-advance zstudio-intent-primary" data-testid="studio-next" disabled={busy}
+            title="从最新正文接着续写下一章（默认右侧分屏）" onClick={startNext}><InkIcon name="sparkle" size={14} />写下一章</button>
+          <button
+            ref={draftMenuToggleRef}
+            type="button"
+            className="btn zstudio-advance zstudio-intent-caret"
+            data-testid="studio-draft-menu-toggle"
+            aria-label="更多起草方式"
+            aria-haspopup="menu"
+            aria-expanded={draftMenuOpen}
+            disabled={busy}
+            onClick={() => setDraftMenuOpen((open) => !open)}
+            onKeyDown={(event) => {
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                setDraftMenuOpen(true);
+                requestAnimationFrame(() => {
+                  draftMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+                });
+              }
+            }}
+          ><InkIcon name="down" size={13} /></button>
+          {draftMenuOpen && (
+            <div className="zstudio-draft-menu" role="menu" aria-label="起草方式" data-testid="studio-draft-menu" onKeyDown={handleDraftMenuKeyDown}>
+              <button type="button" role="menuitem" className="zstudio-draft-menu-item" data-testid="studio-open-draft"
+                onClick={() => resumeOrStart("draft")}>
+                <InkIcon name="edit" size={14} />
+                <span><strong>写成整章</strong><small>重写本章或按想法起草新章</small></span>
+              </button>
+              <button type="button" role="menuitem" className="zstudio-draft-menu-item" data-testid="studio-launcher-matrix"
+                onClick={() => { setDraftMenuOpen(false); openMatrix(); }}>
+                <InkIcon name="grid" size={14} />
+                <span><strong>多线大纲</strong><small>多线编排卷纲并分配章节</small></span>
+              </button>
+            </div>
+          )}
+        </div>
+        <button className="btn btn-ghost zstudio-intent-companion" type="button" data-testid="companion-open" disabled={busy}
+          title={hasSelection ? "在右侧润色或审读选中段落" : "在右侧审读或精修当前章"}
+          onClick={() => beginCompanion(hasSelection ? "revise" : "review")}><InkIcon name="wand" size={14} />润色与审稿</button>
+        <button type="button" className="btn btn-ghost" data-testid="studio-open-discuss" disabled={busy}
+          title="在右侧聊剧情、人物或伏笔" onClick={() => resumeOrStart("discuss")}><InkIcon name="chat" size={14} />聊剧情</button>
+      </div>}
+      {(companion || topic !== null || instruction !== "" || fact !== null || pending !== null) && <button type="button" className="zstudio-link zstudio-resume-pill" data-testid="studio-resume" onClick={onShow}>{companionSide ? "回到伴写" : "继续对话"}</button>}
       {adopted !== null && adopted.chapterId === chapterId && <span className="zstudio-success zstudio-adopted-pill" data-testid="studio-adopted"
         data-chapter-id={adopted.chapterId} title={adopted.title} role="status"><InkIcon name="check" size={14} />已采纳 {adopted.label} · {adopted.title}</span>}
-      <button type="button" className="zstudio-link zstudio-launch-history" data-testid="studio-topics" onClick={() => { onShow(); setHistoryOpen(true); }}><InkIcon name="history" />主题记录</button>
+      <div className="zstudio-launcher-end">
+        {chapter && referenceButton()}
+        <button type="button" className="zstudio-link zstudio-launch-history" data-testid="studio-topics" onClick={() => { if (!visible) setWide(false); onShow(); setHistoryOpen(true); }}><InkIcon name="history" size={14} />对话记录</button>
+      </div>
       {error !== null && <button className="zstudio-link zstudio-error" type="button" onClick={onShow}>{error}</button>}
     </div>;
   }
 
+  function handleSelectionToolbarKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      onFocusBody();
+      return;
+    }
+    const buttons = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
+    );
+    const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    const next = resolveSelectionToolbarFocusIndex(current < 0 ? 0 : current, buttons.length, event.key);
+    if (next === null) return;
+    event.preventDefault();
+    buttons[next]?.focus();
+  }
+
+  useLayoutEffect(() => {
+    const toolbar = selectionBarRef.current;
+    const workspace = toolbar?.parentElement;
+    const paper = workspace?.querySelector<HTMLElement>(".formal-stage");
+    if (!toolbar || !workspace || !paper) return;
+    // 浮条不参与稿纸排版。编辑器失焦后保留上次锚点，键盘可逐项操作。
+    let anchor: Range | null = null;
+    const place = () => {
+      const selection = document.getSelection();
+      if (selection?.rangeCount && !selection.isCollapsed && paper.contains(selection.anchorNode)) {
+        anchor = selection.getRangeAt(0).cloneRange();
+      }
+      const frame = workspace.getBoundingClientRect();
+      const page = paper.getBoundingClientRect();
+      const span = anchor?.getBoundingClientRect();
+      const gap = 8;
+      const height = toolbar.offsetHeight;
+      const lower = page.bottom - height - gap;
+      const upper = page.top + gap;
+      let top = lower;
+      if (span && span.height > 0) {
+        if (span.bottom + gap <= lower) top = span.bottom + gap;
+        else if (span.top - gap - height >= upper) top = span.top - gap - height;
+      }
+      toolbar.style.maxWidth = Math.max(0, page.width - 2 * gap) + "px";
+      const center = span?.width ? span.left + span.width / 2 : page.left + page.width / 2;
+      const left = Math.max(page.left + gap, Math.min(center - toolbar.offsetWidth / 2, page.right - gap - toolbar.offsetWidth));
+      toolbar.style.left = Math.round(left - frame.left) + "px";
+      toolbar.style.top = Math.round(Math.max(upper, Math.min(top, lower)) - frame.top) + "px";
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(paper);
+    document.addEventListener("selectionchange", place);
+    paper.addEventListener("scroll", place, true);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("selectionchange", place);
+      paper.removeEventListener("scroll", place, true);
+    };
+  }, [hasSelection, visible, chapterId]);
+
   function selectionBar() {
-    if (chapter === undefined) return null;
-    // 保留原位高度与按钮禁用契约，无选区时仅展示静默提示，避免正文首行跳动。
-    return <div className="zstudio-selection" role="group" aria-label="选区操作" data-active={hasSelection}
-      onMouseDown={(event) => { if (hasSelection) event.preventDefault(); }}>
-      <span className="zstudio-selection-hint" aria-hidden={hasSelection}>圈选正文后可精修、讨论、审稿或记伏笔</span>
-      <span className="zstudio-selection-badge" aria-hidden={!hasSelection}><InkIcon name="select" size={14} />已选正文</span>
+    if (chapter === undefined || !hasSelection) return null;
+    // 仅在选中正文时出现悬浮毛玻璃工具条，平时不占正文纵向空间。
+    return <div ref={selectionBarRef} className="zstudio-selection" role="toolbar" aria-label="选区操作" data-testid="studio-selection-bar" data-active="true"
+      onMouseDown={(event) => event.preventDefault()} onKeyDown={handleSelectionToolbarKeyDown}>
       <div className="zstudio-selection-actions">
-        <button type="button" className="zstudio-link" data-testid="studio-polish-formal" disabled={busy || !hasSelection}
-          onClick={() => beginCompanion("revise")}>精修选区</button>
-        <button type="button" className="zstudio-link" data-testid="studio-discuss-quote" disabled={busy || !hasSelection} onClick={() => beginCompanion("discuss")}>从选区开主题</button>
-        <button type="button" className="zstudio-link" data-testid="studio-check-passage" disabled={busy || !hasSelection} onClick={() => beginCompanion("review")}>审稿</button>
-        <button type="button" className="zstudio-link" data-testid="thread-plant" disabled={busy || !hasSelection} onClick={onPlant}>埋伏笔</button>
-        <button type="button" className="zstudio-link" data-testid="studio-record-fact" disabled={busy || !hasSelection} onClick={() => captureFact(false)}>记为事实</button>
-        <button type="button" className="zstudio-link" data-testid="studio-extract-fact" disabled={busy || !hasSelection} onClick={() => captureFact(true)}>提取事实</button>
+        <button type="button" className="zstudio-link" data-testid="studio-polish-formal" disabled={busy}
+          onClick={() => beginCompanion("revise")}><InkIcon name="wand" size={13} />精修选区</button>
+        <button type="button" className="zstudio-link" data-testid="studio-discuss-quote" disabled={busy}
+          onClick={() => beginCompanion("discuss")}>讨论选区</button>
+        <button type="button" className="zstudio-link" data-testid="studio-check-passage" disabled={busy}
+          onClick={() => beginCompanion("review")}>审稿</button>
+        <span className="zstudio-selection-sep" aria-hidden="true" />
+        <button type="button" className="zstudio-link" data-testid="thread-plant" disabled={busy}
+          onClick={onPlant}>埋伏笔</button>
+        <button type="button" className="zstudio-link" data-testid="studio-record-fact" disabled={busy}
+          onClick={() => captureFact(false)}>记为事实</button>
+        <button type="button" className="zstudio-link" data-testid="studio-extract-fact" disabled={busy}
+          onClick={() => captureFact(true)}>提取事实</button>
       </div>
     </div>;
   }
@@ -1567,9 +2314,15 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     </div>)}
   </div>;
 
-  const notices = pending?.data.notices.map((note) => <p className="zstudio-notice" key={note}>{note}</p>);
   const previewChapterCounts = pending?.task.target?.kind === "chapter" && pending.task.target.span === null
     ? countCompanionMaterials(pending.task.target, previewMaterials) : null;
+  const emptyContinuationNotices = pendingEmptyContinuation && pending !== null
+    ? pending.data.notices.filter((note) => hasEmptyContinuationNotice([note]))
+    : [];
+  const otherPreviewNotices = pendingEmptyContinuation && pending !== null
+    ? pending.data.notices.filter((note) => !hasEmptyContinuationNotice([note]))
+    : pending?.data.notices ?? [];
+  const remainingNotices = otherPreviewNotices.map((note) => <p className="zstudio-notice" key={note}>{note}</p>);
   const preview = pending === null ? null : <>
     <div className="zstudio-destination"><strong>{targetLabel(pending.task.target)}</strong>
       <span>{profiles.find((profile) => profile.id === pending.task.profileId)?.displayName ?? "未选模型"} · {
@@ -1586,22 +2339,43 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     </div>
     {pending.task.audition && <h3>同场试写 · 一次生成两段</h3>}
     {pending.data.decisions !== undefined && pending.data.decisions.length > 0 && <p data-testid="studio-preview-versions">
-      {useCurrent ? "已改用当前决定" : candidateAction !== undefined ? "沿用原稿决定" : "所选决定"} · {pending.data.decisions.map((ref) => `v${ref.version}`).join("、")}
+      {useCurrent ? "已改用最新方向" : candidateAction !== undefined ? "沿用原稿方向" : "所选方向"} · {pending.data.decisions.map((ref) => `v${ref.version}`).join("、")}
     </p>}
     {pending.data.lenses !== undefined && <StudioPreviewLenses lenses={pending.data.lenses} busy={busy} onChange={(next) => updatePreviewLenses(next, pending)} />}
     {pending.data.blocked && <div role="alert" data-testid="studio-blocked" className="zstudio-blocked">
       <strong>已在本机拦下，尚未发送</strong>
-      <p>{pending.data.segments?.length ? "请缩小到一个范围再预览。" :
-        pending.data.notices.at(-1) ?? "请核对指令和取材范围。"}</p>
+      <p>{pending.data.segments?.length ? "请缩小到一个范围再核对。" :
+        pending.data.notices.at(-1) ?? "请核对指令和视角范围。"}</p>
       <div className="zstudio-inline">
         <button type="button" className="btn" onClick={() => { setPanel(null); focusInput(); }}>修改指令</button>
         {topic && <button type="button" className="zstudio-link" data-testid="studio-check-conditions" onClick={() => togglePanel("directions")}>核对前提与方向</button>}
       </div>
     </div>}
-    {pending.data.notices.length < 2 ? pending.data.blocked && !pending.data.segments?.length ? null : notices :
+    {pendingEmptyContinuation && !pending.data.blocked && <div role="status" data-testid="studio-empty-continuation" className="zstudio-empty-continuation">
+      <strong>未带入上一章原句，请先核对</strong>
+      {emptyContinuationNotices.length > 0
+        ? emptyContinuationNotices.map((note) => <p key={note}>{note}</p>)
+        : <p>上一章暂无可带入的原句，当前将仅按你的指令继续写作。</p>}
+      <div className="zstudio-inline">
+        <button type="button" className="zstudio-link" onClick={() => togglePanel("settings")}>调整视角与范围</button>
+        <button type="button" className="zstudio-link" onClick={() => { setPanel(null); focusInput(); }}>修改指令</button>
+      </div>
+    </div>}
+    {pending.data.localObservations && <details className="zstudio-witness">
+      <summary data-testid="studio-witness-options">确认在场动作 · {pending.data.localObservations.length} 句尚未带入</summary>
+      <p>只选本次视角人物当时能看到或听到的内容。</p>
+      {pending.data.localObservations.map(({ key, quote }) =>
+        <button key={key} className="zstudio-link" type="button" data-testid="studio-witness" disabled={busy}
+          onClick={() => refreshMaterials(pending, {
+            ...pending.task, witnessed: [...(pending.task.witnessed ?? []), key],
+          })}>
+          <span>{quote}</span><strong>在场，带入这句</strong>
+        </button>)}
+    </details>}
+    {otherPreviewNotices.length < 2 ? pending.data.blocked && !pending.data.segments?.length ? null : remainingNotices :
       <details className="zstudio-notice-group">
-        <summary data-testid="studio-show-notices">有 {pending.data.notices.length} 条取材提示，展开核对</summary>
-        {notices}
+        <summary data-testid="studio-show-notices">有 {otherPreviewNotices.length} 条参考提示，展开核对</summary>
+        {remainingNotices}
       </details>}
     {pending.data.segments?.map((span) => <button className="zstudio-segment" type="button" key={span.from} data-testid="studio-segment" disabled={busy}
       onClick={() => chooseSegment(span)}><span>选这一段</span>{span.quote}</button>)}
@@ -1623,17 +2397,17 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       <MaterialList materials={[...pending.data.materials, ...(pending.removed ?? [])]} omitted={pending.omitted}
         onSource={onOpenSource} onOmit={(key) => { if (!busy) toggleMaterial(pending, key); }} />
     </>}
-    <div className="zstudio-confirm"><button className="btn btn-primary" type="button" data-testid="studio-confirm-send" disabled={pending.data.blocked || busy || selectedProfile === undefined}
-      onClick={() => work(() => send(pending.task, pending.data, pending.omitted))}>
-        {pending.data.blocked ? "请先调整取材" : firstGuideActive && !selectedProfile
+    <div className="zstudio-confirm"><button className="btn btn-primary" type="button" data-testid="studio-confirm-send" disabled={pending.data.blocked || busy || selectedProfile === undefined || pending.task.instruction.trim() === ""}
+      onClick={() => work(() => send(pending.task, pending.data, pending.omitted, computeCheckedMaterialKeys(pending.data.materials, pending.omitted)))}>
+        {pending.data.blocked ? "请先调整参考" : pending.task.instruction.trim() === "" ? "请先写下指令" : firstGuideActive && !selectedProfile
           ? configured.length ? "请先选择模型档案" : "请先配置模型档案"
-          : "确认以上材料并发送"}
+          : pendingEmptyContinuation ? "已知晓，继续发送" : "确认以上材料并发送"}
       </button></div>
   </>;
 
   const rightPanel = panel === null ? null : <aside className="zstudio-panel" data-testid="studio-panel">
     <header className="zstudio-section-head">
-      <h2>{{ passages: "定位返修范围", materials: "本次参考", settings: "取材设置", history: "运行记录", opinions: "审稿意见", directions: "作者前提与方向", official: "正式稿对照", reference: "分屏参考" }[panel]}</h2>
+      <h2>{{ passages: "定位返修范围", materials: "本次带入参考", settings: "视角与范围", history: "运行记录", opinions: "审稿意见", directions: "前提、方向与便签", official: "正式稿对照", reference: "分屏参考" }[panel]}</h2>
       <button className="zstudio-link" type="button" aria-label="收起侧栏" title="Esc 收起" data-testid="studio-hide-panel"
         onClick={() => panel === "reference" ? returnToDraft() : setPanel(null)}>{panel === "reference" ? "回到当前稿" : "收起"}</button>
     </header>
@@ -1642,7 +2416,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         changeTask({ intent: "revise", candidate, target: candidate.target, span });
         setJump({ ref: candidate.ref, span });
       }} />}
-      {panel === "materials" && <div data-testid="studio-material-preview">{pending === null ? <p>请在指令框旁点「预览取材」。</p> : preview}</div>}
+      {panel === "materials" && <div data-testid="studio-material-preview">{pending === null ? <p>请点下方参考摘要查看本次带入内容。</p> : preview}</div>}
       {panel === "official" && official !== null && <article className="zstudio-official"><h3>{official.title}</h3><p>{official.text}</p></article>}
       {panel === "reference" && pinned !== undefined && <article className="zstudio-official">
         <select aria-label="本机参考章" data-testid="studio-pin-chapter" value={pinned.id} onChange={(e) => pinChapter(e.target.value)}>
@@ -1747,13 +2521,48 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   </aside>;
 
   const taskLabel = matrix ? "编排多线卷纲" : taskFocus?.parents?.length === 2 ? "合写新稿" : taskFocus?.parents?.length === 1 ? "另写一版" :
-    taskFocus?.reviewMode === "facts" ? "提取事实提议" : intent === "discuss" && allowDraft ? "讨论并按指令起草" :
+    taskFocus?.reviewMode === "facts" ? "提取事实提议" : intent === "discuss" && allowDraft ? "讨论并起草正文" :
     intent === "draft" && scope === "cursor" ? "从光标续写" : intent === "draft" && scope === "chapter" ? "重写本章" :
     intent === "discuss" && topic !== null ? "继续讨论" : intents[intent];
 
   const checking = pending !== null && panel === "materials" && selectedProfile !== undefined;
+  const dirtyForPreview = !sessionSnapshot.clean && session !== null && (
+    (scope === "chapter" && taskFocus === null) ||
+    (scope === "append" && taskFocus === null && preceding?.id === sessionSnapshot.chapterId)
+  );
+  const previewCapsule = formatPreviewCapsule({
+    panelOpen: panel === "materials" && pending !== null,
+    loading: livePreview.loading,
+    summary: activeSummary,
+    dirtyChapter: dirtyForPreview,
+  });
+  const activeEmptyContinuation = activeSummary !== null && isEmptyContinuationPreview(activeSummary.task, activeSummary.data);
+  const showProfileNotice = !profilesCorrupt && (configured.length === 0 || selectedProfile === undefined);
+  const submitLabel = selectedProfile === undefined
+    ? (configured.length > 0 ? "选择模型" : "配置模型")
+    : activeSummary?.data.blocked
+      ? "查看拦下项"
+      : activeEmptyContinuation
+        ? "核对上章衔接"
+        : matrix
+          ? "生成大纲"
+          : intent === "discuss"
+            ? (allowDraft ? "讨论并起草" : "发送")
+            : intent === "revise"
+              ? "开始精修"
+              : intent === "review"
+                ? "开始审稿"
+                : continuing
+                  ? "续写下一章"
+                  : "开始起草";
+  const submitShowsArrow = !selectedProfile || Boolean(activeSummary?.data.blocked) || activeEmptyContinuation;
   const composer = <form className="zstudio-composer" data-testid="studio-composer" onChangeCapture={invalidate}
     onSubmit={(event) => { event.preventDefault(); if (!busy && !stream && !edit) submit(false); }}>
+    {showProfileNotice && <div className="zstudio-profile-notice" role="status" data-testid="studio-profile-notice">
+      <span>{configured.length === 0 ? "尚未连接 AI 模型，配好即可开始生成。" : "请选择一个可用的 AI 模型。"}</span>
+      {configured.length === 0 && <button type="button" className="zstudio-link zstudio-profile-notice-btn" data-testid="studio-profile-configure-early" disabled={busy}
+        onClick={() => work(onConfigure)}>去配置 <InkIcon name="right" size={13} /></button>}
+    </div>}
     <div className="zstudio-inline zstudio-composer-context">
       {taskFocus === null ? <>
         <select aria-label="写作目标" data-testid="studio-target-mode" value={scope} disabled={busy} onChange={(event) => newScope(event.target.value as Scope | "none")}>
@@ -1765,7 +2574,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         </select>
         <span className="zstudio-muted zstudio-target" data-testid="studio-target-label">{targetName}{scope === "append" && preceding !== undefined && ` · 接《${preceding.title}》之后`}</span>
         {hasDraftChoice && <label className="zstudio-check"><input type="checkbox" data-testid="studio-allow-draft"
-          checked={allowDraft} onChange={(event) => { setAllowDraft(event.target.checked); if (scope === "none" && event.target.checked) setScope("append"); }} />允许按指令起草</label>}
+          checked={allowDraft} onChange={(event) => { setAllowDraft(event.target.checked); if (scope === "none" && event.target.checked) setScope("append"); }} />同时起草正文</label>}
       </> : <>
         <strong>{taskLabel}</strong><span className="zstudio-muted" data-testid="studio-target-label">{targetName}
           {candidateAction !== undefined && topic !== null && ` · 稿版 ${candidateLabel(candidateAction.ref, topic.candidates)}`}</span>
@@ -1773,10 +2582,10 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
           onChange={(event) => setTaskFocus({ ...taskFocus, reviewMode: event.target.value as ReviewMode })}><option value="blind">盲读</option><option value="continuity">连续性审校</option></select>}
         {focusedSpan != null && <span className="zstudio-picked" data-testid="studio-selected-span" title={focusedSpan.quote}>{focusedSpan.quote}</span>}
         {taskFocus.opinion !== undefined && <span className="zstudio-picked" title={taskFocus.opinion.text}>按意见 · {taskFocus.opinion.text}</span>}
-        {!side && <button type="button" className="zstudio-link" data-testid="studio-unfocus" onClick={() => changeTask(null)}>取消本次操作</button>}
+        {!companionSide && <button type="button" className="zstudio-link" data-testid="studio-unfocus" onClick={() => changeTask(null)}>取消本次操作</button>}
       </>}
       {changedDirection && <label className="zstudio-check"><input type="checkbox" data-testid="studio-use-current" checked={useCurrent}
-        onChange={(event) => setUseCurrent(event.target.checked)} />改用当前决定{currentDecisions.map((ref) => ` v${ref.version}`).join("、")}</label>}
+        onChange={(event) => setUseCurrent(event.target.checked)} />改用最新方向{currentDecisions.map((ref) => ` v${ref.version}`).join("、")}</label>}
       {intent === "revise" && !sidePrompt && <select aria-label="精修选区" data-testid="studio-polish" value={polish === undefined ? "" : polish}
         onChange={(event) => {
           const value = event.target.value;
@@ -1784,13 +2593,13 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
           if (value === "style") setPanel("settings");
         }}><option value="">自由返修</option>{Object.entries(polishLabels).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select>}
       {topic === null && !continuing && intent !== "review" && <button className="zstudio-link zstudio-local-trigger" type="button" data-testid="studio-note"
-        onClick={() => togglePanel("directions")}>只留本机</button>}
+        title="仅保存在本机，不发给 AI" onClick={() => togglePanel("directions")}>私密便签</button>}
       {topic && !continuing && intent !== "review" && <button className="zstudio-link zstudio-picked" type="button" data-testid="studio-brief" onClick={() => togglePanel("directions")}>
         本章约定{brief ? ` v${brief.version} · ${brief.change || brief.cost || brief.visible || brief.preference || brief.keep || (brief.sample ? "已选写法" : "查看")}` :
-          currentDecisions.length ? ` · ${topic.decisions.find((item) => sameDecision(item.ref, currentDecisions[0]!))?.option.title ?? "已选方向"}` : " · 本机备注"}</button>}
+          currentDecisions.length ? ` · ${topic.decisions.find((item) => sameDecision(item.ref, currentDecisions[0]!))?.option.title ?? "已选方向"}` : " · 私密便签"}</button>}
       {topic && !continuing && !matrix && !taskFocus && (scope === "append" || scope === "chapter" || scope === "none") &&
         <button type="button" className="zstudio-link" data-testid="studio-audition" disabled={busy || !!stream} onClick={() => submit(false, false, "audition")}>试两种写法</button>}
-      {continuing && <button type="button" className="zstudio-link" data-testid="studio-handoff" disabled={busy} onClick={() => submit(true)}>接续依据</button>}
+      {continuing && <button type="button" className="zstudio-link" data-testid="studio-handoff" disabled={busy} onClick={() => submit(true)}>上章衔接</button>}
       {visible && !continuing && taskFocus === null && topic?.adoptions.some((record) => record.chapterId === chapterId) && <button className="zstudio-link" type="button"
         data-testid="studio-next" title="只按正式稿继续，不带旧计划" onClick={startNext}>从正式稿写下一章</button>}
       {sources.length > 0 && <button className="zstudio-link" type="button" onClick={() => togglePanel("settings")}>圈选原文 {sources.length}</button>}
@@ -1804,48 +2613,157 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
           const target = await captureTarget(scope, volumeId, title);
           changeTask({ intent: "review", target, reviewMode: "blind" });
         })}>审读正式稿</button>}
+      {chapter !== undefined && !companionSide && <button className="zstudio-link" type="button"
+        data-testid="quick-extract-facts-btn" disabled={busy} title="从当前章节自动提炼新人物与状态变化确认卡"
+        onClick={() => work(async () => {
+          const target = await captureTarget(hasSelection ? "selection" : "chapter", volumeId, title);
+          changeTask({ intent: "review", target, reviewMode: "facts" });
+          setInstruction("只从本章提取新出现的人物、关系或可核对的状态变化提议。每条指明对应原句，不代替作者确认。");
+          onShow();
+        })}>提取本章新设定</button>}
     </div>
+    {mentionQuery && mentionItems.length > 0 && (
+      <div className="studio-mention-menu" role="listbox" aria-label="引用人物、章节或伏笔" data-testid="studio-mention-menu">
+        {mentionItems.map((item, idx) => (
+          <button
+            key={item.id}
+            type="button"
+            role="option"
+            aria-selected={idx === mentionActiveIdx}
+            data-active={idx === mentionActiveIdx || undefined}
+            className="studio-mention-item"
+            onMouseDown={(event) => {
+              event.preventDefault();
+              applyMentionInsert(item.insert);
+            }}
+          >
+            <span>{item.label}</span>
+            <span className="studio-mention-kind">{item.kind}</span>
+          </button>
+        ))}
+      </div>
+    )}
     <textarea aria-label="创作指令" data-testid="studio-instruction" className="zstudio-instruction" ref={input} value={instruction}
-      rows={side ? isNew ? 4 : 2 : isNew ? 5 : 2} maxLength={24_000} onChange={(event) => setInstruction(event.target.value)}
+      rows={side ? isNew ? 4 : 2 : isNew ? 5 : 2} maxLength={24_000}
+      onCompositionStart={() => { setInstructionComposing(true); setMentionQuery(null); }}
+      onCompositionEnd={(event) => { setInstructionComposing(false); syncMentionTrigger(event.currentTarget.value, event.currentTarget.selectionStart ?? event.currentTarget.value.length, false); }}
+      onChange={(event) => {
+        setInstruction(event.target.value);
+        syncMentionTrigger(event.target.value, event.target.selectionStart ?? event.target.value.length, instructionComposing);
+      }}
       onKeyDown={(event) => {
-        if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing && !event.repeat && !busy && !stream && !edit) {
+        if (mentionQuery && mentionItems.length > 0 && !event.nativeEvent.isComposing && !instructionComposing) {
+          if (event.key === "ArrowDown") { event.preventDefault(); setMentionActiveIdx((i) => (i + 1) % mentionItems.length); return; }
+          if (event.key === "ArrowUp") { event.preventDefault(); setMentionActiveIdx((i) => (i - 1 + mentionItems.length) % mentionItems.length); return; }
+          if (event.key === "Enter" || event.key === "Tab") { event.preventDefault(); applyMentionInsert(mentionItems[mentionActiveIdx]!.insert); return; }
+          if (event.key === "Escape") { event.preventDefault(); setMentionQuery(null); return; }
+        }
+        if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing && !instructionComposing && !event.repeat && !busy && !stream && !edit) {
           event.preventDefault();
           submit(false);
         }
-      }} placeholder={continuing ? "只说「继续」，或告诉我从哪一句接下去…" : intent === "discuss" ? "想聊哪个人物、悬念或剧情走向？" : intent === "revise" ? polish ? "补充要求，或直接按「" + polishLabels[polish] + "」精修…" : "写一句反馈，或选一种精修方式…" : intent === "review" ? "想重点核对什么？（可留空）" : taskFocus?.parents?.length === 2 ? "分别保留 A、B 的哪些部分？" : "几句话写下人物、要发生的事和希望停住的地方…"} />
+      }} placeholder={continuing ? "直接发送即可续写，输入 @ 可引用人物或章节…" : intent === "discuss" ? "想聊哪个人物、悬念或剧情走向？（输入 @ 可点名）" : intent === "revise" ? polish ? "补充要求，或直接按「" + polishLabels[polish] + "」精修…" : "写一句反馈，或选一种精修方式…" : intent === "review" ? "想重点核对什么？（可留空）" : taskFocus?.parents?.length === 2 ? "分别保留 A、B 的哪些部分？" : "几句话写下人物、要发生的事和希望停住的地方…"} />
+    {!companionSide && intent !== "review" && (
+      <div className="zstudio-taste-row" aria-label="快捷创作叮嘱">
+        {["感情推拉", "群像博弈", "生活流质感", "强悬念钩子", "克制少形容词"].map((taste) => (
+          <button
+            key={taste}
+            type="button"
+            className="zstudio-taste-chip"
+            onClick={() => {
+              setInstruction((cur) => cur.includes(taste) ? cur : (cur.trim() ? `${cur.trim()}；保持${taste}` : `请注重${taste}`));
+              focusInput();
+            }}
+          >
+            + {taste}
+          </button>
+        ))}
+      </div>
+    )}
     <div className="zstudio-composer-foot">
-      <div className="zstudio-inline">
-        <span className="zstudio-muted">指令和取材发给</span>
+      <div className="zstudio-inline zstudio-composer-meta">
         <select aria-label="模型档案" data-testid="studio-profile" data-first-highlight={firstStage?.highlight === "profile" ? "true" : undefined} value={selectedProfile === undefined ? "" : selectedProfile.id}
-          disabled={busy || configured.length === 0} onChange={(event) => setProfileChoice(event.target.value)}>
-          {selectedProfile === undefined && <option value="">请选择模型档案</option>}
+          disabled={busy || configured.length === 0} onChange={(event) => {
+            const nextId = event.target.value;
+            setProfileChoice(nextId);
+            if (intent !== "review" && nextId) {
+              const nextRouting = { ...routingPref, primaryProfileId: nextId };
+              setRoutingPref(nextRouting);
+              saveModelRouting(nextRouting);
+            }
+          }}>
+          {selectedProfile === undefined && <option value="">{configured.length === 0 ? "未配置模型" : "选择模型"}</option>}
           {profiles.map((item) => <option key={item.id} value={item.id} disabled={!item.configured}>{item.displayName}{item.configured ? "" : " · " + profileHint(item.id)}</option>)}
         </select>
-        <button type="button" className="zstudio-link" data-testid="studio-settings" aria-expanded={panel === "settings"} onClick={() => togglePanel("settings")}><InkIcon name="tune" size={14} /> 取材设置</button>
-        <button type="button" className="zstudio-link" data-testid="studio-preview" data-first-highlight={highlightPreview ? "true" : undefined} aria-expanded={panel === "materials"} disabled={busy} onClick={() => pending === null ? submit(true) : togglePanel("materials")}>{panel === "materials" && pending ? "收起预览" : "预览取材"}</button>
+        {configured.length >= 2 && (
+          <button
+            type="button"
+            className="zstudio-link"
+            data-testid="model-routing-toggle"
+            aria-expanded={routingOpen}
+            title="设置主力写作与轻量辅助（审稿/提炼）模型自动分流"
+            onClick={() => setRoutingOpen((prev) => !prev)}
+          >
+            分流
+          </button>
+        )}
+        <button type="button" className="zstudio-link" data-testid="studio-settings" aria-expanded={panel === "settings"} onClick={() => togglePanel("settings")}><InkIcon name="sliders" size={13} />视角与范围</button>
+        <button
+          type="button"
+          className="zstudio-link zstudio-preview-capsule"
+          data-testid="studio-preview"
+          data-tone={previewCapsule.tone}
+          data-first-highlight={highlightPreview ? "true" : undefined}
+          aria-expanded={panel === "materials"}
+          title={previewCapsule.title}
+          disabled={busy}
+          onClick={() => panel === "materials" && pending !== null ? setPanel(null) : submit(true)}
+        >
+          {previewCapsule.label}
+        </button>
       </div>
       <div className="zstudio-inline zstudio-send-actions">
         {hasDraftChoice && !allowDraft && !checking && <button className="btn btn-ghost zstudio-discuss-draft" type="button" data-testid="studio-discuss-draft"
           disabled={busy || edit !== null} onClick={() => submit(false, true)}>
           讨论并起草{scope === "none" && volume !== undefined ? ` · ${volumeEnd(volume.title)}` : ""}
         </button>}
-        {checking ? <button type="button" className="btn btn-ghost" data-testid="studio-return-input"
-          onClick={() => { setPanel(null); focusInput(); }}><InkIcon name="edit" />修改指令</button> :
-          <button className="btn btn-primary zstudio-submit" type="submit" data-testid="studio-submit" aria-keyshortcuts="Meta+Enter Control+Enter"
+        {checking ? <button key="return" type="button" className="btn btn-ghost" data-testid="studio-return-input"
+          onClick={(event) => { event.preventDefault(); setPanel(null); focusInput(); }}><InkIcon name="edit" />修改指令</button> :
+          <button key="submit" className="btn btn-primary zstudio-submit" type="submit" data-testid="studio-submit" aria-keyshortcuts="Meta+Enter Control+Enter"
             title="⌘ Enter 或 Ctrl Enter" disabled={busy || edit !== null || !!stream}>
-            {selectedProfile === undefined ? configured.length > 0 ? "请选择档案" : "配置模型档案" : pending !== null ? "查看待确认的取材" :
-              `${taskLabel}${scope === "none" && taskFocus === null ? "" : ` · ${targetName}`}`}
-            <InkIcon name={pending || !selectedProfile ? "right" : "send"} />
+            {submitLabel}
+            <InkIcon name={submitShowsArrow ? "right" : "send"} />
           </button>}
       </div>
     </div>
+    {routingOpen && configured.length >= 2 && (
+      <div className="zstudio-routing-popover" data-testid="model-routing-popover">
+        <label>
+          轻量辅助模型（审稿与提炼设定自动选用，省钱提速）
+          <select
+            className="input"
+            value={routingPref.fastProfileId ?? ""}
+            onChange={(event) => {
+              const next = { ...routingPref, fastProfileId: event.target.value || undefined };
+              setRoutingPref(next);
+              saveModelRouting(next);
+            }}
+          >
+            <option value="">跟随主力模型（不分流）</option>
+            {configured.map((item) => (
+              <option key={item.id} value={item.id}>{item.displayName}</option>
+            ))}
+          </select>
+        </label>
+      </div>
+    )}
   </form>;
 
   return <>
     {!visible && <>{launcher()}{runBar}{selectionBar()}
       {panel === "reference" && chapter !== undefined && <div className="zstudio zstudio-split">{rightPanel}</div>}
     </>}
-    <section ref={desk} className="zstudio" aria-label="智能创作工作台" data-testid="studio-desk" data-side={side} hidden={!visible}
+    <section ref={desk} className="zstudio" aria-label="智能创作工作台" data-testid="studio-desk" data-side={side} data-side-kind={sideKind} hidden={!visible}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || busy) return;
         if (historyOpen) {
@@ -1860,11 +2778,11 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
           setExpanded(false);
         } else if (side) {
           event.preventDefault();
-          closeCompanion();
+          closeDesk();
         }
       }}>
-      {side && companion ? <CompanionHeader task={companion} session={session} busy={busy || !!stream} reading={!!candidate || !!stream}
-        hasSelection={hasSelection} previewMaterials={previewMaterials} previewBlocked={pending?.data.blocked} onRetake={() => beginCompanion(companion.action, false)}
+      {companionSide && companion ? <CompanionHeader task={companion} session={session} busy={busy || !!stream} reading={!!candidate || !!stream}
+        hasSelection={hasSelection} previewMaterials={companionPreviewMaterials} previewBlocked={activeSummary?.data.blocked} onRetake={() => beginCompanion(companion.action, false)}
         onChoose={(action) => {
           if (panel === "reference") setPanel(null);
           if (companion.action !== action || candidate || !taskFocus) preparePassage(action, companion.snapshot, false);
@@ -1874,30 +2792,34 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
           if (panel === "reference") { returnToDraft(); return; }
           const index = listing.chapters.findIndex((row) => row.id === chapterId);
           pinChapter(pinned?.id ?? listing.chapters[Math.max(0, index - 1)]!.id);
-        }} /> : <header className="zstudio-bar">
-        <div className="zstudio-inline">
-          <button className="btn btn-ghost zstudio-bar-topics" type="button" data-testid={visible ? "studio-topics" : undefined} aria-expanded={historyOpen}
-            onClick={() => { setHistoryOpen(!historyOpen); setPanel(null); }}><InkIcon name="history" />主题记录</button>
-          <div className="zstudio-mode-tabs" role="group" aria-label="创作模式">
-            <button className="btn btn-ghost" type="button" data-testid={visible ? "studio-open-discuss" : undefined}
-              aria-pressed={entrance === "discuss"} disabled={busy} onClick={() => switchEntrance("discuss")}><InkIcon name="chat" />聊一个主题</button>
+        }} /> : <header className="zstudio-bar" data-compact={deskSide}>
+        <div className="zstudio-inline zstudio-bar-primary">
+          <div className="zstudio-mode-tabs" role="group" aria-label="AI 助手模式">
             <button className="btn btn-ghost" type="button" data-testid={visible ? "studio-open-draft" : undefined}
-              aria-pressed={entrance === "draft"} disabled={busy} onClick={() => switchEntrance("draft")}><InkIcon name="edit" />写成整章</button>
+              aria-pressed={entrance === "draft"} disabled={busy} onClick={() => switchEntrance("draft")}><InkIcon name="sparkle" size={13} />写正文</button>
+            <button className="btn btn-ghost" type="button" data-testid={visible ? "studio-open-discuss" : undefined}
+              aria-pressed={entrance === "discuss" && !matrix} disabled={busy} onClick={() => switchEntrance("discuss")}><InkIcon name="chat" size={13} />聊剧情</button>
+            {(!isEmptyWelcome || matrix) && <button className="btn btn-ghost" type="button" data-testid="studio-plan" aria-pressed={matrix} disabled={busy}
+              onClick={openMatrix}><InkIcon name="grid" size={13} />大纲</button>}
           </div>
-          {(!isEmptyWelcome || matrix) && <button className="zstudio-link" type="button" data-testid="studio-plan" aria-pressed={matrix} disabled={busy}
-            onClick={openMatrix}><InkIcon name="grid" size={14} /> 大纲矩阵</button>}
-          {visible && referenceButton()}
+          <button className="btn btn-ghost zstudio-bar-topics" type="button" data-testid={visible ? "studio-topics" : undefined} aria-expanded={historyOpen}
+            title="切换历史对话与主题记录" onClick={() => { setHistoryOpen(!historyOpen); setPanel(null); }}><InkIcon name="history" size={14} />记录</button>
         </div>
-        <div className="zstudio-inline">
+        <div className="zstudio-inline zstudio-bar-secondary">
+          {visible && referenceButton()}
           {topic !== null && <>
             <button className="zstudio-link" type="button" data-testid="studio-decisions" aria-expanded={panel === "directions"} onClick={() => togglePanel("directions")}>方向</button>
             {topic.runs.some((run) => run.task.intent === "review") && <button className="zstudio-link" type="button" data-testid="studio-opinions" aria-expanded={panel === "opinions"} onClick={() => togglePanel("opinions")}>意见</button>}
-            <button className="zstudio-link" type="button" data-testid="studio-history" aria-expanded={panel === "history"} onClick={() => togglePanel("history")}>运行记录</button>
-            {officialChapter !== undefined && <button className="zstudio-link" type="button" data-testid="studio-compare-official" onClick={inspectOfficial}>对照正式稿</button>}
+            <button className="zstudio-link" type="button" data-testid="studio-history" aria-expanded={panel === "history"} onClick={() => togglePanel("history")}>生成记录</button>
+            {officialChapter !== undefined && <button className="zstudio-link" type="button" data-testid="studio-compare-official" onClick={inspectOfficial}>对照原稿</button>}
           </>}
+          {canExpandWide && <button className="zstudio-link zstudio-wide-toggle" type="button" data-testid="studio-expand-wide"
+            onClick={() => setWide(true)}><InkIcon name="focus" size={13} />宽屏</button>}
           {onSourceChapter && wide && !edit && !compare && <button className="zstudio-link" type="button" data-testid="companion-collapse"
             onClick={() => setWide(false)}><InkIcon name="compare" size={14} />回到伴写</button>}
-          <button className="btn btn-ghost zstudio-bar-close" type="button" data-testid="studio-close" onClick={() => edit === null ? onClose() : onCandidate(onClose)}><InkIcon name="back" />回到书稿</button>
+          {canCollapseToDeskSplit && <button className="zstudio-link zstudio-wide-toggle" type="button" data-testid="studio-collapse-split"
+            onClick={() => { setMatrix(false); setWide(false); }}><InkIcon name="compare" size={14} />分屏</button>}
+          <button className="btn btn-ghost zstudio-bar-close" type="button" data-testid="studio-close" title="收起 AI 助手 (Esc)" onClick={closeDesk}><InkIcon name="close" size={14} /><span>回书稿</span></button>
         </div>
       </header>}
       {firstStage !== null && <FirstChapterStudio
@@ -1936,7 +2858,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
             suggestion={fact.suggestion} onOpenSource={onOpenSource} onClose={() => setFact(null)} onSaved={() => {
               setFact(null); setStatus("事实已由作者确认并保存。"); setPending(null); onFactSaved();
             }} /> : <>
-            {side && candidate && view === "reading" ?
+            {companionSide && candidate && view === "reading" ?
               <Replacement candidate={candidate} busy={busy} onAdopt={adopt} onClose={closeCompanion} onEdit={() => {
                 setWide(true); setExpanded(true); setEdit({ candidate, text: candidate.text, saving: false });
               }} /> : sidePrompt ? <div className="companion-welcome">
@@ -1955,13 +2877,34 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
                   <p>{intent === "review" ? "盲读只看文字，连续性审校会核对可用前文。" :
                     "聊聊人物动机、情节走向，或先查一查前文。"}</p>}
               </div> : isNew ? <div className="zstudio-intro">
-              {isEmptyWelcome && <Landscape />}
-              <span className="zstudio-kicker">{isEmptyWelcome ? listing.book.title : `${listing.book.title} / ${targetName}`}</span>
-              <h1>{continuing ? "接着上一章写" : matrix ? taskLabel : intent === "discuss" ? "聊一个主题" :
+              <span className="zstudio-kicker">{isEmptyWelcome ? listing.book.title : `${listing.book.title} · ${targetName}`}</span>
+              <h1>{continuing ? "接着上一章写" : matrix ? taskLabel : intent === "discuss" ? "聊一聊剧情走向" :
                 intent === "draft" && scope === "append" && !preceding ? "从第一章开始" : taskLabel}</h1>
-              {continuing && preceding ? <p>从《{preceding.title}》的正式稿接起，可先看接续依据。</p> :
-                intent === "draft" && scope === "append" ? <p>{isEmptyWelcome ? "写下几句想法生成初稿，或直接自己动笔。采纳后才写入书中。" : "写下几句想法，先读一版完整章稿。采纳后才写入书中。"}</p> :
-                intent === "discuss" && <p>{matrix ? "说说想交织的几条线，再把场景安排到章节里。" : "从一个人物、一场冲突或一个还没想好的结局聊起。"}</p>}
+              {continuing && preceding ? <p>会从《{preceding.title}》最新保存的正文往下接，点下方参考胶囊可随时核对。</p> :
+                intent === "draft" && scope === "append" ? <p>{isEmptyWelcome ? "写下几句想法生成初稿，或直接自己动笔。满意采纳后才会写入正式书稿。" : "写下这一章的想法生成初稿，满意采纳后才写入书中。"}</p> :
+                intent === "discuss" && <p>{matrix ? "说说想交织的几条线，再把场景安排到章节里。" : "聊聊人物动机、冲突转折，或卡文时让 AI 给几个反套路走向。"}</p>}
+              {!isEmptyWelcome && !matrix && (continuing || intent === "discuss") && (
+                <div className="zstudio-quick-prompts" aria-label="快捷指令建议">
+                  {(continuing
+                    ? ["顺着上一章结尾的悬念继续往下写", "切换到一个更有压迫感的新场景"]
+                    : ["帮我构思 3 个反套路的情节走向", "梳理当前人物之间的核心冲突与伏笔"]
+                  ).map((promptText) => (
+                    <button
+                      key={promptText}
+                      type="button"
+                      className="zstudio-quick-chip"
+                      disabled={busy}
+                      onClick={() => {
+                        invalidate();
+                        setInstruction(promptText);
+                        focusInput();
+                      }}
+                    >
+                      <InkIcon name="sparkle" size={12} />{promptText}
+                    </button>
+                  ))}
+                </div>
+              )}
               {isEmptyWelcome && !matrix && (onQuickCreateChapter !== undefined || showTryExample || showClearExample) && <p className="zstudio-inline zstudio-intro-actions">
                 {onQuickCreateChapter !== undefined && <>
                   <button type="button" className="btn btn-ghost" data-testid="studio-write-myself" data-first-highlight={highlightWriteMyself ? "true" : undefined} disabled={busy || volume === undefined}
@@ -2044,14 +2987,14 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
                 </>}
               </section>}
             {view !== "reading" && candidate !== null && <button className="zstudio-link zstudio-reread" type="button" data-testid="studio-reread" onClick={() => pick(candidate)}>回到所读候选</button>}
-            {reading && !side && <div className="zstudio-inline zstudio-reading-bar">
+            {reading && !companionSide && <div className="zstudio-inline zstudio-reading-bar">
               <button type="button" data-testid="studio-expand" aria-expanded={expanded} className="zstudio-link" onClick={() => {
                 setExpanded(!expanded);
                 if (!expanded) focusInput();
               }}><InkIcon name={expanded ? "down" : "edit"} size={14} /> {expanded ? "收起指令" : "写指令"}</button>
               {!expanded && <small>{readingTrials ? "选好写法或填写反馈，再起草整章" : "选中原文或点「返修选区」定位"}</small>}
             </div>}
-            {(!stream || view !== "stream") && (!reading || expanded) && !(side && candidate && view === "reading") && composer}
+            {(!stream || view !== "stream") && (!reading || expanded) && !(companionSide && candidate && view === "reading") && composer}
           </>}
         </div>
         {(visible || panel !== "reference") && rightPanel}

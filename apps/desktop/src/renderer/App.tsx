@@ -1,6 +1,7 @@
 import { BookMaintenance, type MaintenanceRequest } from "./BookMaintenance.js";
+import { BookRail, type RailTab } from "./BookRail.js";
 import { FirstChapterEditor } from "./FirstChapterEditor.js";
-import { BookOnboardingCue, OnboardingPanel, type OnboardingPanelAction } from "./OnboardingGuide.js";
+import { OnboardingPanel, type OnboardingPanelAction } from "./OnboardingGuide.js";
 import { ReadingSettings } from "./ReadingSettings.js";
 import {
   advanceFirstChapterToEditor,
@@ -16,6 +17,7 @@ import {
   saveOnboardingStatus,
   type FirstChapterGuideState,
   type OnboardingEntry,
+  type OnboardingEntryIntent,
   type OnboardingPath,
   type OnboardingStatus,
   type PendingFirstChapterHandoff,
@@ -28,7 +30,7 @@ import {
   type BookChapterSummary,
   type BookCreateChapterRequest,
   type BookDiagnosticEntry,
-  type BookFact,
+  type BookEntitySummary,
   type BookFindCutoff,
   type BookFindResult,
   type BookMaintenanceInput, type BookMaintenancePreview,
@@ -47,8 +49,28 @@ import {
   type WorkspacePortDeliveryPayload,
   type WorkspacePortWindowEnvelope,
 } from "../shared/shell-contract.js";
-import { ChapterEditor, quoteRange, type ChapterEditorAccess } from "./ChapterEditor.js";
+import { ChapterEditor, quoteRange, type ChapterCritiqueAnchor, type ChapterEditorAccess } from "./ChapterEditor.js";
+import {
+  DAILY_TARGET_PRESETS,
+  loadDailyProgress,
+  localDateKey,
+  observeChapterWordCount,
+  recentSevenDayBars,
+  saveDailyProgress,
+  type DailyProgressState,
+} from "./daily-progress.js";
+import { ManuscriptImportModal, type ManuscriptImportConfirmPayload } from "./ManuscriptImportModal.js";
+import { StyleWorkshopModal } from "./StyleWorkshopModal.js";
+import "./editor-flow.css";
 import { ChapterSession, errorMessage } from "./chapter-session.js";
+import {
+  EntityCreatePanel,
+  EntityPanel,
+  entityKindLabel,
+  formatBookPointLabel,
+  formatFactTimeline,
+  formatForeshadowExcerpt,
+} from "./EntityPanel.js";
 import { OrphanRecovery, readComparison, type Comparison } from "./RecoveryComparison.js";
 import { BookShelf, formatCreateRejection, type ShelfErrorDetail } from "./BookShelf.js";
 import { Brand, InkIcon } from "./InkIcon.js";
@@ -56,6 +78,7 @@ import { SearchPanel, type QuoteJump } from "./SearchPanel.js";
 import { StudioDesk } from "./StudioDesk.js";
 import { StudioImpact } from "./StudioImpact.js";
 import { connectBookAndStudio, type StudioClient } from "./studio-client.js";
+import "./navigation.css";
 import { adoptionCreationId, exactSpan, locateSpan, sameCandidate, type OfficialTarget, type StudioCandidate,
   type StudioMaterial, type WritingTarget } from "../shared/studio-contract.js";
 
@@ -71,74 +94,62 @@ type CaptureScope = "append" | "chapter" | "selection" | "cursor";
 const LAST_MENTION_INDEX_WAIT_MS = 2_000;
 const LAST_MENTION_INDEX_POLL_MS = 125;
 
-const ENTITY_KIND_LABELS = new Map<string, string>([
-  ["character", "人物"],
-  ["place", "地点"],
-  ["location", "地点"],
-  ["item", "物件"],
-  ["object", "物件"],
-  ["artifact", "物件"],
-  ["faction", "势力"],
-  ["organization", "势力"],
-  ["group", "势力"],
-  ["concept", "设定"],
-  ["rule", "设定"],
-  ["system", "设定"],
-]);
+export { entityKindLabel, formatBookPointLabel, formatFactTimeline, formatForeshadowExcerpt };
 
-export function entityKindLabel(kind: string | null | undefined): string {
-  const trimmed = kind?.trim() ?? "";
-  if (trimmed.length === 0) return "设定";
-  return ENTITY_KIND_LABELS.get(trimmed.toLowerCase()) ?? trimmed;
-}
-
-export function formatForeshadowExcerpt(note: string, maxChars = 24): string {
-  const normalized = note.replace(/\s+/g, " ").trim();
-  if (normalized.length === 0) return "";
-  const chars = Array.from(normalized);
-  if (chars.length <= maxChars) return normalized;
-  return `${chars.slice(0, maxChars).join("")}…`;
-}
-
-type ChapterTitleLookup = ReadonlyMap<string, string> | Readonly<Record<string, string>>;
-
-function lookupChapterTitle(chapterId: string, titles?: ChapterTitleLookup): string | undefined {
-  if (!titles) return undefined;
-  if (titles instanceof Map) return titles.get(chapterId);
-  return Object.hasOwn(titles, chapterId) ? (titles as Readonly<Record<string, string>>)[chapterId] : undefined;
-}
-
-export function formatBookPointLabel(
-  point: BookPoint | null | undefined,
-  chapterTitles?: ChapterTitleLookup,
-  options?: { readonly nullLabel?: string; readonly maxQuoteChars?: number },
-): string {
-  if (point === null || point === undefined) {
-    return options?.nullLabel ?? "尚未向读者揭示";
+export async function resolveCreateDirectory(options: {
+  readonly dirInput: string;
+  readonly guidedIdea?: string;
+  readonly pickDirectory: () => Promise<string | null>;
+}): Promise<
+  | { readonly kind: "ready"; readonly bookDir: string }
+  | { readonly kind: "cancelled" }
+  | { readonly kind: "error"; readonly message: string }
+> {
+  const trimmed = options.dirInput.trim();
+  if (trimmed.length > 0) return { kind: "ready", bookDir: trimmed };
+  if (options.guidedIdea !== undefined) {
+    return { kind: "error", message: "请先选一个空文件夹，再新建这本书" };
   }
-  const title = lookupChapterTitle(point.chapter, chapterTitles);
-  const chapterLabel = title && title.trim().length > 0 ? `《${title.trim()}》` : `章节 ${point.chapter}`;
-  if ("edge" in point) {
-    return `${chapterLabel}${point.edge === "start" ? "章首" : "章末"}`;
-  }
-  const excerpt = formatForeshadowExcerpt(point.after, options?.maxQuoteChars ?? 18);
-  return excerpt.length > 0 ? `${chapterLabel}「${excerpt}」之后` : `${chapterLabel}原句之后`;
+  const picked = await options.pickDirectory();
+  if (picked === null || picked.trim().length === 0) return { kind: "cancelled" };
+  return { kind: "ready", bookDir: picked.trim() };
 }
 
-export function formatFactTimeline(
-  fact: Pick<BookFact, "validFrom" | "validTo" | "readerFrom">,
-  chapterTitles?: ChapterTitleLookup,
-): string {
-  const parts: string[] = [`自${formatBookPointLabel(fact.validFrom, chapterTitles)}起生效`];
-  if (fact.validTo !== undefined) {
-    parts.push(`至${formatBookPointLabel(fact.validTo, chapterTitles)}止`);
-  }
-  parts.push(
-    fact.readerFrom === null
-      ? "尚未向读者揭示"
-      : `读者自${formatBookPointLabel(fact.readerFrom, chapterTitles)}可知`,
-  );
-  return parts.join(" · ");
+export function resolveWorkspaceSplitLayout(state: {
+  readonly studioOpen: boolean;
+  readonly docked: OfficialTarget | null;
+  readonly splitStudio: boolean;
+  readonly hasChapter: boolean;
+  readonly hasStudio: boolean;
+  readonly leavePending: boolean;
+  readonly composing: boolean;
+}): { readonly companionLayout: boolean; readonly formalStageHidden: boolean } {
+  const sideVisible = state.docked !== null || state.splitStudio;
+  const companionLayout = state.studioOpen && sideVisible && state.hasChapter;
+  const formalStageHidden =
+    state.studioOpen &&
+    (!sideVisible || !state.hasChapter) &&
+    state.hasStudio &&
+    !state.leavePending &&
+    !state.composing;
+  return { companionLayout, formalStageHidden };
+}
+
+export function resolveImpactContext(state: {
+  readonly activeDoc: BookReadResult | null;
+  readonly entities: ReadonlyArray<Pick<BookEntitySummary, "id">>;
+  readonly hasChapter: boolean;
+  readonly selectedQuote: string | undefined;
+}): { readonly initialEntityId: string | undefined; readonly initialQuote: string | undefined } {
+  const activeEntityId = state.activeDoc?.kind === "entity" ? state.activeDoc.id : undefined;
+  const initialEntityId =
+    activeEntityId !== undefined && state.entities.some((item) => item.id === activeEntityId)
+      ? activeEntityId
+      : undefined;
+  const trimmedQuote = state.selectedQuote?.trim() ?? "";
+  const initialQuote =
+    state.hasChapter && trimmedQuote.length > 0 ? trimmedQuote : undefined;
+  return { initialEntityId, initialQuote };
 }
 
 export function App() {
@@ -148,7 +159,8 @@ export function App() {
     profiles: [],
   });
   const shelfToggle = useRef<HTMLButtonElement>(null);
-  const onboardingToggle = useRef<HTMLButtonElement>(null);
+  const moreMenuRef = useRef<HTMLDetailsElement>(null);
+  const moreMenuTrigger = useRef<HTMLElement>(null);
   const [onboardingPref, setOnboardingPref] = useState<{ readonly status: OnboardingStatus; readonly notice: string }>(() => loadOnboardingStatus());
   const [guideOpen, setGuideOpen] = useState(false);
   const [guideStep, setGuideStep] = useState<0 | 1 | 2>(0);
@@ -161,7 +173,6 @@ export function App() {
     useState<Extract<FirstChapterGuideState, { stage: "studio" }> | null>(null);
   const [onboardingEntry, setOnboardingEntry] = useState<OnboardingEntry | undefined>(undefined);
   const [showStarterExample, setShowStarterExample] = useState(false);
-  const [bookCueDismissed, setBookCueDismissed] = useState(false);
   const [launcherOpen, setLauncherOpen] = useState(true);
   const [dirInput, setDirInput] = useState("");
   const [titleInput, setTitleInput] = useState("");
@@ -176,8 +187,15 @@ export function App() {
   const [client, setClient] = useState<WorkspacePortClient | null>(null);
   const [studio, setStudio] = useState<StudioClient | null>(null);
   const [focused, setFocused] = useState(false);
+  const [railCollapsed, setRailCollapsed] = useState(false);
   const [hasSelection, setHasSelection] = useState(false);
+  const [selectedQuote, setSelectedQuote] = useState<string | undefined>(undefined);
   const [docked, setDocked] = useState<OfficialTarget | null>(null);
+  const [splitStudio, setSplitStudio] = useState(false);
+  const [creatingEntity, setCreatingEntity] = useState(false);
+  const [railTab, setRailTab] = useState<RailTab>("chapters");
+  const [collapsedVolumes, setCollapsedVolumes] = useState<ReadonlySet<string>>(() => new Set());
+  const [openThreadIds, setOpenThreadIds] = useState<ReadonlySet<string>>(() => new Set());
   const [maintenance, setMaintenance] = useState<MaintenanceRequest | null>(null);
   const [maintenanceNotice, setMaintenanceNotice] = useState<string | { error: string } | null>(null);
   const [maintenanceEpoch, setMaintenanceEpoch] = useState(0);
@@ -187,8 +205,42 @@ export function App() {
     return () => clearTimeout(clear);
   }, [maintenanceNotice]);
   const [studioOpen, setStudioOpen] = useState(false);
+  const closeStudio = useCallback(() => {
+    setStudioOpen(false);
+    setSplitStudio(false);
+  }, []);
   const [showStudioChapters, setShowStudioChapters] = useState(false);
-  const [launchRequest, setLaunchRequest] = useState<{ id: string; source?: Source; instruction?: string; matrix?: boolean; revise?: boolean }>();
+  const [launchRequest, setLaunchRequest] = useState<{ id: string; source?: Source; instruction?: string; matrix?: boolean; revise?: boolean; inlineMode?: "selection" | "cursor"; polish?: "dialogue" | "senses" | "plain" | "style" }>();
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [styleWorkshopOpen, setStyleWorkshopOpen] = useState(false);
+  const pendingImportRef = useRef<{ readonly requestedBookDir: string; readonly payload: ManuscriptImportConfirmPayload } | null>(null);
+  const [dailyProgress, setDailyProgress] = useState<DailyProgressState>(() => loadDailyProgress());
+  const [dailyOpen, setDailyOpen] = useState(false);
+  const dailyPopoverRef = useRef<HTMLDivElement>(null);
+  const [critiqueAnchors, setCritiqueAnchors] = useState<readonly ChapterCritiqueAnchor[]>([]);
+  const [focusOpinionRequest, setFocusOpinionRequest] = useState<{ id: string; opinionId: string }>();
+
+  const mountedBookId = shellState.session.kind === "mounted" ? shellState.session.bookId : null;
+  const handleWordCountChange = useCallback((chapterId: string, count: number) => {
+    if (!mountedBookId) return;
+    setDailyProgress((cur) => {
+      const next = observeChapterWordCount(cur, { bookId: mountedBookId, chapterId, count });
+      if (next !== cur) saveDailyProgress(next);
+      return next;
+    });
+  }, [mountedBookId]);
+
+  useEffect(() => {
+    if (!dailyOpen) return;
+    const onPointer = (event: PointerEvent) => {
+      if (event.target instanceof Node && !dailyPopoverRef.current?.contains(event.target)) {
+        setDailyOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointer);
+    return () => document.removeEventListener("pointerdown", onPointer);
+  }, [dailyOpen]);
   const [chapter, setChapter] = useState<ChapterSession | null>(null);
   const composing = useSyncExternalStore(
     useCallback((notify) => chapter?.subscribe(notify) ?? (() => {}), [chapter]),
@@ -286,6 +338,7 @@ export function App() {
   function showDocument(doc: BookReadResult | null, key: string | null, workspace: WorkspacePortClient | null, jump?: QuoteJump) {
     chapterRef.current?.dispose();
     setHasSelection(false);
+    setSelectedQuote(undefined);
     const nextChapter = doc?.kind === "chapter" && workspace !== null
       ? new ChapterSession(doc, workspace, () => void refreshRecoveries(), (title) => {
           setListing((previous) => previous === null ? null : {
@@ -298,6 +351,7 @@ export function App() {
     setChapter(nextChapter);
     setActiveDoc(doc);
     setSelectionKey(key);
+    setCreatingEntity(false);
     setCandidate(null);
     setOrphan(null);
     return nextChapter;
@@ -326,6 +380,9 @@ export function App() {
       setClient(null);
       setStudio(null);
       setDocked(null);
+      setSplitStudio(false);
+      setCreatingEntity(false);
+      setSelectedQuote(undefined);
       setMaintenance(null);
       setMaintenanceNotice(null);
     }
@@ -369,12 +426,18 @@ export function App() {
         setListing(null);
         setRecoveries([]);
         setStudioOpen(false);
+        setSplitStudio(false);
+        setCreatingEntity(false);
+        setSelectedQuote(undefined);
+        setRailTab("chapters");
+        setCollapsedVolumes(new Set());
+        setOpenThreadIds(new Set());
         setFocused(false);
+        setRailCollapsed(false);
         setShowStudioChapters(false);
         setLaunchRequest(undefined);
         setOnboardingEntry(undefined);
         setShowStarterExample(false);
-        if (previous !== null) setBookCueDismissed(true);
         setSelectedShelfPath(null);
         setShelfOnboardingReplay(false);
         setShelfGuidedOpen(false);
@@ -394,6 +457,64 @@ export function App() {
       try {
         const nextListing = await connected.list();
         if (bindingRef.current !== binding) return;
+        if (!sameBook && pendingImportRef.current !== null && nextListing.chapters.length === 0 &&
+            nextListing.diagnostics.length === 0 && nextListing.entities.length === 0 && nextListing.book.volumes[0]) {
+          const pending = pendingImportRef.current;
+          pendingImportRef.current = null;
+          const batch = pending.payload;
+          const volId = nextListing.book.volumes[0].id;
+          let firstCreatedId: string | null = null;
+          setMaintenanceNotice(`正在导入「${batch.bookTitle}」（共 ${batch.chapters.length} 章）…`);
+          for (let i = 0; i < batch.chapters.length; i += 1) {
+            if (bindingRef.current !== binding) return;
+            const item = batch.chapters[i]!;
+            const created = await connected.createChapter({
+              mountId: payload.mountId,
+              saveId: `imp_create_${crypto.randomUUID()}`,
+              volumeId: volId,
+              title: item.title,
+              editSeq: 1,
+            });
+            if (created.status !== "saved") {
+              setReadError(`导入第 ${i + 1} 章《${item.title}》失败：${created.message}`);
+              break;
+            }
+            const disk = await connected.read({ id: created.chapterId });
+            if (disk.kind === "chapter" && item.body.length > 0) {
+              const saved = await connected.save({
+                mountId: payload.mountId,
+                saveId: `imp_save_${crypto.randomUUID()}`,
+                chapterId: disk.id,
+                editSeq: 2,
+                expectedFileHash: disk.fileHashHex,
+                expectedCheckoutToken: disk.checkoutToken,
+                target: {
+                  rawText: `${disk.rawText}${item.body}`,
+                  hasBom: disk.hasBom,
+                },
+              });
+              if (saved.status !== "saved") {
+                setReadError(`写入第 ${i + 1} 章正文失败：${saved.message}`);
+              }
+            }
+            if (firstCreatedId === null) firstCreatedId = created.chapterId;
+          }
+          const refreshed = await connected.list();
+          if (bindingRef.current !== binding) return;
+          setListing(refreshed);
+          setClient(connected);
+          setStudio(connectedPorts.studio);
+          setLauncherOpen(false);
+          setActionError(null);
+          setMaintenanceNotice(`已完成导入「${batch.bookTitle}」，共 ${batch.chapters.length} 章。`);
+          if (firstCreatedId) {
+            const firstDoc = await connected.read({ id: firstCreatedId });
+            if (bindingRef.current === binding && firstDoc.kind === "chapter") {
+              showDocument(firstDoc, `id:${firstDoc.id}`, connected);
+            }
+          }
+          return;
+        }
         setListing(nextListing);
         setClient(connected);
         setStudio(connectedPorts.studio);
@@ -457,7 +578,7 @@ export function App() {
       if (navigating.current || adopting.current) return false;
       mainLeaving.current = true;
       const current = chapterRef.current;
-      if (current?.needsProtection) setStudioOpen(false);
+      if (current?.needsProtection) closeStudio();
       return current === null || await current.prepareLeave();
     }, () => {
       mainLeaving.current = false;
@@ -480,6 +601,21 @@ export function App() {
     };
   }, []);
 
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const menu = moreMenuRef.current;
+      if (!menu?.open) return;
+      if (event.target instanceof Node && menu.contains(event.target)) return;
+      menu.open = false;
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, []);
+
+  function closeMoreMenu() {
+    if (moreMenuRef.current) moreMenuRef.current.open = false;
+  }
+
   function updateOnboardingStatus(nextStatus: Exclude<OnboardingStatus, "pending">) {
     const result = saveOnboardingStatus(nextStatus);
     setOnboardingPref({ status: nextStatus, notice: "" });
@@ -495,7 +631,6 @@ export function App() {
     setFirstChapter(null);
     setResumableFirstChapter(null);
     setShowStarterExample(false);
-    setBookCueDismissed(true);
     setGuideOpen(false);
   }
 
@@ -510,7 +645,6 @@ export function App() {
     updateOnboardingStatus("completed");
     setShelfOnboardingReplay(false);
     setShowStarterExample(false);
-    setBookCueDismissed(true);
     setGuideOpen(false);
   }
 
@@ -549,7 +683,6 @@ export function App() {
       if (entry === null) return;
       setOnboardingEntry({ id: crypto.randomUUID(), intent: entry });
       setShowStarterExample(true);
-      setBookCueDismissed(false);
       updateOnboardingStatus("completed");
     }
     setSelectedShelfPath(null);
@@ -570,7 +703,7 @@ export function App() {
     }
   }
 
-  async function openBook(request: OpenBookRequest, guidedIdea?: string) {
+  async function openBook(request: OpenBookRequest, guidedIdea?: string, guidedIntent?: OnboardingEntryIntent): Promise<{ ok: boolean; errorMessage?: string }> {
     const isGuided = typeof guidedIdea === "string" && guidedIdea.trim().length > 0;
     const shelfPath = !isGuided && shellState.session.kind === "idle" ? selectedShelfPath : null;
     setGuideOpen(false);
@@ -578,12 +711,13 @@ export function App() {
     setActionError(null);
     try {
       const res = await window.zhibiShell.openBook(request);
+      let errText: string | undefined;
       if (!res.ok && res.reason !== "leave_cancelled") {
-        setActionError(
-          res.reason === "create_rejected"
-            ? formatCreateRejection(res.rejection, res.message)
-            : res.message,
-        );
+        const formatted = res.reason === "create_rejected"
+          ? formatCreateRejection(res.rejection, res.message)
+          : res.message;
+        setActionError(formatted);
+        errText = typeof formatted === "string" ? formatted : `${formatted.summary}${formatted.guidance ? `（${formatted.guidance}）` : ""}`;
       }
       if (res.ok && request.mode === "new") {
         setTitleInput("");
@@ -596,7 +730,11 @@ export function App() {
         if (isGuided) setSelectedShelfPath(null);
         const handoff = { mode: request.mode, ok: res.ok, bookDir: canonicalDir };
         setPendingHandoff(isGuided
-          ? resolveFirstChapterHandoff({ ...handoff, idea: guidedIdea })
+          ? resolveFirstChapterHandoff({
+              ...handoff,
+              idea: guidedIdea,
+              ...(guidedIntent !== undefined ? { intent: guidedIntent } : {}),
+            })
           : resolveNewBookHandoff({ ...handoff, selectedPath: shelfPath }));
       } else {
         setPendingHandoff(null);
@@ -607,31 +745,73 @@ export function App() {
           setResumableFirstChapter(null);
         }
       }
+      return { ok: res.ok, errorMessage: errText };
     } catch (error) {
       setPendingHandoff(null);
-      setActionError(errorMessage(error));
+      const msg = errorMessage(error);
+      setActionError(msg);
+      return { ok: false, errorMessage: msg };
     } finally {
       setBusy(false);
     }
   }
 
+  async function handleHeroCreate(idea: string, intent: OnboardingEntryIntent) {
+    pendingImportRef.current = null;
+    const trimmedDir = dirInput.trim();
+    const targetDir = trimmedDir.length > 0 ? trimmedDir : await handlePickDirectory();
+    if (targetDir === null || targetDir.trim().length === 0) return;
+    const title = titleInput.trim();
+    await openBook(
+      { mode: "new", bookDir: targetDir.trim(), ...(title.length > 0 ? { title } : {}) },
+      idea,
+      intent,
+    );
+  }
+
   async function handleOpenExisting(directory: string) {
+    pendingImportRef.current = null;
     const target = directory.trim() || await handlePickDirectory();
     if (target === null) return;
     await openBook({ mode: "existing", bookDir: target });
   }
 
   async function handleCreateNew(guidedIdea?: string) {
-    const target = dirInput.trim();
-    if (target.length === 0) {
-      setActionError("请先选一个空文件夹，再新建这本书");
+    pendingImportRef.current = null;
+    const resolved = await resolveCreateDirectory({
+      dirInput,
+      guidedIdea,
+      pickDirectory: handlePickDirectory,
+    });
+    if (resolved.kind === "cancelled") return;
+    if (resolved.kind === "error") {
+      setActionError(resolved.message);
       return;
     }
     const title = titleInput.trim();
     await openBook(
-      { mode: "new", bookDir: target, ...(title.length > 0 ? { title } : {}) },
+      { mode: "new", bookDir: resolved.bookDir, ...(title.length > 0 ? { title } : {}) },
       guidedIdea,
     );
+  }
+
+  async function handleConfirmImport(payload: ManuscriptImportConfirmPayload) {
+    const targetDir = await handlePickDirectory();
+    if (targetDir === null || targetDir.trim().length === 0) return;
+    const trimmedDir = targetDir.trim();
+    setImportError(null);
+    pendingImportRef.current = { requestedBookDir: trimmedDir, payload };
+    const result = await openBook({
+      mode: "new",
+      bookDir: trimmedDir,
+      title: payload.bookTitle,
+    });
+    if (!result.ok) {
+      pendingImportRef.current = null;
+      setImportError(result.errorMessage ?? "所选目录无法新建作品，请另选一个空文件夹。");
+      return;
+    }
+    setImportModalOpen(false);
   }
 
   async function handleRefreshListing() {
@@ -907,7 +1087,7 @@ export function App() {
     try {
       let session = original;
       if (target.kind === "append") {
-        if (original?.needsProtection) setStudioOpen(false);
+        if (original?.needsProtection) closeStudio();
         if (original !== null && !(await original.prepareLeave())) throw new Error("已保留原章编辑，请在原章处理后再采用。");
         if (bindingRef.current !== binding) throw new Error("书库已断开，候选可在重开后继续处理。");
         const created = await binding.client.createChapter({ mountId: binding.payload.mountId, volumeId: target.volumeId,
@@ -927,7 +1107,7 @@ export function App() {
         session = showDocument(disk, `id:${disk.id}`, binding.client);
       }
       if (session === null || session.view.composing || !(await session.flush())) {
-        setStudioOpen(false);
+        closeStudio();
         throw new Error("请先完成当前章节的编辑和保存。");
       }
       const access = await waitForEditor(session);
@@ -994,7 +1174,7 @@ export function App() {
 
   async function showStudioSource(source: Source, revise?: string) {
     const binding = bindingRef.current;
-    setStudioOpen(false);
+    closeStudio();
     const span = { from: 0, to: source.quote.length, quote: source.quote, prefix: source.prefix ?? "", suffix: source.suffix ?? "" };
     if (chapterRef.current?.document.id !== source.chapter) await handleRead({ id: source.chapter }, `id:${source.chapter}`);
     const current = chapterRef.current;
@@ -1038,7 +1218,7 @@ export function App() {
         setStudioOpen(true);
       } else await showStudioSource(source);
     } catch (error) {
-      if (bindingRef.current === binding) { setStudioOpen(false); setReadError(errorMessage(error)); }
+      if (bindingRef.current === binding) { closeStudio(); setReadError(errorMessage(error)); }
     }
   }
 
@@ -1050,9 +1230,51 @@ export function App() {
   }
 
   function handleReadById(id: string) {
-    setStudioOpen(false);
+    closeStudio();
     if (chapterRef.current?.document.id === id) return;
     void handleRead({ id }, `id:${id}`);
+  }
+
+  function handleStartCreateEntity() {
+    void navigate(async () => {
+      closeStudio();
+      showDocument(null, null, null);
+      setRailTab("entities");
+      setCreatingEntity(true);
+    });
+  }
+
+  async function handleEntityFactSaved(entityId: string) {
+    const binding = bindingRef.current;
+    if (binding === null) return;
+    setReadError(null);
+    try {
+      const [nextListing, doc] = await Promise.all([
+        binding.client.list(),
+        binding.client.read({ id: entityId }),
+      ]);
+      if (bindingRef.current !== binding) return;
+      setListing(nextListing);
+      setRailTab("entities");
+      showDocument(doc, `id:${entityId}`, binding.client);
+      setMaintenanceNotice("设定已保存");
+    } catch (error) {
+      if (bindingRef.current === binding) setReadError(errorMessage(error));
+    }
+  }
+
+  async function handleReloadEntity(entityId: string) {
+    const binding = bindingRef.current;
+    if (binding === null) return null;
+    const [nextListing, doc] = await Promise.all([
+      binding.client.list(),
+      binding.client.read({ id: entityId }),
+    ]);
+    if (bindingRef.current !== binding) return null;
+    setListing(nextListing);
+    if (doc.kind !== "entity") return null;
+    setActiveDoc((prev) => (prev?.kind === "entity" && prev.id === entityId ? doc : prev));
+    return doc;
   }
 
   function handleReadDiagnosticPath(diagnosticPath: string) {
@@ -1095,7 +1317,14 @@ export function App() {
       if (bindingRef.current !== binding) return;
       setListing(nextListing);
       setResumableFirstChapter(null);
-      setStudioOpen(false);
+      setRailTab("chapters");
+      setCollapsedVolumes((prev) => {
+        if (!prev.has(volumeId)) return prev;
+        const next = new Set(prev);
+        next.delete(volumeId);
+        return next;
+      });
+      closeStudio();
       const created = showDocument(doc, `id:${result.chapterId}`, binding.client);
       if (created !== null) {
         if (
@@ -1185,16 +1414,7 @@ export function App() {
   function exitFirstChapterStudio() {
     setResumableFirstChapter(listing?.chapters.length === 0 ? activeFirstStudio : null);
     setFirstChapter(null);
-    setBookCueDismissed(true);
   }
-  const showBookCue =
-    session.kind === "mounted" &&
-    !focused &&
-    !bookCueDismissed &&
-    firstChapter === null &&
-    (onboardingPref.status === "pending" || showStarterExample) &&
-    (activeDoc === null || activeDoc.kind === "chapter");
-  const bookCueMode: "empty" | "chapters" = (listing?.chapters.length ?? 0) === 0 ? "empty" : "chapters";
   const openProfileWindow = () => {
     void window.zhibiShell.configureProfile().catch((error: unknown) => setMaintenanceNotice({ error: errorMessage(error) }));
   };
@@ -1238,24 +1458,89 @@ export function App() {
   } else if (guideStep === 1 && session.kind === "mounted" && studio !== null && !studioOpen) {
     panelAction = { label: "打开创作工作台", onClick: () => { setGuideOpen(false); setStudioOpen(true); } };
   } else if (guideStep === 2 && session.kind === "mounted" && studio !== null && studioOpen && chapter !== null) {
-    panelAction = { label: "回到正式稿", onClick: () => { setGuideOpen(false); setStudioOpen(false); } };
+    panelAction = { label: "回到正式稿", onClick: () => { setGuideOpen(false); closeStudio(); } };
+  }
+
+  const firstVolumeForAnchor = listing?.book.volumes[0];
+  const handleCreateFirstChapterFromEntity =
+    listing !== null && firstVolumeForAnchor !== undefined && client !== null && !busy
+      ? () => {
+          void handleCreateChapter(
+            firstVolumeForAnchor.id,
+            listing.chapters.filter((ch) => ch.volumeId === firstVolumeForAnchor.id).length,
+          );
+        }
+      : undefined;
+  const { companionLayout, formalStageHidden } = resolveWorkspaceSplitLayout({
+    studioOpen,
+    docked,
+    splitStudio,
+    hasChapter: chapter !== null,
+    hasStudio: studio !== null,
+    leavePending: Boolean(chapter?.view.leavePending),
+    composing,
+  });
+  const hasMoreMenuItems = !focused || session.kind === "mounted";
+  const { initialEntityId: impactInitialEntityId, initialQuote: impactInitialQuote } = resolveImpactContext({
+    activeDoc,
+    entities: listing?.entities ?? [],
+    hasChapter: chapter !== null,
+    selectedQuote,
+  });
+
+  function handleToggleVolume(volumeId: string) {
+    setCollapsedVolumes((prev) => {
+      const next = new Set(prev);
+      if (next.has(volumeId)) next.delete(volumeId);
+      else next.add(volumeId);
+      return next;
+    });
+  }
+
+  function handleToggleThread(threadId: string) {
+    setOpenThreadIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(threadId)) next.delete(threadId);
+      else next.add(threadId);
+      return next;
+    });
   }
 
   return (
     <div className="studio-shell" data-focused={focused}
       onKeyDown={(event) => {
+        if ((event.metaKey || event.ctrlKey) && event.key === "\\" && !event.nativeEvent.isComposing && listing !== null && !focused) {
+          event.preventDefault();
+          setRailCollapsed((prev) => !prev);
+          return;
+        }
         if (event.key !== "Escape" || event.nativeEvent.isComposing || event.defaultPrevented || launcherOpen ||
             guideOpen || document.querySelector("dialog[open], :popover-open")) return;
-        if (studioOpen && docked && (event.target as Element).closest(".formal-stage")) {
-          event.preventDefault();
+        if (studioOpen && (docked !== null || splitStudio) && (event.target as Element).closest(".formal-stage")) {
           const side = event.currentTarget.querySelector('.zstudio[data-side="true"]:not([hidden])');
           const button = side?.querySelector<HTMLButtonElement>('[data-testid="studio-hide-panel"]') ??
             side?.querySelector<HTMLButtonElement>('[data-testid="studio-close"]');
-          button?.click();
+          if (button) {
+            event.preventDefault();
+            button.click();
+          }
         } else if (focused) setFocused(false);
       }}>
       <header className="chrome-bar">
         <div className="chrome-left">
+          {listing !== null && !focused && (
+            <button
+              type="button"
+              className="btn btn-ghost rail-toggle-btn"
+              data-testid="toggle-rail-btn"
+              aria-pressed={railCollapsed}
+              aria-label={railCollapsed ? "展开目录栏" : "收起目录栏"}
+              title={railCollapsed ? "展开目录栏 (⌘\\)" : "收起目录栏 (⌘\\)"}
+              onClick={() => setRailCollapsed((prev) => !prev)}
+            >
+              <InkIcon name="sidebar" size={15} />
+            </button>
+          )}
           <Brand />
           <span
             className="session-pill"
@@ -1272,29 +1557,148 @@ export function App() {
         </div>
 
         <div className="chrome-actions">
-          {!focused && <button type="button" ref={onboardingToggle} className="btn btn-ghost" data-testid="onboarding-toggle"
-            aria-expanded={guideOpen} title="随时查看或翻阅新手引导" onClick={handleToggleGuide}>
-            <InkIcon name="book" />新手引导
-          </button>}
           {!focused && <button type="button" className="btn btn-ghost" data-testid="profile-manage"
-            title="管理模型档案、别名和启用状态" onClick={openProfileWindow}><InkIcon name="tune" />模型档案</button>}
+            title="管理 AI 模型、密钥与切换常用档案" onClick={openProfileWindow}>
+            <span className="profile-status-dot" data-ready={hasConfiguredProfile && !shellState.profilesCorrupt} aria-hidden="true" />
+            <InkIcon name="sliders" size={14} />AI 模型
+          </button>}
+          {listing !== null && (() => {
+            const todayKey = localDateKey();
+            const todayWords = dailyProgress.byDate[todayKey] ?? 0;
+            const ratio = Math.min(1, dailyProgress.target > 0 ? todayWords / dailyProgress.target : 0);
+            const circumference = 2 * Math.PI * 5.2;
+            const bars = recentSevenDayBars(dailyProgress);
+            return (
+              <div className="daily-word-wrap" ref={dailyPopoverRef}>
+                <button
+                  type="button"
+                  className="daily-word-pill"
+                  data-testid="daily-word-pill"
+                  aria-expanded={dailyOpen}
+                  title="查看今日码字进度与近 7 日记录（纯本地统计）"
+                  onClick={() => setDailyOpen((prev) => !prev)}
+                >
+                  <svg className="daily-word-ring" viewBox="0 0 14 14" aria-hidden="true">
+                    <circle className="daily-word-ring-track" cx="7" cy="7" r="5.2" />
+                    <circle
+                      className="daily-word-ring-fill"
+                      cx="7"
+                      cy="7"
+                      r="5.2"
+                      strokeDasharray={circumference}
+                      strokeDashoffset={circumference * (1 - ratio)}
+                    />
+                  </svg>
+                  <span>
+                    <span className="daily-word-label-prefix">今日 </span>
+                    {todayWords.toLocaleString("zh-CN")}
+                    <span className="daily-word-target"> / {dailyProgress.target.toLocaleString("zh-CN")}</span>
+                  </span>
+                </button>
+                {dailyOpen && (
+                  <div className="daily-word-popover" data-testid="daily-word-popover" role="region" aria-label="今日码字进度">
+                    <div className="daily-word-summary">
+                      <div>
+                        <strong>{todayWords.toLocaleString("zh-CN")}</strong> 字
+                      </div>
+                      <span>目标 {dailyProgress.target.toLocaleString("zh-CN")} 字 · {Math.round(ratio * 100)}%</span>
+                    </div>
+                    <div className="daily-word-bars">
+                      {bars.map((bar) => (
+                        <div key={bar.dateKey} className="daily-bar-col" title={`${bar.label}：${bar.words} 字`}>
+                          <div className="daily-bar-track">
+                            <div className="daily-bar-fill" style={{ height: `${Math.max(4, Math.round(bar.ratio * 100))}%` }} />
+                          </div>
+                          <span className="daily-bar-label">{bar.label === "今天" ? "今" : bar.label.split("/")[1]}</span>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="daily-target-chips" aria-label="切换每日目标">
+                      {DAILY_TARGET_PRESETS.map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          className="daily-target-chip"
+                          data-active={dailyProgress.target === preset || undefined}
+                          onClick={() => {
+                            const next = { ...dailyProgress, target: preset };
+                            setDailyProgress(next);
+                            saveDailyProgress(next);
+                          }}
+                        >
+                          {preset.toLocaleString("zh-CN")}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
           <ReadingSettings />
           {listing !== null && (chapter !== null || studioOpen || focused) && <button type="button" className="btn btn-ghost"
             data-testid="focus-writing" aria-pressed={focused} title={focused ? "按 Esc 退出专注" : "收起侧栏，保留当前稿件"}
-            onClick={() => { setGuideOpen(false); setFocused(!focused); }}>
+            onClick={() => { setGuideOpen(false); closeMoreMenu(); setFocused(!focused); }}>
             <InkIcon name={focused ? "restore" : "focus"} />{focused ? "退出专注" : "专注"}
           </button>}
           {!focused && studioOpen && listing !== null && <button className="btn btn-ghost studio-chapter-toggle" type="button"
             aria-expanded={showStudioChapters} data-testid="studio-chapters" onClick={() => setShowStudioChapters((shown) => !shown)}><InkIcon name="list" />卷章</button>}
-          {session.kind === "mounted" && (
-            <button
-              type="button"
-              className="btn btn-ghost"
-              data-testid="refresh-workspace-btn"
-              onClick={() => void handleRefreshListing()}
+          {hasMoreMenuItems && (
+            <details
+              ref={moreMenuRef}
+              className="chrome-more-menu"
+              data-testid="chrome-more-menu"
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && moreMenuRef.current?.open) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  moreMenuRef.current.open = false;
+                  moreMenuTrigger.current?.focus();
+                }
+              }}
             >
-              <InkIcon name="refresh" />刷新目录
-            </button>
+              <summary
+                ref={moreMenuTrigger}
+                className="btn btn-ghost chrome-more-trigger"
+                data-testid="chrome-more-toggle"
+                aria-label="更多操作"
+                title="更多操作"
+              >
+                ⋯
+              </summary>
+              <div className="chrome-more-popover" role="menu" aria-label="更多操作">
+                {!focused && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="btn btn-ghost chrome-more-item"
+                    data-testid="onboarding-toggle"
+                    aria-expanded={guideOpen}
+                    title="随时查看或翻阅新手引导"
+                    onClick={() => {
+                      closeMoreMenu();
+                      handleToggleGuide();
+                    }}
+                  >
+                    <InkIcon name="book" />新手引导
+                  </button>
+                )}
+                {session.kind === "mounted" && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="btn btn-ghost chrome-more-item"
+                    data-testid="refresh-workspace-btn"
+                    onClick={() => {
+                      closeMoreMenu();
+                      void handleRefreshListing();
+                    }}
+                  >
+                    <InkIcon name="refresh" />刷新目录
+                  </button>
+                )}
+              </div>
+            </details>
           )}
           {session.kind !== "idle" && <button type="button" ref={shelfToggle} className="btn chrome-shelf-btn"
             data-testid="toggle-launcher-btn" aria-expanded={launcherOpen} onClick={() => setLauncherOpen((prev) => !prev)}>
@@ -1311,7 +1715,7 @@ export function App() {
         finishLabel={practicingFirstChapter ? "回到练习" : "完成引导"}
         onFinish={handleFinishOnboarding}
         onSkip={handleSkipOnboarding}
-        returnFocusTo={onboardingToggle}
+        returnFocusTo={moreMenuTrigger}
         action={panelAction}
         notice={onboardingPref.notice}
       />
@@ -1327,6 +1731,8 @@ export function App() {
         onPick={() => void handlePickDirectory()} onOpen={(dir) => { setDirInput(dir); void handleOpenExisting(dir); }}
         onCreate={() => void handleCreateNew()}
         onGuidedCreate={(idea) => void handleCreateNew(idea)}
+        onHeroCreate={(idea, intent) => void handleHeroCreate(idea, intent)}
+        onImportManuscript={() => setImportModalOpen(true)}
         guidedOpen={shelfGuidedOpen}
         onGuidedOpenChange={setShelfGuidedOpen}
         onDismiss={() => { setLauncherOpen(false); shelfToggle.current?.focus(); }}
@@ -1363,274 +1769,96 @@ export function App() {
             </div>
             <h1 data-testid="dir-diagnostic-title">{session.diagnostic.title}</h1>
             <div data-testid="dir-diagnostic-detail">{session.diagnostic.detail}</div>
+            <div className="empty-stage-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                data-testid="diagnostic-import-btn"
+                onClick={() => setImportModalOpen(true)}
+              >
+                导入旧稿建新书（原文件夹零改动）
+              </button>
+            </div>
           </div>
         </main>
       )}
 
       {listing !== null && (session.kind === "mounted" || session.kind === "reconnecting" || chapter !== null) && (
-        <div className="workspace-body" data-testid="mounted-workspace-view" data-studio-open={studioOpen} data-studio-chapters={showStudioChapters}>
+        <div className="workspace-body" data-testid="mounted-workspace-view" data-studio-open={studioOpen} data-studio-chapters={showStudioChapters} data-rail-collapsed={railCollapsed || undefined}>
           {maintenance && <BookMaintenance request={maintenance} onClose={() => setMaintenance(null)} onOpenChapter={handleReadById} />}
-          <aside className="rail-left" aria-label="卷章目录、设定集与原件诊断">
-            {session.kind === "mounted" && client !== null && <SearchPanel key={listing.mountId + ":" + maintenanceEpoch}
-              client={client} entities={listing.entities} chapterCount={listing.chapters.length}
-              hasChapter={chapter !== null} isWorkspaceCurrent={isWorkspaceCurrent}
-              onLastMention={findLastMention} onJump={jumpToQuote} />}
-            <section className="rail-section">
-              <div className="rail-heading">
-                <span>卷章目录</span>
-                <span>{listing.chapters.length} 章</span>
-              </div>
+          <BookRail
+            listing={listing}
+            client={client}
+            studioAvailable={studio !== null}
+            busy={busy}
+            hasSelection={hasSelection}
+            selectionKey={selectionKey}
+            activeTab={railTab}
+            onTabChange={setRailTab}
+            collapsedVolumes={collapsedVolumes}
+            onToggleVolume={handleToggleVolume}
+            openThreadIds={openThreadIds}
+            onToggleThread={handleToggleThread}
+            chaptersByVolume={chaptersByVolume}
+            chapterTitleMap={chapterTitleMap}
+            diagnosticItems={diagnosticItems}
+            recoveries={recoveries}
+            searchSlot={
+              session.kind === "mounted" && client !== null ? (
+                <SearchPanel
+                  key={listing.mountId + ":" + maintenanceEpoch}
+                  client={client}
+                  entities={listing.entities}
+                  chapterCount={listing.chapters.length}
+                  hasChapter={chapter !== null}
+                  isWorkspaceCurrent={isWorkspaceCurrent}
+                  onLastMention={findLastMention}
+                  onJump={jumpToQuote}
+                />
+              ) : null
+            }
+            impactSlot={
+              studio !== null && client !== null ? (
+                <StudioImpact
+                  key={listing.mountId + ":" + maintenanceEpoch}
+                  client={client}
+                  listing={listing}
+                  onOpenSource={openSource}
+                  initialEntityId={impactInitialEntityId}
+                  initialQuote={impactInitialQuote}
+                />
+              ) : null
+            }
+            onCreateChapter={(volumeId, chapterCount) => void handleCreateChapter(volumeId, chapterCount)}
+            onReadById={handleReadById}
+            onReadDiagnosticPath={handleReadDiagnosticPath}
+            onBeginMaintenance={beginMaintenance}
+            onOpenMatrix={() => {
+              setLaunchRequest({ id: crypto.randomUUID(), instruction: "", matrix: true });
+              setStudioOpen(true);
+            }}
+            onTraceSource={(anchor, discuss) => void traceSource(anchor, discuss)}
+            onStartCreateEntity={handleStartCreateEntity}
+            onShowCandidate={(item) => void showCandidate(item)}
+            onOpenStyleWorkshop={client !== null ? () => setStyleWorkshopOpen(true) : undefined}
+          />
 
-              {listing.book.volumes.length === 0 && (
-                <div className="empty-volume-note">暂无已登记卷</div>
-              )}
-
-              {listing.book.volumes.map((vol) => {
-                const volChapters = chaptersByVolume.get(vol.id) ?? [];
-                return (
-                  <div
-                    key={vol.id}
-                    className="volume-block"
-                    data-testid={`volume-section-${vol.id}`}
-                  >
-                    <div className="volume-title">
-                      <span title={vol.id}>{vol.title}</span>
-                      <button type="button" className="btn btn-ghost new-chapter-btn" data-testid={`new-chapter-${vol.id}`}
-                        disabled={client === null || busy} onClick={() => void handleCreateChapter(vol.id, volChapters.length)}>
-                        <InkIcon name="add" size={14} />新建章节
-                      </button>
-                    </div>
-                    {volChapters.length === 0 ? (
-                      <div className="empty-volume-note">本卷暂无可读章节</div>
-                    ) : (
-                      volChapters.map((ch, index) => (
-                        <div key={ch.id} className="chapter-row">
-                        <button
-                          type="button"
-                          aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-                          onKeyDown={(event) => {
-                            if (!event.altKey || event.nativeEvent.isComposing || event.repeat ||
-                              (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
-                            event.preventDefault();
-                            beginMaintenance({ kind: "move", chapterId: ch.id, direction: event.key === "ArrowUp" ? "up" : "down" });
-                          }}
-                          className="nav-item"
-                          data-testid={`chapter-item-${ch.id}`}
-                          data-chapter-id={ch.id}
-                          title={`${ch.title} · ${ch.relPath} · ${ch.id} · order ${ch.order}`}
-                          aria-current={selectionKey === `id:${ch.id}` ? "page" : undefined}
-                          data-active={selectionKey === `id:${ch.id}`}
-                          onClick={() => void handleReadById(ch.id)}
-                        >
-                          <div className="nav-item-main">
-                            <span className="chapter-number">{String(index + 1).padStart(2, "0")}</span>
-                            <span className="nav-item-title">{ch.title}</span>
-                          </div>
-                          {ch.hasOrderConflict && <div className="nav-item-meta">同卷 order 重复 · {ch.order}</div>}
-                        </button>
-                        <div className="chapter-step">
-                          {(["up", "down"] as const).map((direction) => {
-                            const up = direction === "up";
-                            const label = (up ? "前移" : "后移") + "《" + ch.title + "》";
-                            return <button key={direction} type="button" data-testid={"chapter-" + direction + "-" + ch.id}
-                              title={label + (up ? " · ⌥ ↑" : " · ⌥ ↓")} aria-label={label}
-                              disabled={client === null || busy || (up ? index === 0 : index === volChapters.length - 1)}
-                              onClick={() => beginMaintenance({ kind: "move", chapterId: ch.id, direction })}>
-                              <InkIcon name={direction} size={16} /></button>;
-                          })}
-                        </div>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                );
-              })}
-            </section>
-
-            {studio !== null && client !== null && <section className="rail-section" aria-label="剧情与伏笔">
-              <div className="rail-heading">
-                <span>剧情与伏笔</span>
-                <span>{listing.book.foreshadows.length} 条</span>
-              </div>
-              <div className="rail-tools impact-actions">
-                <button type="button" className="zstudio-link" data-testid="studio-outline-discuss" onClick={() => {
-                  setLaunchRequest({ id: crypto.randomUUID(), instruction: "", matrix: true });
-                  setStudioOpen(true);
-                }}>大纲矩阵</button>
-                <StudioImpact key={listing.mountId + ":" + maintenanceEpoch} client={client} listing={listing} onOpenSource={openSource} />
-              </div>
-              {listing.book.foreshadows.map((line) => {
-                const summaryNote = formatForeshadowExcerpt(line.note);
-                return <details key={line.id} className="thread-anchor" data-testid="studio-thread">
-                <summary data-testid="thread-summary" title={line.note}>
-                  <span className="thread-summary-head">
-                    <span className="thread-summary-chapter">{chapterTitleMap.get(line.plantedAt.chapter) ?? line.plantedAt.chapter}</span>
-                    <span className="thread-summary-status">{line.resolvedAt === undefined ? "待回收" : "已记回收"}</span>
-                  </span>
-                  {summaryNote.length > 0 && (
-                    <span className="thread-summary-note" data-testid="thread-summary-note">{summaryNote}</span>
-                  )}
-                </summary>
-                <p>{line.note}</p>
-                <div className="thread-actions">
-                  {line.resolvedAt === undefined ?
-                    <button type="button" className="zstudio-link thread-change" data-testid="thread-resolve"
-                      onClick={() => beginMaintenance({ kind: "resolve", id: line.id })}>{hasSelection ? "在选区回收" : "标记回收"}</button> :
-                    <button type="button" className="zstudio-link thread-change" data-testid="thread-reopen"
-                      onClick={() => beginMaintenance({ kind: "reopen", id: line.id })}>撤销回收</button>}
-                  <button type="button" className="zstudio-link" data-testid="studio-thread-source" onClick={() => void traceSource(line.plantedAt, false)}>查看来源</button>
-                  {"after" in line.plantedAt && <button type="button" className="zstudio-link" data-testid="studio-thread-discuss"
-                    onClick={() => void traceSource(line.plantedAt, true)}>从原句开主题</button>}
-                  {line.resolvedAt !== undefined && <button type="button" className="zstudio-link"
-                    onClick={() => void traceSource(line.resolvedAt!, false)}>查看回收处</button>}
-                </div>
-              </details>;
-              })}
-            </section>}
-            <section className="rail-section">
-              <div className="rail-heading">
-                <span>人物与设定</span>
-                <span>{listing.entities.length} 项</span>
-              </div>
-              {listing.entities.length === 0 ? (
-                <div className="empty-volume-note">暂无人物或设定</div>
-              ) : (
-                listing.entities.map((ent) => (
-                  <button
-                    key={ent.id}
-                    type="button"
-                    className="nav-item"
-                    data-testid={`entity-item-${ent.id}`}
-                    data-entity-id={ent.id}
-                    data-active={selectionKey === `id:${ent.id}`}
-                    onClick={() => void handleReadById(ent.id)}
-                  >
-                    <div className="nav-item-main">
-                      <span className="nav-item-title">{ent.name}</span>
-                      <span className="badge badge-neutral">
-                        {entityKindLabel(ent.kind)} · {ent.factCount}
-                      </span>
-                    </div>
-                    {ent.aliases.length > 0 && <div className="nav-item-meta">{ent.aliases.join(" / ")}</div>}
-                  </button>
-                ))
-              )}
-            </section>
-
-            {(listing.pausedChapterIds.length > 0 ||
-              listing.pausedEntityIds.length > 0 ||
-              diagnosticItems.length > 0) && (
-              <section className="rail-section" data-testid="workspace-diagnostics-section">
-                <div className="rail-heading">
-                  <span>冲突与异常原件</span>
-                  <span>{diagnosticItems.length} 条</span>
-                </div>
-
-                {listing.pausedChapterIds.map((group) => (
-                  <div
-                    key={group.id}
-                    className="paused-card"
-                    data-testid={`paused-chapter-${group.id}`}
-                  >
-                    <div className="paused-card-head">
-                      <span>章 ID {group.id} · 按 ID 读取已暂停</span>
-                      <button
-                        type="button"
-                        className="btn btn-ghost paused-probe-btn"
-                        data-testid={`probe-paused-id-${group.id}`}
-                        onClick={() => void handleReadById(group.id)}
-                      >
-                        校验按 ID 暂停
-                      </button>
-                    </div>
-                    <div className="paused-card-paths">{group.paths.join(" | ")}</div>
-                  </div>
-                ))}
-
-                {listing.pausedEntityIds.map((group) => (
-                  <div
-                    key={group.id}
-                    className="paused-card"
-                    data-testid={`paused-entity-${group.id}`}
-                  >
-                    <div className="paused-card-head">
-                      <span>实体 ID {group.id} · 待复核</span>
-                    </div>
-                    <div className="paused-card-paths">
-                      {group.reason}：{group.paths.join(" | ")}
-                    </div>
-                  </div>
-                ))}
-
-                {diagnosticItems.map((diag, idx) => (
-                  <button
-                    key={`${diag.diagnosticPath}::${diag.code}::${idx}`}
-                    type="button"
-                    className="nav-item"
-                    data-testid={`diagnostic-item-${diag.diagnosticPath}`}
-                    data-diagnostic-path={diag.diagnosticPath}
-                    data-diagnostic-code={diag.code}
-                    data-active={selectionKey === `diag:${diag.diagnosticPath}`}
-                    onClick={() => {
-                      if (diag.previewable) {
-                        void handleReadDiagnosticPath(diag.diagnosticPath);
-                      } else if (diag.code === "DUPLICATE_CHAPTER_ORDER" && diag.chapterId) {
-                        void handleReadById(diag.chapterId);
-                      }
-                    }}
-                  >
-                    <div className="nav-item-main">
-                      <span className="badge badge-conflict">{diag.code}</span>
-                      {diag.line !== undefined && (
-                        <span className="badge badge-warn">
-                          L{diag.line}
-                          {diag.column !== undefined ? `:${diag.column}` : ""}
-                        </span>
-                      )}
-                    </div>
-                    <div className="nav-item-meta">{diag.diagnosticPath}</div>
-                    <div className="nav-item-desc">{diag.message}</div>
-                  </button>
-                ))}
-              </section>
-            )}
-
-            {recoveries.length > 0 && (
-              <section className="rail-section" aria-label="待处理的本机稿">
-                <div className="rail-heading"><span>本机恢复稿</span><span>{recoveries.length}</span></div>
-                {recoveries.map((item) => (
-                  <button key={item.saveId} type="button" className="nav-item" disabled={client === null}
-                    data-testid={`recovery-item-${item.saveId}`} onClick={() => void showCandidate(item)}>
-                    <span className="nav-item-title">{item.relPath.split("/").at(-1)}</span>
-                    <span className="nav-item-meta">{new Date(item.updatedAt).toLocaleString("zh-CN")} · 版本 {item.editSeq}</span>
-                  </button>
-                ))}
-              </section>
-            )}
-
-            <div className="rail-footer" data-testid="styles-summary-footer"
-              title={!listing.styles.present ? "可以直接写，也可以在指令里说明想要的文风。" : undefined}>
-              {!listing.styles.present
-                ? "文风自定 · 未配置 styles.yaml"
-                : listing.styles.healthy
-                  ? `文风 · 已加载 ${listing.styles.profiles.length} 个档案`
-                  : "文风待复核 · 见诊断列表"}
-            </div>
-          </aside>
-
-          <div className="workspace-center" data-companion={studioOpen && docked !== null && chapter !== null}>
+          <div className="workspace-center" data-companion={companionLayout}>
             {studio !== null && client !== null && <StudioDesk key={listing.mountId} client={studio} listing={listing}
               profiles={shellState.profiles} profileStates={shellState.profileStates} profilesCorrupt={shellState.profilesCorrupt}
               chapterId={chapter?.document.id ?? null} visible={studioOpen}
-              onShow={() => { setStudioOpen(true); setShowStudioChapters(false); }} onClose={() => setStudioOpen(false)}
+              onShow={() => { setStudioOpen(true); setShowStudioChapters(false); }} onClose={closeStudio}
               captureTarget={captureWritingTarget} onAdopt={adoptWritingCandidate} onReadChapter={handleReadById}
-              hasSelection={hasSelection} session={chapter} onDockChange={setDocked}
+              hasSelection={hasSelection} session={chapter} onDockChange={setDocked} onSplitChange={setSplitStudio}
               onPlant={() => beginMaintenance({ kind: "plant" })} maintenanceEpoch={maintenanceEpoch}
               onOpenSource={openSource} onFocusBody={() => chapterEditorRef.current?.focusBody(true)}
               onConfigure={() => window.zhibiShell.configureProfile()} factClient={client}
               onFactSaved={() => void handleRefreshListing()} launchRequest={launchRequest}
+              onCritiqueAnchorsChange={setCritiqueAnchors}
+              focusOpinionRequest={focusOpinionRequest}
               onboardingEntry={firstChapterStudioActive ? undefined : onboardingEntry}
               firstChapterIdea={activeFirstStudio?.idea}
+              firstChapterIntent={activeFirstStudio?.intent}
               onExitFirstChapter={exitFirstChapterStudio}
               showStarterExample={!firstChapterStudioActive && (showStarterExample || (onboardingPref.status === "pending" && listing.chapters.length === 0 && listing.entities.length === 0 && listing.diagnostics.length === 0))}
               onQuickCreateChapter={listing.book.volumes.length > 0 ? (targetVolumeId, proposedTitle, currentIdea) => {
@@ -1654,12 +1882,10 @@ export function App() {
                 onExit={() => {
                   setFirstChapter(null);
                   setResumableFirstChapter(null);
-                  setBookCueDismissed(true);
                 }}
                 onComplete={() => {
                   setFirstChapter(null);
                   setResumableFirstChapter(null);
-                  setBookCueDismissed(true);
                   updateOnboardingStatus("completed");
                 }}
               />
@@ -1669,29 +1895,15 @@ export function App() {
               onPointerDownCapture={(event) => { if (docked) event.currentTarget.dataset.freeReading = "true"; }}
               onKeyDownCapture={(event) => { if (docked && ["PageUp", "PageDown", "Home", "End"].includes(event.key)) event.currentTarget.dataset.freeReading = "true"; }}
               onScroll={rememberReading}
-              hidden={studioOpen && (!docked || chapter === null) && studio !== null && !chapter?.view.leavePending && !composing}>
+              hidden={formalStageHidden}>
             <div className="stage-inner">
-              {showBookCue && (
-                <BookOnboardingCue
-                  mode={bookCueMode}
-                  actionLabel={bookCueMode === "empty" && studio !== null ? "打开工作台" : "查看新手引导"}
-                  onAction={() => {
-                    if (bookCueMode === "empty" && studio !== null) setStudioOpen(true);
-                    else handleOpenGuide(1);
-                  }}
-                  onDismiss={() => {
-                    setBookCueDismissed(true);
-                    if (onboardingPref.status === "pending") updateOnboardingStatus("completed");
-                  }}
-                />
-              )}
               {readError && (
                 <div className="error-banner" role="alert" data-testid="read-error-banner">
                   {readError}
                 </div>
               )}
 
-              {!activeDoc && (
+              {!activeDoc && !creatingEntity && (
                 <div className="empty-stage" data-testid="mounted-empty-stage">
                   <h1>{listing.book.title}</h1>
                   <p>{listing.book.volumes.length} 卷 · {listing.chapters.length} 章 · {listing.entities.length} 项设定</p>
@@ -1733,71 +1945,54 @@ export function App() {
               )}
 
               {orphan !== null && <OrphanRecovery candidate={orphan.candidate} comparison={orphan.comparison} onClose={() => setOrphan(null)} />}
+              {creatingEntity && client !== null && (
+                <EntityCreatePanel
+                  listing={listing}
+                  client={client}
+                  onCancel={() => setCreatingEntity(false)}
+                  onCreated={handleEntityFactSaved}
+                  onCreateFirstChapter={handleCreateFirstChapterFromEntity}
+                />
+              )}
               {chapter !== null && <ChapterEditor key={chapter.id} session={chapter}
+                bookId={session.kind === "mounted" ? session.bookId : undefined}
+                orderedChapterIds={listing.chapters.map((item) => item.id)}
                 companionSpan={studioOpen && docked?.chapterId === chapter.document.id && docked.checkoutToken === chapter.document.checkoutToken ? docked.span : null} client={client} candidate={candidate}
-                onSelectionChange={setHasSelection} clearCandidate={() => setCandidate(null)} onEditorReady={registerChapterEditor} />}
+                entities={listing.entities} styles={listing.styles.profiles}
+                critiqueAnchors={critiqueAnchors}
+                onSelectionChange={setHasSelection} onSelectionQuoteChange={setSelectedQuote}
+                onInlineAiCommand={(cmd) => {
+                  setLaunchRequest({
+                    id: crypto.randomUUID(),
+                    instruction: cmd.instruction,
+                    inlineMode: cmd.mode,
+                    polish: cmd.polish,
+                  });
+                  setStudioOpen(true);
+                }}
+                onOpenEntity={(id) => {
+                  setRailTab("entities");
+                  handleReadById(id);
+                }}
+                onSelectCritique={(opinionId) => {
+                  setFocusOpinionRequest({ id: crypto.randomUUID(), opinionId });
+                  setStudioOpen(true);
+                }}
+                onWordCountChange={handleWordCountChange}
+                clearCandidate={() => setCandidate(null)} onEditorReady={registerChapterEditor} />}
 
               {activeDoc?.kind === "entity" && (
-                <article data-testid="entity-viewer">
-                  <header className="doc-header">
-                    <h1 data-testid="entity-name">{activeDoc.name}</h1>
-                    <div className="doc-meta-row">
-                      <span className="mono-tag" data-testid="doc-id">
-                        {activeDoc.id}
-                      </span>
-                      <span className="mono-tag" data-testid="doc-relpath">
-                        {activeDoc.relPath}
-                      </span>
-                      <span className="badge badge-neutral" data-testid="entity-kind-label">
-                        {entityKindLabel(activeDoc.entityKind)}
-                      </span>
-                      {activeDoc.aliases.length > 0 && (
-                        <span className="mono-tag">
-                          别名：{activeDoc.aliases.join("、")}
-                        </span>
-                      )}
-                      <span className="mono-tag">
-                        {activeDoc.hasBom ? "UTF-8 BOM" : "UTF-8"} · {activeDoc.lineEnding}
-                      </span>
-                    </div>
-                  </header>
-
-                  <div className="facts-list" data-testid="entity-facts">
-                    {activeDoc.facts.length === 0 && activeDoc.diagnostics.length === 0 && (
-                      <div className="empty-volume-note">该实体尚未登记事实条目</div>
-                    )}
-                    {activeDoc.facts.map((fact) => (
-                      <div key={fact.id} className="fact-card" data-testid="entity-fact-card">
-                        <div className="doc-meta-row">
-                          <span className="mono-tag">{fact.id}</span>
-                          {fact.slot !== undefined && <span className="badge badge-neutral">状态槽：{fact.slot}</span>}
-                        </div>
-                        <div className="fact-text">{fact.text}</div>
-                        {fact.source !== "author" && <div className="thread-actions">
-                          <button type="button" className="zstudio-link" data-testid="studio-fact-source"
-                            onClick={() => { if (fact.source !== "author") void traceSource(fact.source, false); }}>查看原句依据</button>
-                        </div>}
-                        <div className="fact-timeline" data-testid="entity-fact-timeline">
-                          {formatFactTimeline(fact, chapterTitleMap)}
-                        </div>
-                      </div>
-                    ))}
-                    {activeDoc.diagnostics.map((diagnostic) => (
-                      <div key={diagnostic.field} className="fact-card" data-testid="entity-fact-needs-review">
-                        <div className="doc-meta-row">
-                          <span className="badge badge-warn">待复核</span>
-                          {diagnostic.factId !== undefined && <span className="mono-tag">{diagnostic.factId}</span>}
-                        </div>
-                        {diagnostic.evidence?.text !== undefined && <div className="fact-text">{diagnostic.evidence.text}</div>}
-                        <div className="nav-item-meta">{diagnostic.message}</div>
-                      </div>
-                    ))}
-                  </div>
-
-                  <pre className="raw-block" data-testid="entity-raw-yaml">
-                    {activeDoc.rawText}
-                  </pre>
-                </article>
+                <EntityPanel
+                  key={activeDoc.id}
+                  doc={activeDoc}
+                  listing={listing}
+                  client={client}
+                  chapterTitles={chapterTitleMap}
+                  onTraceSource={(anchor) => void traceSource(anchor, false)}
+                  onFactSaved={handleEntityFactSaved}
+                  onReloadEntity={handleReloadEntity}
+                  onCreateFirstChapter={handleCreateFirstChapterFromEntity}
+                />
               )}
 
               {activeDoc?.kind === "diagnostic_file" && (
@@ -1864,6 +2059,31 @@ export function App() {
             </main>
           </div>
         </div>
+      )}
+      {importModalOpen && (
+        <ManuscriptImportModal
+          busy={busy}
+          externalError={importError}
+          onCancel={() => {
+            pendingImportRef.current = null;
+            setImportError(null);
+            setImportModalOpen(false);
+          }}
+          onConfirm={(payload) => void handleConfirmImport(payload)}
+        />
+      )}
+      {styleWorkshopOpen && listing !== null && client !== null && (
+        <StyleWorkshopModal
+          listing={listing}
+          client={client}
+          activeChapterId={chapter?.document.id ?? null}
+          onSaved={(name) => {
+            setStyleWorkshopOpen(false);
+            setMaintenanceNotice(`已保存个人文风「${name}」。`);
+            void handleRefreshListing();
+          }}
+          onClose={() => setStyleWorkshopOpen(false)}
+        />
       )}
     </div>
   );

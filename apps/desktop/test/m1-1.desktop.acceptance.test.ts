@@ -945,7 +945,9 @@ describe("M1.1 真实 Electron 桌面窗口四项验收", () => {
     }, "浏览书 A 第二卷渡江");
 
     // 浏览实体设定 Codex（验证事实与保留注释/未知字段的原始 YAML）
+    await app.clickTestId("nav-entities");
     await app.clickTestId("entity-item-e_cui");
+    await app.clickTestId("entity-yaml-toggle");
     const rawEntityYaml = await app.waitFor(
       () => app.getTextByTestId("entity-raw-yaml"),
       "查看实体崔掌柜设定",
@@ -1037,6 +1039,7 @@ describe("M1.1 真实 Electron 桌面窗口四项验收", () => {
     expect(sessionAfterFailedSwitch).toEqual(sessionBeforeFailedSwitch);
     expect(await app.getTextByTestId("doc-id")).toBe(chapterBeforeFailedSwitch);
 
+    await app.clickTestId("nav-chapters");
     await app.clickTestId("chapter-item-ch_letter");
     const bodyAfterFailedSwitch = await app.waitFor(async () => {
       const body = await app.getTextByTestId("chapter-body");

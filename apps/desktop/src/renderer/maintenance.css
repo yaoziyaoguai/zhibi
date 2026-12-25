@@ -59,7 +59,7 @@
   color: var(--ink-1);
   background: var(--bg-elevated);
   border: 1px solid var(--line-bezel);
-  font: 14px/1.6 var(--font-ui);
+  font: var(--type-md)/1.6 var(--font-ui);
   border-radius: 12px;
   box-shadow: var(--shadow-popover);
 }
@@ -93,7 +93,7 @@
 
 .maintenance header {
   color: var(--ink-3);
-  font-size: 12px;
+  font-size: var(--type-xs);
   border-bottom: 1px solid var(--line-hair);
 }
 
@@ -119,7 +119,7 @@
 }
 
 .maintenance-origin {
-  font-size: 13px;
+  font-size: var(--type-sm);
   color: var(--ink-2);
 }
 
@@ -129,7 +129,7 @@
   padding: 10px 14px;
   background: var(--accent-soft);
   white-space: pre-wrap;
-  font: 16px/1.8 var(--font-reading);
+  font: var(--type-lg)/1.8 var(--font-reading);
   color: var(--ink-prose);
   max-height: 26vh;
   overflow: auto;
@@ -140,7 +140,7 @@
 .maintenance label {
   display: grid;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--type-sm);
   font-weight: 500;
   color: var(--ink-2);
 }
@@ -152,7 +152,7 @@
   color: var(--ink-prose);
   border: 1px solid var(--line-bezel);
   border-radius: 8px;
-  font: 14.5px/1.6 var(--font-ui);
+  font: var(--type-md)/1.6 var(--font-ui);
   transition: border-color 140ms ease, background-color 140ms ease;
 }
 
@@ -190,7 +190,7 @@
 }
 
 .maintenance h3 {
-  font: 600 15px/1.55 var(--font-ui);
+  font: 600 var(--type-lg)/1.55 var(--font-ui);
   color: var(--ink-1);
 }
 
@@ -213,7 +213,7 @@
 
 .maintenance-chapters span {
   color: var(--ink-2);
-  font-size: 13px;
+  font-size: var(--type-sm);
 }
 
 .maintenance-chapters b {
@@ -233,14 +233,14 @@
 .maintenance-order {
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
-  font-size: 12.5px;
+  font-size: var(--type-sm);
 }
 
 .maintenance-jump-btn {
   height: 26px;
-  min-height: 26px;
+  min-height: 28px;
   padding: 0 8px;
-  font-size: 12px;
+  font-size: var(--type-xs);
   color: var(--accent);
   border-color: transparent;
   flex-shrink: 0;
@@ -270,7 +270,7 @@
   border-radius: 4px;
   background: transparent;
   color: var(--accent);
-  font-size: 12px;
+  font-size: var(--type-xs);
   font-weight: 500;
   text-decoration: underline;
   text-underline-offset: 2px;
@@ -290,7 +290,7 @@
 }
 
 .maintenance dl {
-  font-size: 13px;
+  font-size: var(--type-sm);
 }
 
 .maintenance dl > div {
@@ -320,7 +320,7 @@
   background: var(--signal-warn-soft);
   color: var(--signal-warn);
   padding: 8px 12px;
-  font-size: 13px;
+  font-size: var(--type-sm);
   overflow: auto;
   overflow-wrap: anywhere;
   flex-shrink: 0;
@@ -339,7 +339,7 @@
 }
 
 .maintenance-saved {
-  font-size: 13px;
+  font-size: var(--type-sm);
   line-height: 1.5;
   color: var(--signal-ok);
   display: flex;
@@ -357,7 +357,7 @@
   align-items: center;
   gap: 10px;
   padding: 6px 8px 6px 14px;
-  font: 13.5px/1.55 var(--font-ui);
+  font: var(--type-md)/1.55 var(--font-ui);
   background: var(--bg-elevated);
   color: var(--ink-1);
   border: 1px solid var(--line-bezel);

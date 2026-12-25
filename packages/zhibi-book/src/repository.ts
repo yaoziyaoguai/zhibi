@@ -186,11 +186,12 @@ function discoverStyles(
 ): {
   readonly present: boolean;
   readonly healthy: boolean;
+  readonly fileHashHex: string | null;
   readonly profiles: ReadonlyArray<BookStyleProfileSummary>;
 } {
   const boundary = inspectRelativeEntryBoundary(realBookRoot, "styles.yaml");
   if (boundary.status === "missing") {
-    return { present: false, healthy: true, profiles: [] };
+    return { present: false, healthy: true, fileHashHex: null, profiles: [] };
   }
 
   if (boundary.status === "outside_symlink") {
@@ -201,7 +202,7 @@ function discoverStyles(
       message: "可选文风文件 styles.yaml 链接指向书根之外，已拦截目标读取。",
       previewable: true,
     });
-    return { present: true, healthy: false, profiles: [] };
+    return { present: true, healthy: false, fileHashHex: null, profiles: [] };
   }
 
   if (boundary.status !== "inside_file") {
@@ -212,7 +213,7 @@ function discoverStyles(
       message: `styles.yaml 状态异常（${boundary.status}）。`,
       previewable: true,
     });
-    return { present: true, healthy: false, profiles: [] };
+    return { present: true, healthy: false, fileHashHex: null, profiles: [] };
   }
 
   const rawBytes = fs.readFileSync(boundary.resolvedPath);
@@ -225,7 +226,7 @@ function discoverStyles(
       message: `styles.yaml 编码错误：${decoded.message}`,
       previewable: true,
     });
-    return { present: true, healthy: false, profiles: [] };
+    return { present: true, healthy: false, fileHashHex: decoded.fileHashHex, profiles: [] };
   }
 
   const parsed = parseStrictYamlMap(decoded.text, 0);
@@ -239,7 +240,7 @@ function discoverStyles(
       ...(parsed.line !== undefined ? { line: parsed.line } : {}),
       ...(parsed.column !== undefined ? { column: parsed.column } : {}),
     });
-    return { present: true, healthy: false, profiles: [] };
+    return { present: true, healthy: false, fileHashHex: decoded.fileHashHex, profiles: [] };
   }
 
   const rawProfiles = parsed.value.profiles;
@@ -251,7 +252,7 @@ function discoverStyles(
       message: "styles.yaml 缺少有效的 profiles 数组。",
       previewable: true,
     });
-    return { present: true, healthy: false, profiles: [] };
+    return { present: true, healthy: false, fileHashHex: decoded.fileHashHex, profiles: [] };
   }
 
   const profiles: BookStyleProfileSummary[] = [];
@@ -272,7 +273,7 @@ function discoverStyles(
         message: `styles.yaml profiles[${i}] 缺少有效的 id 或 name。`,
         previewable: true,
       });
-      return { present: true, healthy: false, profiles: [] };
+      return { present: true, healthy: false, fileHashHex: decoded.fileHashHex, profiles: [] };
     }
     if (seenIds.has(item.id)) {
       diagnostics.push({
@@ -282,7 +283,7 @@ function discoverStyles(
         message: `styles.yaml 中存在重复的文风档案 ID "${item.id}"。`,
         previewable: true,
       });
-      return { present: true, healthy: false, profiles: [] };
+      return { present: true, healthy: false, fileHashHex: decoded.fileHashHex, profiles: [] };
     }
     seenIds.add(item.id);
     const directives = Array.isArray(item.directives)
@@ -311,7 +312,7 @@ function discoverStyles(
     profiles.push({ id: item.id, name: item.name, directives, bannedTerms, examples });
   }
 
-  return { present: true, healthy: true, profiles };
+  return { present: true, healthy: true, fileHashHex: decoded.fileHashHex, profiles };
 }
 
 function chapterNarrativeDiagnostics(
@@ -1166,6 +1167,7 @@ export function mountV1Book(
       return storage.shared(() => saveService.save(request));
     },
     saveFact: request => storage.shared(() => saveService.saveFact(request)),
+    saveStyle: request => storage.shared(() => saveService.saveStyle(request)),
     createChapter(request: BookCreateChapterRequest): BookCreateChapterResult {
       return storage.shared(() => saveService.createChapter(request));
     },

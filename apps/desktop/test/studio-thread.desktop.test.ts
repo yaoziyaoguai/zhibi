@@ -22,7 +22,10 @@ it.runIf(process.platform === "darwin")("伏笔原句开主题与本轮专业选
       const { app } = session;
       await openBook(app, sample.book, "ch_kitchen");
       await waitIndexDisplay(app, "ready");
-      await app.evalJs(`document.querySelector('[data-testid=studio-thread] summary').click()`);
+      await clickWindow(app, "nav-threads");
+      expect(await app.getTextByTestId("thread-summary")).not.toContain(secret);
+      expect(await app.evalJs("document.body.innerText")).not.toContain(secret);
+      await clickWindow(app, "thread-summary");
       expect(await app.getTextByTestId("studio-thread")).toContain(secret);
       await clickWindow(app, "studio-thread-source");
       await app.waitFor(() => app.evalJs<boolean>(`window.getSelection().toString() === ${JSON.stringify(visible)}`), "定位伏笔原句");
@@ -33,6 +36,7 @@ it.runIf(process.platform === "darwin")("伏笔原句开主题与本轮专业选
       await clickWindow(app, "studio-lenses");
       await clickWindow(app, "studio-lens-mystery");
       await clickWindow(app, "studio-lens-perspective");
+      await clickWindow(app, "studio-hide-panel");
       await clickWindow(app, "studio-preview");
       await app.waitFor(() => exists(app, "studio-remove-lens-mystery"), "可在实际发送前撤下专业方法");
       expect(await app.getTextByTestId("studio-material-preview")).not.toContain(secret);
@@ -59,6 +63,7 @@ it.runIf(process.platform === "darwin")("伏笔原句开主题与本轮专业选
       await instruct(app, "让祖孙聊天时提到一本科幻杂志，只聊语气。");
       await clickWindow(app, "studio-lenses");
       await clickWindow(app, "studio-lenses-off");
+      await clickWindow(app, "studio-hide-panel");
       const plain = await submit(session);
       expect(plain.body).not.toMatch(/科技推演|角色认知|悬疑线索|社会演化/u);
       expect(plain.body).not.toContain(secret);

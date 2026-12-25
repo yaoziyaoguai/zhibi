@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { resolveBookQuote, type BookChapterDocument, type BookEntityDocument, type BookIndex,
   type BookQuoteHit, type BookRepository, type BookWorkspaceListing } from "@zhibi/book";
-import { comparePositions, compile, isObservableAction, observationRanges, privateFragmentCheck, resolvePoint, resolveQuote, selectionBoundaries, viewAt, type CompileResult, type NarrativeDiagnostic,
+import { comparePositions, compile, isObservableAction, observationRanges, privateFragmentCheck, privateNoteRanges, resolvePoint, resolveQuote, selectionBoundaries, stripPrivateNoteLines, viewAt, type CompileResult, type NarrativeDiagnostic,
   type NarrativeSnapshot, type NarrativeSource, type NarrativeTarget, type NarrativeToolTurn,
   type QuoteEvidence, type SceneObservation, type TaskObject, type TextRange } from "@zhibi/narrative";
 import { exactSpan, locateSpan, sameCandidate, type AppendTarget, type AuthorPremise, type BriefRevision, type StudioCandidate, type StudioDecision,
@@ -274,22 +274,33 @@ export async function findSource(
 }
 
 const pureDialogue = /^(?:“[^“”\n]{1,160}”|「[^「」\n]{1,160}」|『[^『』\n]{1,160}』)$/u;
+const cardlessPovShift = /(?:(?:换|改|切|转|用|以|从)[^，,。！？!?\n]{0,10}(?:视[角点]|人称)|(?:视[角点]|人称)(?:变|改|换|切))/u;
+
+function shiftsToLimitedPov(instruction: string): boolean {
+  return cardlessPovShift.test(instruction) && !/全知/u.test(instruction);
+}
 
 function isNarrativeAction(quote: string): boolean {
   const trimmed = quote.trim();
   return !pureDialogue.test(trimmed) && isObservableAction(trimmed);
 }
 
+function isNonDialogue(quote: string): boolean {
+  return !pureDialogue.test(quote.trim());
+}
+
 function tailSentences(document: BookChapterDocument, expanded = false): QuoteEvidence[] {
   const eligible: QuoteEvidence[] = [];
+  const noteRanges = privateNoteRanges(document.body);
   const tail = Math.max(0, document.body.length - 6_000);
   const from = tail === 0 ? 0 : document.body.indexOf("\n", tail) + 1;
   if (tail > 0 && from === 0) return [];
   for (const range of observationRanges(document.body.slice(from))) {
     const start = from + range.fromU16;
     const end = from + range.toU16;
+    if (noteRanges.some((nr) => start < nr.toU16 && nr.fromU16 < end)) continue;
     const quote = document.body.slice(start, end);
-    if (quote.trim().length === 0 || quote.length > EXCERPT_CAP) continue;
+    if (quote.trim().length === 0 || quote.trimStart().startsWith("%%") || quote.length > EXCERPT_CAP) continue;
     const { prefix, suffix } = exactSpan(document.body, start, end);
     const ref = { chapter: document.id, quote, prefix, suffix };
     if (resolveBookQuote(document.body, ref)?.fromU16 !== start) continue;
@@ -297,19 +308,22 @@ function tailSentences(document: BookChapterDocument, expanded = false): QuoteEv
   }
   if (!expanded) {
     if (eligible.length <= SOURCE_CAP) return eligible;
-    // 在总量上限内优先为尾段的物理动作与状态落定句留位，避免大量纯短对白挤走动作结果。
+    // 在总量上限内优先为尾段的物理动作与非对白叙述句留位，避免大量纯短对白挤走关键状态。
     // 所选候选保持原文先后顺序，最终仍全部交由叙事编译器逐句复核权限。
     const picked = new Set<number>();
     const actionLimit = Math.ceil((SOURCE_CAP * 2) / 3);
     for (let i = eligible.length - 1; i >= 0 && picked.size < actionLimit; i -= 1) {
       if (isNarrativeAction(eligible[i]!.ref.quote)) picked.add(i);
     }
+    for (let i = eligible.length - 1; i >= 0 && picked.size < actionLimit; i -= 1) {
+      if (isNonDialogue(eligible[i]!.ref.quote)) picked.add(i);
+    }
     for (let i = eligible.length - 1; i >= 0 && picked.size < SOURCE_CAP; i -= 1) {
       picked.add(i);
     }
     return [...picked].sort((a, b) => a - b).map((i) => eligible[i]!);
   }
-  // 兼取近期场面的起因和结果。中后段的物理动作与状态落定句优先留位，不被大量纯短对白或环境句挤走。
+  // 兼取近期场面的起因和结果。中后段的物理动作与非对白叙述句优先留位，不被大量纯短对白或环境句挤走。
   // 此处只扩充候选池，最终仍以本轮视角、时点、公开范围和作者移除为准。
   if (eligible.length <= 24) return eligible;
   const headCap = 8;
@@ -326,7 +340,7 @@ function tailSentences(document: BookChapterDocument, expanded = false): QuoteEv
     picked.add(i);
   }
   for (let i = eligible.length - 1; i >= headCap && picked.size < totalCap; i -= 1) {
-    if (isObservableAction(eligible[i]!.ref.quote)) picked.add(i);
+    if (isNonDialogue(eligible[i]!.ref.quote)) picked.add(i);
   }
   for (let i = eligible.length - 1; i >= headCap && picked.size < totalCap; i -= 1) {
     picked.add(i);
@@ -335,7 +349,7 @@ function tailSentences(document: BookChapterDocument, expanded = false): QuoteEv
 }
 
 async function relatedMentions(index: BookIndex, listing: BookWorkspaceListing, document: BookChapterDocument, instruction: string) {
-  const context = `${instruction}\n${document.body.slice(-3_000)}`;
+  const context = `${instruction}\n${stripPrivateNoteLines(document.body).slice(-3_000)}`;
   const relevant = listing.entities.filter((entity) => [entity.name, ...entity.aliases].some((name) => context.includes(name))).slice(0, 4);
   const cutoff = { chapterId: document.id, fileHashHex: document.fileHashHex, offsetU16: document.body.length };
   const found = await Promise.all(relevant.map((entity) => entity.kind === "character"
@@ -446,11 +460,22 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
     return removed.has(unitKey);
   }
 
+  // 确认只对该书稿版本、句位和接收场景有效。锁定事实、时点和引语边界仍由编译器逐句核对。
+  function witnessKey(source: QuoteEvidence): string | null {
+    if (blind || view.kind !== "ready" || previous?.id !== source.ref.chapter ||
+        !isObservableAction(source.ref.quote, { names: [], limited: true })) return null;
+    return createHash("sha256").update(JSON.stringify([
+      sourceKey(source), position, view.pov, view.world, view.reading, task.instruction, observationRestricted,
+    ])).digest("hex");
+  }
+
   function addObservation(source: QuoteEvidence) {
     const key = evidenceKey(source);
     if (observedKeys.has(key)) return;
     observedKeys.add(key);
-    observations.push({ evidence: source, audience: "inferred", restricted });
+    const witness = task.witnessed?.length && !isRemoved(source) ? witnessKey(source) : null;
+    if (witness && task.witnessed?.includes(witness)) observations.push({ evidence: source, audience: "public" });
+    else observations.push({ evidence: source, audience: "inferred", restricted: observationRestricted });
   }
 
   function quote(source: QuoteEvidence, role: "context" | "search" | "style-example", required = false) {
@@ -504,6 +529,8 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
   }) : [];
   const limited = view.kind === "ready" && view.pov !== null && view.pov.mode !== "omniscient";
   const restricted = limited || task.restricted === true;
+  // 无卡缺省下作者以自然语言要求切换人称或视角时，自动取材按受限路径复核，避免沿用无卡放宽。
+  const observationRestricted = restricted || (view.kind === "ready" && view.pov === null && shiftsToLimitedPov(task.instruction));
   const withheld = withheldPlans(planning, decisions.map(({ option }) => option), task.intent !== "discuss", restricted);
   const premises: AuthorPremise[] = [];
   const blind = task.intent === "review" && task.reviewMode !== "continuity";
@@ -682,9 +709,12 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
     const from = target.span?.from ?? 0;
     const to = target.span?.to ?? official.body.length;
     if (to > from) {
-      const portions = selectionBoundaries(book, { chapterId: official.id, fromU16: from, toU16: to });
-      if (portions.kind === "blocked") throw new StudioError("TARGET_CHANGED", "选区的视角或揭示位置待复核。");
-      if (portions.segments.length > 1) {
+      const portions = selectionBoundaries(book, { chapterId: official.id, fromU16: from, toU16: to }, { allowMaskedNotes: task.intent === "review" });
+      if (portions.kind === "blocked") throw new StudioError("TARGET_CHANGED", "选区的视角、私密批注或揭示位置待复核。");
+      const shrank =
+        portions.segments.length === 1 &&
+        (portions.segments[0]!.fromU16 !== from || portions.segments[0]!.toU16 !== to);
+      if (portions.segments.length > 1 || shrank) {
         segments = portions.segments.map((part) => exactSpan(official.body, part.fromU16, part.toU16));
         notices.add(description["selection-crosses-boundary"]);
       }
@@ -754,8 +784,27 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
     throw new StudioError("NEEDS_REVIEW", "请在取材设置选择有可用要求或样章的文风档案。");
   }
   for (const diagnostic of compileResult.diagnostics) notices.add(description[diagnostic.code]);
+  // 未准入的句子不属于本次材料，也不会进入模型。只向作者列出可单独确认的现场动作。
+  const localObservations = compileResult.manifest.flatMap(({ id, reason, role }) => {
+    if (reason !== "unverified-visibility" || (role !== "context" && role !== "search")) return [];
+    const source = evidence.get(id);
+    if (!source || isRemoved(source)) return [];
+    const key = witnessKey(source);
+    return key === null ? [] : [{ key, quote: source.ref.quote }];
+  });
+  const emptyHandoff = task.continuation && previous && !blind && compileResult.kind === "approved" &&
+    !materials.some((item) => item.handoff === "tail" || item.source?.chapter === previous!.id);
+  if (emptyHandoff && previous) {
+    const title = `上一章《${previous.title}》`;
+    if (!previous.body.trim()) notices.add(`${title}暂无可用正文原句。请写明起点，或先补写上一章。`);
+    else if (tail.some(isRemoved)) notices.add(`已取消带入${title}的可用原句。可恢复原句或写明本章起点。`);
+    else if (previous.pov || previous.povChanges.length) notices.add(`未带入${title}原句。请核对视角和时点，或写明本章起点。`);
+    else notices.add(`未带入${title}可用原句。可调整视角和时点，或写明本章起点。`);
+  }
   const objectBody = object === null ? null : object.kind === "candidate" ? object.body : official!.body;
   return { object, objectBody, compileResult, premises, choices, chapters: chapterById, preview: { materials, decisions: task.decisions, lenses: task.lenses, notices: [...notices],
+    ...(localObservations.length ? { localObservations } : {}),
+    ...(emptyHandoff ? { emptyHandoff: true as const } : {}),
     ...(openThreads.length ? { openThreads } : {}),
     blocked: compileResult.kind === "blocked" || segments !== undefined,
     ...(segments === undefined ? {} : { segments }) } };

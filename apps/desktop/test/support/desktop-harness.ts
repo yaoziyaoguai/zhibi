@@ -340,6 +340,10 @@ export async function launchDesktopWindow(opts: LaunchDesktopOptions): Promise<D
   const { sendCdp, evalJs, waitFor } = page;
 
   let closed = false;
+  async function revealManualPath() {
+    const closed = await evalJs<boolean>(`Boolean(document.querySelector('details:not([open]) > [data-testid=shelf-path-toggle]'))`);
+    if (closed) await harness.clickTestId("shelf-path-toggle");
+  }
   const harness: DesktopHarness = {
     ...page,
     child,
@@ -351,6 +355,7 @@ export async function launchDesktopWindow(opts: LaunchDesktopOptions): Promise<D
     utilityTripwireFile,
     connectPage,
     async clickTestId(testId: string) {
+      if (testId === "pick-dir-btn") await revealManualPath();
       await waitFor(
         () =>
           evalJs<boolean>(
@@ -365,13 +370,15 @@ export async function launchDesktopWindow(opts: LaunchDesktopOptions): Promise<D
       );
     },
     async setInputValue(testId: string, value: string) {
+      if (testId === "book-dir-input") await revealManualPath();
       await waitFor(
         () =>
           evalJs<boolean>(
             `(() => {
               const el = document.querySelector(${JSON.stringify(`[data-testid=${JSON.stringify(testId)}]`)});
               if (!el) return false;
-              const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+              const prototype = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+              const setter = Object.getOwnPropertyDescriptor(prototype, "value").set;
               setter.call(el, ${JSON.stringify(value)});
               el.dispatchEvent(new Event("input", { bubbles: true }));
               return true;

@@ -1,0 +1,456 @@
+/* 人物与设定名片、可读事实卡片、作者确认表单与折叠 YAML 源文件抽屉（复用纸墨日夜 token）。 */
+.entity-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.doc-header.entity-card-head {
+  flex-direction: row;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 18px;
+}
+
+.entity-card-main {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.entity-card-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.entity-kind-pill,
+.entity-count-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: var(--type-xs);
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.entity-kind-pill {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.entity-count-pill {
+  background: var(--surface-subtle);
+  border: 1px solid var(--line-hair);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.doc-header.entity-card-head .entity-title {
+  font-family: var(--font-display);
+  font-size: 24px;
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  color: var(--ink-1);
+}
+
+.entity-aliases {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.entity-aliases-label {
+  font-size: var(--type-xs);
+  color: var(--ink-3);
+  margin-right: 2px;
+}
+
+.entity-alias-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line-hair);
+  color: var(--ink-2);
+  font-size: var(--type-sm);
+}
+
+.entity-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  padding-top: 4px;
+}
+
+/* 可读事实卡片 */
+.entity-facts-section {
+  gap: 12px;
+}
+
+.entity-empty-facts {
+  padding: 20px 22px;
+  border-radius: 10px;
+  border: 1px dashed var(--line-bezel);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.entity-empty-facts p {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--type-md);
+}
+
+.entity-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--type-sm);
+  color: var(--ink-2);
+}
+
+.fact-card.entity-fact-card {
+  padding: 15px 17px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line-hair);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-soft);
+  gap: 8px;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.fact-card.entity-fact-card[data-editing="true"] {
+  border-color: var(--line-focus);
+  background: color-mix(in srgb, var(--accent-soft) 35%, var(--bg-stage));
+}
+
+.entity-fact-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.entity-fact-statuses {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.entity-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: var(--type-xs);
+  font-weight: 500;
+  line-height: 1.5;
+  border: 1px solid var(--line-hair);
+  background: var(--bg-elevated);
+  color: var(--ink-2);
+}
+
+.entity-status-pill[data-tone="private"] {
+  border-color: color-mix(in srgb, var(--signal-warn) 28%, transparent);
+  background: var(--signal-warn-soft);
+  color: var(--signal-warn);
+}
+
+.entity-status-pill[data-tone="public"] {
+  border-color: color-mix(in srgb, var(--signal-ok) 28%, transparent);
+  background: var(--signal-ok-soft);
+  color: var(--signal-ok);
+}
+
+.entity-status-pill[data-tone="quote"] {
+  border-color: color-mix(in srgb, var(--reference) 28%, transparent);
+  background: var(--reference-soft);
+  color: var(--reference);
+}
+
+.entity-status-pill[data-tone="author"] {
+  background: var(--bg-rail);
+  color: var(--ink-2);
+}
+
+.entity-status-pill[data-tone="slot"] {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent);
+}
+
+.entity-fact-edit-btn {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 9px;
+  font-size: var(--type-xs);
+  color: var(--ink-2);
+  flex-shrink: 0;
+}
+
+.entity-fact-quote-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 7px 10px;
+  border-left: 2px solid var(--reference);
+  border-radius: 0 6px 6px 0;
+  background: var(--reference-soft);
+  font-size: var(--type-sm);
+  color: var(--ink-2);
+}
+
+.entity-fact-quote-text {
+  min-width: 0;
+  flex: 1 1 200px;
+  overflow-wrap: anywhere;
+}
+
+.entity-fact-knowledge {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--type-xs);
+  line-height: 1.55;
+  color: var(--ink-3);
+}
+
+.fact-advanced-fold {
+  grid-column: 1 / -1;
+  border-radius: 8px;
+  border: 1px dashed var(--line-hair);
+  padding: 6px 10px;
+  background: var(--surface-subtle);
+}
+
+.fact-advanced-summary {
+  cursor: pointer;
+  font-size: var(--type-xs);
+  color: var(--ink-3);
+  user-select: none;
+}
+
+.fact-advanced-fold[open] > .fact-advanced-summary {
+  margin-bottom: 8px;
+  color: var(--ink-2);
+}
+
+/* 内嵌作者确认设定表单（脱离 .zstudio 作用域时独立提供纸墨控件样式） */
+.entity-editor-sheet {
+  padding: 18px 20px;
+  border-radius: 12px;
+  border: 1px solid var(--line-bezel);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-soft);
+}
+
+.entity-fact-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.entity-fact-form .zstudio-section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.entity-fact-form .zstudio-kicker {
+  display: block;
+  font-size: var(--type-xs);
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--ink-3);
+  margin-bottom: 2px;
+}
+
+.entity-fact-form h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--type-lg);
+  font-weight: 650;
+  color: var(--ink-1);
+}
+
+.entity-fact-form fieldset {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--line-hair);
+  padding: 12px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.entity-fact-form legend {
+  padding: 0 8px 0 0;
+  font-size: var(--type-sm);
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.entity-fact-form .zstudio-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  margin-bottom: 0;
+}
+
+.entity-fact-form .zstudio-learned {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: end;
+}
+
+.entity-fact-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: var(--type-sm);
+  font-weight: 500;
+  color: var(--ink-2);
+  min-width: 0;
+}
+
+.entity-fact-form .entity-field-id {
+  grid-column: 1 / -1;
+}
+
+.entity-fact-form :where(input, textarea, select) {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line-bezel);
+  background: var(--bg-stage);
+  color: var(--ink-1);
+  font-size: var(--type-sm);
+  line-height: 1.5;
+  transition: border-color 140ms ease;
+}
+
+.entity-fact-form select {
+  height: 32px;
+  cursor: pointer;
+}
+
+.entity-fact-form textarea {
+  resize: vertical;
+  min-height: 76px;
+}
+
+.entity-fact-form :where(input, textarea, select):focus {
+  border-color: var(--line-focus);
+}
+
+.entity-fact-form .zstudio-notice {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--signal-warn) 34%, transparent);
+  background: var(--signal-warn-soft);
+  color: var(--signal-warn);
+  font-size: var(--type-sm);
+}
+
+.entity-fact-form .zstudio-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.entity-fact-form .zstudio-spread {
+  justify-content: space-between;
+}
+
+.entity-anchor-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.entity-anchor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* 原始 YAML 折叠抽屉（默认收起，保持阅读面干净） */
+.entity-source-drawer {
+  border-top: 1px solid var(--line-hair);
+  padding-top: 12px;
+}
+
+.entity-source-summary {
+  width: fit-content;
+  padding: 4px 8px;
+  margin-left: -8px;
+  border-radius: 6px;
+  font-size: var(--type-sm);
+  font-weight: 500;
+  color: var(--ink-3);
+  user-select: none;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.entity-source-summary:hover {
+  color: var(--ink-1);
+  background: var(--bg-hover);
+}
+
+.entity-source-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+@media (max-width: 720px) {
+  .doc-header.entity-card-head {
+    flex-direction: column;
+  }
+  .entity-fact-form .zstudio-fields,
+  .entity-fact-form .zstudio-learned {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.entity-visibility-options {
+  padding: 0 12px;
+  border: 1px solid var(--line-bezel);
+  background: var(--surface-subtle);
+  border-radius: 8px;
+  color: var(--ink-2);
+}
+.entity-visibility-options summary {
+  padding: 10px 0;
+  cursor: pointer;
+  font-size: var(--type-sm);
+}
+.entity-visibility-options summary span {
+  float: right;
+  color: var(--reference);
+  font-size: var(--type-xs);
+}
+.entity-visibility-options[open] { padding-bottom: 12px; }
+.entity-visibility-options fieldset legend { display: none; }

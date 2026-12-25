@@ -1,5 +1,9 @@
 const strokes = {
   quill: "M3 21 13 11M4 20l2-9 8-6 6 6-6 8-10 1ZM14 5l3-3 5 5-3 3M14 11a1 1 0 1 1-2 0 1 1 0 0 1 2 0",
+  sparkle: "M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3ZM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16Z",
+  sidebar: "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Zm5 0v14",
+  sliders: "M4 7h4m4 0h8M4 17h8m4 0h4M8 5v4M12 15v4",
+  wand: "M4 20 15 9m-2-2 2 2m1-6 .8 2.2L19 6l-2.2.8L16 9l-.8-2.2L13 6l2.2-.8L16 3Z",
   up: "M6 15l6-6 6 6",
   type: "M2 19 8 4l6 15M4 14h8m10-3v8m0-4a3.5 4 0 1 1-7 0 3.5 4 0 1 1 7 0",
   swap: "M3 7h17m-4-4 4 4-4 4M21 17H4m4-4-4 4 4 4",
@@ -29,7 +33,9 @@ const strokes = {
   stop: "M6 6h12v12H6z",
 };
 
-export function InkIcon({ name, size = 16 }: { name: keyof typeof strokes; size?: number }) {
+export type InkIconName = keyof typeof strokes;
+
+export function InkIcon({ name, size = 16 }: { name: InkIconName; size?: number }) {
   return <svg className="ink-icon" viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor"
     strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d={strokes[name]} />
@@ -38,10 +44,11 @@ export function InkIcon({ name, size = 16 }: { name: keyof typeof strokes; size?
 
 export function Brand() {
   return <span className="brand-mark">
-    <svg width="26" height="26" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true">
-      <path d="M3 28 6 13l11-6 8 8-6 11-13 3 8-8a3 3 0 1 0-2.5-2.5Z" />
-      <path d="M19 5 24 0l8 8-5 5Z" opacity=".72" />
-    </svg>
+    <span className="brand-badge" aria-hidden="true">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M4 20 14 10m-2-2 2 2M15 4l1.2 3.2L19.5 8.5l-3.3 1.2L15 13l-1.2-3.3-3.3-1.2 3.3-1.3L15 4Z" />
+      </svg>
+    </span>
     执笔 <small>ZHIBI</small>
   </span>;
 }

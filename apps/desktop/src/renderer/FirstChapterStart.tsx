@@ -4,7 +4,6 @@ import { applyStarterExample, starterExampleText } from "./onboarding-state.js";
 import {
   createNewButtonLabel,
   formatNewBookTargetHint,
-  Landscape,
   ShelfErrorBanner,
   type ShelfErrorDetail,
 } from "./BookShelf.js";
@@ -128,7 +127,6 @@ export function FirstChapterStart({
       aria-label="带我写第一章"
     >
       <header className="first-start-head">
-        <Landscape />
         <div className="first-start-topbar">
           <ol className="first-start-progress" aria-label="写出第一章">
             {["想法", "建书", "起草", "定稿"].map((label, index) => (

@@ -19,7 +19,7 @@ import { patchEntityFact } from "./fact-format.js";
 import { inspectBookDirectory } from "./inspect.js";
 import {
   decodeUtf8Bytes, isPlainObject, parseBookFact, parseBookPoint, parseBookPovSpec,
-  parseChapterMarkdown, parseStrictYamlMap, resolveBookQuote, sha256Hex,
+  parseBookQuoteRef, parseChapterMarkdown, parseStrictYamlMap, resolveBookQuote, sha256Hex,
 } from "./parse.js";
 import {
   BookSaveError,
@@ -29,6 +29,7 @@ import {
   type BookDraftReceipt,
   type BookPreserveDraftRequest,
   type BookPreservedVersions,
+  type BookQuoteRef,
   type BookRecoveryCandidate,
   type BookRecoveryDetail,
   type BookRecoveryVersion,
@@ -37,6 +38,8 @@ import {
   type BookSaveReasonCode,
   type BookSaveRequest,
   type BookSaveResult,
+  type BookSaveStyleRequest,
+  type BookSaveStyleResult,
   type BookSaveStatus,
   type BookSaveTargetSnapshot,
   type BookWorkspaceListing,
@@ -101,6 +104,7 @@ export interface BookSaveEnvironment {
 export interface BookSaveService {
   save(request: BookSaveRequest): BookSaveResult;
   saveFact(request: BookSaveFactRequest): BookSaveFactResult;
+  saveStyle(request: BookSaveStyleRequest): BookSaveStyleResult;
   createChapter(request: BookCreateChapterRequest): BookCreateChapterResult;
   recover(saveId: string): BookSaveResult | BookCreateChapterResult;
   preserveDraft(request: BookPreserveDraftRequest): BookDraftReceipt;
@@ -1752,6 +1756,460 @@ export function createBookSaveService(env: BookSaveEnvironment): BookSaveService
       resolveBookQuote(parsed.body, source) !== null;
   }
 
+  function styleExampleMatches(example: BookQuoteRef, listing: BookWorkspaceListing): boolean {
+    if (/^[ \t]*%%/mu.test(example.quote) ||
+        (example.prefix !== undefined && /^[ \t]*%%/mu.test(example.prefix)) ||
+        (example.suffix !== undefined && /^[ \t]*%%/mu.test(example.suffix))) {
+      return false;
+    }
+    const chapter = listing.chapters.find((item) => item.id === example.chapter);
+    if (chapter === undefined || chapter.hasOrderConflict) return false;
+    const boundary = inspectRelativeEntryBoundary(env.realBookRoot, chapter.relPath);
+    if (boundary.status !== "inside_file") return false;
+    const bytes = readRegularFile(boundary.resolvedPath);
+    if (bytes === null) return false;
+    const parsed = parseChapterMarkdown(bytes);
+    if (!parsed.valid || parsed.id !== example.chapter) return false;
+    const resolved = resolveBookQuote(parsed.body, example);
+    if (resolved === null) return false;
+    const lineStart = parsed.body.lastIndexOf("\n", resolved.fromU16) + 1;
+    const nl = parsed.body.indexOf("\n", resolved.toU16);
+    const lineSlice = parsed.body.slice(lineStart, nl === -1 ? parsed.body.length : nl);
+    return !/^[ \t]*%%/mu.test(lineSlice);
+  }
+
+  function validateStyleProfile(raw: unknown): BookSaveStyleRequest["profile"] {
+    if (!isPlainObject(raw)) {
+      throw new BookSaveError("INVALID_SAVE_STYLE_REQUEST", "文风档案须为对象。");
+    }
+    const id = typeof raw.id === "string" ? raw.id.trim() : "";
+    const name = typeof raw.name === "string" ? raw.name.trim() : "";
+    if (!isPathSafeSegment(id) || id.startsWith(".")) {
+      throw new BookSaveError("INVALID_SAVE_STYLE_REQUEST", "文风档案 ID 无效。");
+    }
+    if (name.length === 0 || name.length > 80) {
+      throw new BookSaveError("INVALID_SAVE_STYLE_REQUEST", "文风名称须为 1 至 80 字符。");
+    }
+    const cleanStringList = (value: unknown, field: string, maxItems: number): readonly string[] => {
+      if (!Array.isArray(value) || value.length > maxItems || !value.every((v) => typeof v === "string")) {
+        throw new BookSaveError("INVALID_SAVE_STYLE_REQUEST", `${field} 须为字符串数组。`);
+      }
+      return value.map((item) => item.trim()).filter((item) => item.length > 0 && item.length <= 240);
+    };
+    const directives = cleanStringList(raw.directives, "directives", 24);
+    const bannedTerms = cleanStringList(raw.bannedTerms, "bannedTerms", 64);
+    if (!Array.isArray(raw.examples) || raw.examples.length > 12) {
+      throw new BookSaveError("INVALID_SAVE_STYLE_REQUEST", "examples 须为数组（最多 12 条）。");
+    }
+    const examples: BookQuoteRef[] = [];
+    for (const item of raw.examples) {
+      const parsed = parseBookQuoteRef(item);
+      if (parsed === null) {
+        throw new BookSaveError("INVALID_SAVE_STYLE_REQUEST", "样章引文须包含有效的章 ID 与原句。");
+      }
+      examples.push(parsed);
+    }
+    return { id, name, directives, bannedTerms, examples };
+  }
+
+  function saveStyle(raw: BookSaveStyleRequest): BookSaveStyleResult {
+    if (!isPlainObject(raw) || typeof raw.mountId !== "string") {
+      throw new BookSaveError("INVALID_SAVE_STYLE_REQUEST", "saveStyle 请求格式无效。");
+    }
+    if (raw.mountId !== env.mountId) {
+      throw new BookSaveError("INVALID_SAVE_STYLE_REQUEST", "saveStyle.mountId 不匹配当前挂载。");
+    }
+    const profile = validateStyleProfile(raw.profile);
+    if (raw.expectedFileHash !== undefined && raw.expectedFileHash !== null &&
+        (typeof raw.expectedFileHash !== "string" || !/^[0-9a-f]{64}$/.test(raw.expectedFileHash))) {
+      throw new BookSaveError("INVALID_SAVE_STYLE_REQUEST", "expectedFileHash 格式无效。");
+    }
+
+    if (!isCurrentBook()) {
+      return {
+        kind: "save_style_result",
+        mountId: env.mountId,
+        status: "conflict",
+        message: "书身份已变更，未写入 styles.yaml。",
+        fileHashHex: null,
+      };
+    }
+    const initialCheckout = checkoutVerdict();
+    if (initialCheckout !== "ok") {
+      return {
+        kind: "save_style_result",
+        mountId: env.mountId,
+        status: "conflict",
+        message: initialCheckout === "checkout-changed"
+          ? "Git 检出上下文已变化，未写入 styles.yaml。"
+          : "无法确认 Git 检出上下文，未写入 styles.yaml。",
+        fileHashHex: null,
+      };
+    }
+
+    const listing = env.list();
+    for (const example of profile.examples) {
+      if (!styleExampleMatches(example, listing)) {
+        return {
+          kind: "save_style_result",
+          mountId: env.mountId,
+          status: "conflict",
+          message: `样章引文「${example.quote.slice(0, 24)}」未在当前健康章节的非批注正文中命中，请重新提取。`,
+          fileHashHex: null,
+        };
+      }
+    }
+
+    const officialPath = path.join(env.realBookRoot, "styles.yaml");
+    const boundary = inspectRelativeEntryBoundary(env.realBookRoot, "styles.yaml");
+    if (boundary.status === "outside_symlink") {
+      throw new BookSaveError("OUTSIDE_BOOK_BOUNDARY", "styles.yaml 指向书根之外，已拒绝写入。");
+    }
+    if (boundary.status !== "missing" && boundary.status !== "inside_file") {
+      return {
+        kind: "save_style_result",
+        mountId: env.mountId,
+        status: "failed",
+        message: `styles.yaml 状态异常（${boundary.status}），未覆盖原件。`,
+        fileHashHex: null,
+      };
+    }
+
+    let base: FileSnapshot | null = null;
+    let baseHasBom = false;
+    let baseLineEnding: "LF" | "CRLF" = "LF";
+    let existingDoc: YAML.Document.Parsed | null = null;
+    let existingSeq: YAML.YAMLSeq | null = null;
+    if (boundary.status === "inside_file") {
+      base = readRegularSnapshot(officialPath);
+      if (base === null) {
+        return {
+          kind: "save_style_result",
+          mountId: env.mountId,
+          status: "conflict",
+          message: "styles.yaml 已在磁盘变更，请重新加载后再试。",
+          fileHashHex: null,
+        };
+      }
+      if (typeof raw.expectedFileHash !== "string" || raw.expectedFileHash !== base.fileHashHex) {
+        return {
+          kind: "save_style_result",
+          mountId: env.mountId,
+          status: "conflict",
+          message: "styles.yaml 基线哈希未确认或已改变，未覆盖现有文件。",
+          fileHashHex: base.fileHashHex,
+        };
+      }
+      const decoded = decodeUtf8Bytes(base.bytes);
+      if (!decoded.ok) {
+        return {
+          kind: "save_style_result",
+          mountId: env.mountId,
+          status: "failed",
+          message: "styles.yaml 编码异常，未覆盖原件。",
+          fileHashHex: base.fileHashHex,
+        };
+      }
+      baseHasBom = decoded.hasBom;
+      baseLineEnding = decoded.lineEnding;
+      const strictMap = parseStrictYamlMap(decoded.text, 0);
+      if (!strictMap.ok || !Array.isArray(strictMap.value.profiles)) {
+        return {
+          kind: "save_style_result",
+          mountId: env.mountId,
+          status: "failed",
+          message: "现有 styles.yaml 结构异常，请先核对诊断原件。",
+          fileHashHex: base.fileHashHex,
+        };
+      }
+      const parsedDoc = YAML.parseDocument(decoded.text, { uniqueKeys: true, keepSourceTokens: true });
+      const seqNode = parsedDoc.get("profiles", true);
+      if (parsedDoc.errors.length !== 0 || !YAML.isSeq(seqNode)) {
+        return {
+          kind: "save_style_result",
+          mountId: env.mountId,
+          status: "failed",
+          message: "现有 styles.yaml 无法无损更新，请先核对原件。",
+          fileHashHex: base.fileHashHex,
+        };
+      }
+      existingDoc = parsedDoc;
+      existingSeq = seqNode;
+    } else if (typeof raw.expectedFileHash === "string") {
+      return {
+        kind: "save_style_result",
+        mountId: env.mountId,
+        status: "conflict",
+        message: "styles.yaml 已被移走，请刷新后重试。",
+        fileHashHex: null,
+      };
+    }
+
+    const nextEntry: Record<string, unknown> = {
+      id: profile.id,
+      name: profile.name,
+      directives: [...profile.directives],
+      bannedTerms: [...profile.bannedTerms],
+      examples: profile.examples.map((ex) => ({
+        chapter: ex.chapter,
+        quote: ex.quote,
+        ...(ex.prefix !== undefined ? { prefix: ex.prefix } : {}),
+        ...(ex.suffix !== undefined ? { suffix: ex.suffix } : {}),
+      })),
+    };
+
+    let yamlText: string;
+    if (existingDoc !== null && existingSeq !== null) {
+      const idx = existingSeq.items.findIndex((item) => YAML.isMap(item) && item.get("id") === profile.id);
+      const node = existingDoc.createNode(nextEntry);
+      if (idx >= 0) {
+        const prevItem = existingSeq.items[idx];
+        if (YAML.isNode(prevItem) && prevItem.commentBefore !== undefined) {
+          node.commentBefore = prevItem.commentBefore;
+        }
+        existingSeq.items[idx] = node;
+      } else {
+        existingSeq.items.push(node);
+      }
+      const normalized = existingDoc.toString({ lineWidth: 0 }).replace(/\r\n?/g, "\n");
+      yamlText = baseLineEnding === "CRLF" ? normalized.replace(/\n/g, "\r\n") : normalized;
+    } else {
+      yamlText = YAML.stringify({ profiles: [nextEntry] }, { lineWidth: 0 });
+    }
+    const target = encodeTargetSnapshot({ rawText: yamlText, hasBom: baseHasBom });
+    if (base !== null && target.equals(base.bytes)) {
+      if (!isCurrentBook()) {
+        return {
+          kind: "save_style_result",
+          mountId: env.mountId,
+          status: "conflict",
+          message: "书身份已变更，未确认 styles.yaml。",
+          fileHashHex: null,
+        };
+      }
+      const noChangeCheckout = checkoutVerdict();
+      if (noChangeCheckout !== "ok") {
+        return {
+          kind: "save_style_result",
+          mountId: env.mountId,
+          status: "conflict",
+          message: noChangeCheckout === "checkout-changed"
+            ? "Git 检出上下文已变化，未确认 styles.yaml。"
+            : "无法确认 Git 检出上下文，未确认 styles.yaml。",
+          fileHashHex: null,
+        };
+      }
+      if (readRegularSnapshot(officialPath)?.fileHashHex !== base.fileHashHex) {
+        return {
+          kind: "save_style_result",
+          mountId: env.mountId,
+          status: "conflict",
+          message: "styles.yaml 基线哈希已改变，请重新核对。",
+          fileHashHex: readRegularSnapshot(officialPath)?.fileHashHex ?? null,
+        };
+      }
+      return {
+        kind: "save_style_result",
+        mountId: env.mountId,
+        status: "saved",
+        message: "文风档案与当前磁盘原件一致。",
+        fileHashHex: base.fileHashHex,
+      };
+    }
+    const targetHash = sha256Hex(target);
+    const parent = directoryIdentity(env.realBookRoot);
+    if (parent === null) {
+      return {
+        kind: "save_style_result",
+        mountId: env.mountId,
+        status: "conflict",
+        message: "书目录状态已变更，未写入 styles.yaml。",
+        fileHashHex: null,
+      };
+    }
+
+    const helper = env.swapHelperPath;
+    if (base !== null && swapHelperProblem(helper) !== null) {
+      return {
+        kind: "save_style_result",
+        mountId: env.mountId,
+        status: "failed",
+        message: "原子交换能力不可用，未覆盖现有 styles.yaml。",
+        fileHashHex: base.fileHashHex,
+      };
+    }
+
+    const stagePath = path.join(env.realBookRoot, `${STAGE_PREFIX}style_${crypto.randomBytes(12).toString("hex")}`);
+    try {
+      writeNewFileDurable(stagePath, target, base === null ? 0o644 : base.mode);
+      const stage = readRegularSnapshot(stagePath);
+      const discardStage = () => {
+        if (stage !== null && directoryIdentity(env.realBookRoot) === parent &&
+            readRegularSnapshot(stagePath)?.identity === stage.identity) {
+          removeTemporaryFile(stagePath);
+        }
+      };
+      if (stage?.fileHashHex !== targetHash) {
+        discardStage();
+        return {
+          kind: "save_style_result",
+          mountId: env.mountId,
+          status: "failed",
+          message: "styles.yaml 暂存件校验失败。",
+          fileHashHex: null,
+        };
+      }
+      if (!isCurrentBook() || directoryIdentity(env.realBookRoot) !== parent) {
+        discardStage();
+        return {
+          kind: "save_style_result",
+          mountId: env.mountId,
+          status: "conflict",
+          message: "书目录状态已变更，未写入 styles.yaml。",
+          fileHashHex: null,
+        };
+      }
+      const preSwapCheckout = checkoutVerdict();
+      if (preSwapCheckout !== "ok") {
+        discardStage();
+        return {
+          kind: "save_style_result",
+          mountId: env.mountId,
+          status: "conflict",
+          message: preSwapCheckout === "checkout-changed"
+            ? "写入前 Git 检出上下文已变化，未写入 styles.yaml。"
+            : "写入前无法确认 Git 检出上下文，未写入 styles.yaml。",
+          fileHashHex: null,
+        };
+      }
+      if (base === null) {
+        try {
+          fs.linkSync(stagePath, officialPath);
+        } finally {
+          discardStage();
+        }
+      } else {
+        if (readRegularSnapshot(officialPath)?.fileHashHex !== base.fileHashHex) {
+          discardStage();
+          return {
+            kind: "save_style_result",
+            mountId: env.mountId,
+            status: "conflict",
+            message: "styles.yaml 在保存期间被外部修改，已中止覆盖。",
+            fileHashHex: readRegularSnapshot(officialPath)?.fileHashHex ?? null,
+          };
+        }
+        const detail = runSwapHelper(helper!, stagePath, officialPath, parent);
+        if (directoryIdentity(env.realBookRoot) !== parent) {
+          return {
+            kind: "save_style_result",
+            mountId: env.mountId,
+            status: "indeterminate",
+            message: "交换目录已改变，styles.yaml 结果待核对。",
+            fileHashHex: null,
+          };
+        }
+        const swapped = readRegularSnapshot(stagePath);
+        if (swapped === null) {
+          return {
+            kind: "save_style_result",
+            mountId: env.mountId,
+            status: "indeterminate",
+            message: "缺少可核对的 styles.yaml 换出原件。",
+            fileHashHex: null,
+          };
+        }
+        if (swapped.identity === stage.identity) {
+          discardStage();
+          return {
+            kind: "save_style_result",
+            mountId: env.mountId,
+            status: "failed",
+            message: `未发生 styles.yaml 交换（${detail}）。`,
+            fileHashHex: readRegularSnapshot(officialPath)?.fileHashHex ?? null,
+          };
+        }
+        if (swapped.fileHashHex !== base.fileHashHex) {
+          // 交换瞬间被外部并发改写：有恢复区则先保全至恢复区再清理书根暂存件，避免书目录残留隐藏文件。
+          if (recoveryRoot !== null) {
+            try {
+              const session = ensureSessionDir(`style_${crypto.randomBytes(12).toString("hex")}`);
+              const copy = path.join(session, "swapped-out.yaml");
+              preserveImmutableFile(copy, swapped.bytes);
+              preserveImmutableFile(path.join(session, "base.yaml"), base.bytes);
+              preserveImmutableFile(path.join(session, "target.yaml"), target);
+              if (readRegularSnapshot(copy)?.fileHashHex === swapped.fileHashHex) {
+                const stillStaged = directoryIdentity(env.realBookRoot) === parent ? readRegularSnapshot(stagePath) : null;
+                if (stillStaged?.identity === swapped.identity && stillStaged.fileHashHex === swapped.fileHashHex) {
+                  removeTemporaryFile(stagePath);
+                }
+              }
+            } catch (err) {
+              if (!isStorageAvailabilityError(err) && !(err instanceof BookSaveError)) throw err;
+              // 恢复区不可写时保留暂存换出件，不丢失外部稿
+            }
+          }
+          return {
+            kind: "save_style_result",
+            mountId: env.mountId,
+            status: "conflict",
+            message: "styles.yaml 在交换瞬间被外部修改，已保留换出原件。",
+            fileHashHex: readRegularSnapshot(officialPath)?.fileHashHex ?? null,
+          };
+        }
+        removeTemporaryFile(stagePath);
+      }
+      fsyncDirectory(env.realBookRoot);
+      if (!isCurrentBook() || directoryIdentity(env.realBookRoot) !== parent ||
+          readRegularSnapshot(officialPath)?.fileHashHex !== targetHash) {
+        return {
+          kind: "save_style_result",
+          mountId: env.mountId,
+          status: "indeterminate",
+          message: "styles.yaml 写入后内容或目录变化，结果待核对。",
+          fileHashHex: null,
+        };
+      }
+      const finalCheckout = checkoutVerdict();
+      if (finalCheckout !== "ok") {
+        return {
+          kind: "save_style_result",
+          mountId: env.mountId,
+          status: "conflict",
+          message: finalCheckout === "checkout-changed"
+            ? "写入后 Git 检出上下文已变化，请核对 styles.yaml。"
+            : "写入后无法确认 Git 检出上下文，请核对 styles.yaml。",
+          fileHashHex: targetHash,
+        };
+      }
+      return {
+        kind: "save_style_result",
+        mountId: env.mountId,
+        status: "saved",
+        message: "已保存本书个人文风档案。",
+        fileHashHex: targetHash,
+      };
+    } catch (err) {
+      if (isErrno(err, "EEXIST")) {
+        return {
+          kind: "save_style_result",
+          mountId: env.mountId,
+          status: "conflict",
+          message: "styles.yaml 已被其他进程创建，未覆盖。",
+          fileHashHex: null,
+        };
+      }
+      if (!isStorageAvailabilityError(err)) throw err;
+      return {
+        kind: "save_style_result",
+        mountId: env.mountId,
+        status: "failed",
+        message: `未能写入 styles.yaml（${errnoLabel(err)}）。`,
+        fileHashHex: null,
+      };
+    }
+  }
+
   function saveFact(raw: BookSaveFactRequest): BookSaveFactResult {
     const request = validateBookSaveFactRequest(raw);
     if (request.mountId !== env.mountId) {
@@ -2554,5 +3012,5 @@ export function createBookSaveService(env: BookSaveEnvironment): BookSaveService
     });
   }
 
-  return { save, saveFact, createChapter, recover, preserveDraft, readRecovery, listRecoveries };
+  return { save, saveFact, saveStyle, createChapter, recover, preserveDraft, readRecovery, listRecoveries };
 }

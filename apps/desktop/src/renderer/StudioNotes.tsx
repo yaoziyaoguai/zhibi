@@ -86,7 +86,7 @@ export function Handoff({ materials, openThreads, ...actions }: Parameters<typeo
       </details>}
     </> : <p>暂无可用章尾原句。可以直接说接下来要写什么。</p>}
     {facts.length > 0 && <><h3>已确认的事实</h3><MaterialList materials={facts} {...actions} /></>}
-    {openThreads && <details><summary>仍待铺垫 · 仅本机</summary>
+    {openThreads && <details><summary>仍待铺垫 · 仅留本机</summary>
       {openThreads.map((note, index) => <p key={index}>{note}</p>)}
     </details>}
     {other.length > 0 && <><h3>叙述要求与其他参考</h3><MaterialList materials={other} {...actions} /></>}

@@ -107,14 +107,26 @@ export async function installRendererObserver(app: DesktopHarness) {
 }
 
 export async function clickWindow(app: DesktopHarness, testId: string, index = 0) {
+  if (testId === "studio-open-draft" || testId === "studio-launcher-matrix") {
+    const menu = await app.waitFor(() => app.evalJs<string | null>(`
+      document.querySelector(${JSON.stringify(selectorFor(testId))}) ? "direct" :
+        document.querySelector('[data-testid=studio-draft-menu-toggle]') ? "menu" : null
+    `), "起草入口或下拉菜单就绪");
+    if (menu === "menu") await clickWindow(app, "studio-draft-menu-toggle");
+  }
   const selector = JSON.stringify(selectorFor(testId));
-  const point = await app.waitFor(() => app.evalJs<{ x: number; y: number } | null>(`(() => {
+  const point = await app.waitFor(() => app.evalJs<{ x: number; y: number } | null>(`(async () => {
     const target = document.querySelectorAll(${selector})[${index}];
     if (target?.disabled && target.dataset.testid === "studio-confirm-send" && document.querySelector("[data-testid=studio-blocked]")) {
       throw new Error("预览已明确阻止发送，请核对本次取材");
     }
     if (!target || target.disabled) return null;
     target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    // 等候工作台滚动定位后再取坐标，避免把指令框的点击送到刚移入原位置的按钮上。
+    if (target.dataset.testid?.startsWith("studio-") || target.dataset.testid?.startsWith("impact-")) {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      if (!target.isConnected || target.disabled) return null;
+    }
     const r = target.getBoundingClientRect();
     const x = r.left + r.width / 2;
     const y = r.top + r.height / 2;
@@ -141,9 +153,9 @@ export async function openChapter(app: DesktopHarness, chapterId: string) {
     await app.evalJs<boolean>(`Boolean(document.querySelector(${JSON.stringify(editorSelector)}))`), `CM6 章节 ${chapterId}`);
 }
 
-function requestNativeFocus(app: DesktopHarness) {
+function requestNativeFocus(app: DesktopHarness, command: "focus" | "recover-focus" = "focus") {
   if (!app.controlDir) throw new Error("当前窗口没有隔离控制目录");
-  windowCommand(app.controlDir, "focus");
+  windowCommand(app.controlDir, command);
 }
 
 export async function syncWindowFocus(app: DesktopHarness) {
@@ -163,7 +175,9 @@ export async function focusWritingWindow(
   // 配置窗销毁、改尺寸或系统切窗可能紧接着抢走焦点。在原等待内同步真实焦点，仍要求真实可见与焦点。
   const label = options.label ?? "写作窗口真实可见且获得焦点";
   const viewport = options.viewport;
+  const allowLaunchRecovery = viewport !== undefined && !options.requestOnLaunch;
   let attempts = 0;
+  let recovered = false;
   let retryAt = 0;
   try {
     // 启动验收后还要用 window.hide() 检查失焦。CDP 置前会干扰该页后续的可见性观测。
@@ -175,15 +189,29 @@ export async function focusWritingWindow(
     await app.waitFor(async () => {
       if (options.requestOnLaunch && !app.readMainTripwire().some((row) =>
         row.kind === "m12_window_command" && row.command === "focus")) return false;
-      const state = await app.evalJs<{ visible: boolean; hasFocus: boolean; width: number; height: number }>(
-        `({ visible: document.visibilityState === "visible", hasFocus: document.hasFocus(), width: innerWidth, height: innerHeight })`,
+      const state = await app.evalJs<{ visible: boolean; hasFocus: boolean; width: number; height: number; noBook: boolean }>(
+        `({
+          visible: document.visibilityState === "visible",
+          hasFocus: document.hasFocus(),
+          width: innerWidth,
+          height: innerHeight,
+          noBook: !document.querySelector('[data-testid="mounted-workspace-view"], [data-testid="directory-diagnostic-view"], [data-testid="chapter-body"]')
+            && window.__m12?.ports?.length === 0,
+        })`,
       );
       if (state.visible && state.hasFocus && (viewport === undefined || (state.width === viewport.width && state.height === viewport.height))) {
         return true;
       }
       if ((!state.visible || !state.hasFocus) && attempts < 4 && Date.now() >= retryAt) {
-        if (options.requestOnLaunch) requestNativeFocus(app);
-        else await syncWindowFocus(app);
+        if (options.requestOnLaunch) {
+          requestNativeFocus(app);
+        } else if (allowLaunchRecovery && state.noBook && attempts === 1 && !recovered) {
+          // 初始无书阶段首次同步焦点后仍失焦，仅用一次真实 hide→show 恢复，避免反复同态 focus 空转。
+          requestNativeFocus(app, "recover-focus");
+          recovered = true;
+        } else {
+          await syncWindowFocus(app);
+        }
         attempts++;
         retryAt = Date.now() + 1000;
       }
@@ -192,6 +220,7 @@ export async function focusWritingWindow(
   } catch (error) {
     throw await failWithDiagnostics(app, "focusWritingWindow", error, {
       attempts,
+      ...(recovered ? { recoveredFocus: true } : {}),
       ...(viewport ? { expectedViewport: viewport } : {}),
       ...(options.frame ? { expectedFrame: options.frame } : {}),
     });
@@ -340,7 +369,7 @@ export async function failWithDiagnostics(
       };
     })()`).catch(() => ({ rendererUnavailable: true }));
   }
-  const mainKinds = new Set(["m12_window_focus", "m12_window_blur", "m12_window_command", "studio_window_size"]);
+  const mainKinds = new Set(["m12_window_focus", "m12_window_blur", "m12_window_command", "m12_window_focus_recover", "studio_window_size"]);
   const mainEvents = app.readMainTripwire().filter((row) => mainKinds.has(row.kind)).slice(-12).map((row) => ({
     kind: row.kind, ts: row.ts ?? null, command: row.command ?? null, frame: row.frame ?? null, content: row.content ?? null,
   }));
@@ -389,7 +418,7 @@ export function writeControl(controlDir: string, file: string, value: unknown) {
   fs.renameSync(temp, target);
 }
 
-export function windowCommand(controlDir: string, command: "close" | "quit" | "blur" | "focus") {
+export function windowCommand(controlDir: string, command: "close" | "quit" | "blur" | "focus" | "recover-focus") {
   writeControl(controlDir, "window-command.json", command);
 }
 

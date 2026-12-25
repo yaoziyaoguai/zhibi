@@ -92,7 +92,8 @@ it.runIf(process.platform === "darwin")("空书小窗 · 专注和切书可退�
       expect(await app.evalJs("document.querySelector('[data-testid=chapter-body] .cm-content')?.clientHeight")).toBeGreaterThan(0);
       expect(await app.evalJs("document.activeElement.matches('[data-testid=chapter-body] .cm-content')")).toBe(true);
       const selected = "楼下的裁缝铺今天只开了一扇窗。";
-      expect(await app.evalJs("document.querySelector('[data-testid=studio-polish-formal]').disabled")).toBe(true);
+      expect(await exists(app, "studio-selection-bar")).toBe(false);
+      expect(await exists(app, "studio-polish-formal")).toBe(false);
       await insertText(app, selected);
       await clickWindow(app, "save-chapter");
       await waitSaveState(app, "saved");
@@ -389,6 +390,9 @@ async function continueBook(session: StudioSession, id: string, holder?: string,
   expect(await app.getTextByTestId("studio-wait-source")).toContain(holder === "姑姑" ? "选定的起点" : "本次带入的章尾原句");
   await screenshot(app, "07a-生成时的接续原句");
   if (holder === "姐姐") {
+    expect(await app.evalJs("document.querySelector('.formal-stage').clientWidth")).toBeGreaterThan(0);
+    await clickWindow(app, "studio-expand-wide");
+    await app.waitFor(() => app.evalJs("document.querySelector('.formal-stage').hidden"), "展开生成内容后可回到书稿");
     await clickWindow(app, "studio-wait-read");
     await app.waitFor(() => app.evalJs("!document.querySelector('.formal-stage').hidden"), "等待时打开上一章");
     await clickWindow(app, "studio-show-run");
@@ -453,6 +457,8 @@ async function continueBook(session: StudioSession, id: string, holder?: string,
   await waitCandidate(app, body);
   await clickWindow(app, "studio-open-discuss");
   await app.waitFor(() => exists(app, "studio-trials"), "同主题回读试写");
+  await app.waitFor(() => app.evalJs<boolean>("document.querySelector('.formal-stage').hidden"), "试写双稿自动展开");
+  await waitForEditorFrames(app);
   expect(await app.evalJs(`[...document.querySelectorAll('[data-testid=studio-sample]')].map(node => {
     const r = node.getBoundingClientRect();
     return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === node;

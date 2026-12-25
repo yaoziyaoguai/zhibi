@@ -146,7 +146,7 @@ for (const viewport of viewports) {
         await clickWindow(app, "studio-next");
         await selectOption(app, "studio-profile", "compatible-2");
         await instruct(app, prompt);
-        await clickWindow(app, "studio-submit");
+        await clickWindow(app, "studio-preview");
         await app.waitFor(() => exists(app, "studio-confirm-send"), "正式前文可预览并逐句撤回");
         const preview = await app.getTextByTestId("studio-material-preview");
         expect(preview).toContain(newFish);
@@ -200,6 +200,11 @@ for (const viewport of viewports) {
           await screenshot(app, "06a-窄窗长稿章尾");
           used = await editCandidate(app, prose, padding, "");
           expect(await waitCandidate(app, continuation)).toEqual(used);
+          expect(await app.evalJs(`(() => {
+            const manuscript = document.querySelector(".zstudio-readers").getBoundingClientRect();
+            const composer = document.querySelector("[data-testid=studio-composer]").getBoundingClientRect();
+            return manuscript.height > 0 && manuscript.bottom <= composer.top;
+          })()`), "小窗手改完成后，阅读区域不能盖住指令框").toBe(true);
         }
         await screenshot(app, "06-续章候选");
         const adoption = await adoptNew(session, continuation, used, "第二章-正式");

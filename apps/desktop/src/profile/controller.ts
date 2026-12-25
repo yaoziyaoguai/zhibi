@@ -13,9 +13,23 @@ import {
   type ProfileWindowSnapshot,
 } from "../main/profile-policy.js";
 import type { ProfileBridge } from "../preload/profile.js";
+import { DEFAULT_CLOUD_MODEL_PROFILES } from "../shared/presets.js";
 import type { ModelProfileKind, ModelProfileState } from "../shared/shell-contract.js";
 
+export const DEFAULT_PROFILE_CONTEXT_WINDOW = 128_000;
+export const DEFAULT_PROFILE_MAX_OUTPUT_TOKENS = 4096;
+
 export type StatusTone = "idle" | "pending" | "success" | "error";
+
+export interface ModelSuggestion {
+  readonly kind: ModelProfileKind;
+  readonly id: string;
+  readonly label: string;
+  readonly note?: string;
+  readonly contextWindow?: number;
+  readonly maxOutputTokens?: number;
+  readonly source: "preset" | "example";
+}
 
 export interface ProfileStatusMeta {
   readonly label: string;
@@ -36,6 +50,11 @@ export interface ProfileCreateFormState {
   readonly originText: string;
   readonly originValid: boolean;
   readonly model: string;
+  readonly modelPlaceholder: string;
+  readonly modelHint: string;
+  readonly modelSuggestions: ReadonlyArray<ModelSuggestion>;
+  readonly matchedSuggestionId: string | null;
+  readonly activeSuggestionIndex: number;
   readonly alias: string;
   readonly aliasHint: string;
   readonly aliasHintTone: "hint" | "ok" | "error";
@@ -43,6 +62,10 @@ export interface ProfileCreateFormState {
   readonly reasoningEffort: "" | "max";
   readonly contextWindow: number;
   readonly maxOutputTokens: number;
+  readonly limitsSummary: string;
+  readonly limitsHint: string;
+  readonly limitsHintTone: "hint" | "ok";
+  readonly limitsOverridden: boolean;
   readonly hasApiKey: boolean;
   readonly apiKeyClearToken: number;
   readonly submitting: boolean;
@@ -85,6 +108,10 @@ export interface ProfileWindowController {
   setKind(kind: ModelProfileKind): void;
   setEndpoint(value: string): void;
   setModel(value: string): void;
+  selectModelSuggestion(modelId: string): void;
+  moveActiveSuggestion(delta: -1 | 1): void;
+  commitActiveSuggestion(): boolean;
+  clearActiveSuggestion(): boolean;
   setAlias(value: string): void;
   setReasoningEffort(value: "" | "max"): void;
   setApiKey(value: string): void;
@@ -103,6 +130,165 @@ export interface ProfileWindowController {
 
 export function getProviderBadgeLabel(kind: ModelProfileKind): string {
   return PROFILE_KIND_NAMES[kind];
+}
+
+function isPlaceholderModelId(modelId: string): boolean {
+  const normalized = modelId.trim().toLowerCase();
+  return normalized.length === 0 || normalized.includes("replace-with");
+}
+
+function formatContextBadge(contextWindow: number): string {
+  return contextWindow % 1000 === 0 ? `${contextWindow / 1000}K` : String(contextWindow);
+}
+
+function formatTokenNumber(value: number): string {
+  return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
+// 仅收录仓库 presets.ts 与已有示例中的模型 ID，不臆造不存在的模型，也不声称在线可用。
+const REPO_EXAMPLE_SUGGESTIONS: Readonly<Record<ModelProfileKind, ReadonlyArray<ModelSuggestion>>> = {
+  openai: [
+    { kind: "openai", id: "gpt-4.1", label: "gpt-4.1", source: "example" },
+    { kind: "openai", id: OPENAI_MAX_MODEL, label: OPENAI_MAX_MODEL, note: "支持 MAX", source: "example" },
+  ],
+  anthropic: [
+    { kind: "anthropic", id: "claude-sonnet-4-5", label: "claude-sonnet-4-5", source: "example" },
+  ],
+  compatible: [],
+};
+
+function buildModelSuggestionCatalog(): Readonly<Record<ModelProfileKind, ReadonlyArray<ModelSuggestion>>> {
+  const buckets: Record<ModelProfileKind, ModelSuggestion[]> = {
+    openai: [],
+    anthropic: [],
+    compatible: [],
+  };
+  const seen: Record<ModelProfileKind, Set<string>> = {
+    openai: new Set(),
+    anthropic: new Set(),
+    compatible: new Set(),
+  };
+
+  for (const spec of DEFAULT_CLOUD_MODEL_PROFILES) {
+    if (isPlaceholderModelId(spec.modelId)) continue;
+    const targetKind: ModelProfileKind | null =
+      spec.api === "anthropic-messages"
+        ? "anthropic"
+        : spec.api === "openai-responses"
+          ? "openai"
+          : spec.api === "openai-completions"
+            ? "compatible"
+            : null;
+    if (targetKind === null) continue;
+    const modelId = spec.modelId.trim();
+    if (seen[targetKind].has(modelId)) continue;
+    seen[targetKind].add(modelId);
+    const contextWindow = spec.capabilities.contextWindow;
+    const maxOutputTokens = spec.capabilities.maxOutputTokens;
+    buckets[targetKind].push({
+      kind: targetKind,
+      id: modelId,
+      label: modelId,
+      note: formatContextBadge(contextWindow),
+      contextWindow,
+      maxOutputTokens,
+      source: "preset",
+    });
+  }
+
+  for (const targetKind of ["openai", "anthropic", "compatible"] as const) {
+    for (const example of REPO_EXAMPLE_SUGGESTIONS[targetKind]) {
+      if (seen[targetKind].has(example.id)) continue;
+      seen[targetKind].add(example.id);
+      buckets[targetKind].push(example);
+    }
+  }
+
+  return buckets;
+}
+
+const MODEL_SUGGESTION_CATALOG = buildModelSuggestionCatalog();
+
+export function getModelSuggestions(kind: ModelProfileKind): ReadonlyArray<ModelSuggestion> {
+  return MODEL_SUGGESTION_CATALOG[kind];
+}
+
+export function findModelSuggestion(kind: ModelProfileKind, modelId: string): ModelSuggestion | null {
+  const trimmed = modelId.trim();
+  if (trimmed.length === 0) return null;
+  return MODEL_SUGGESTION_CATALOG[kind].find((entry) => entry.id === trimmed) ?? null;
+}
+
+function getModelPlaceholder(kind: ModelProfileKind): string {
+  switch (kind) {
+    case "openai":
+      return "例如：gpt-4.1，或直接输入其他 OpenAI 模型 ID";
+    case "anthropic":
+      return "例如：claude-sonnet-5-5，或直接输入其他 Anthropic 模型 ID";
+    case "compatible":
+      return "例如：deepseek-reasoner，或填写网关提供的模型 / 接入点 ID";
+  }
+}
+
+function getModelHint(kind: ModelProfileKind): string {
+  if (kind === "compatible") {
+    return "以上为仓库内置常见参考，不代表实时可用；实际模型 ID 与上下文上限请以所用网关为准，支持自由输入。";
+  }
+  return "以上为仓库内置参考，不代表实时可用；可直接点击选用，或自由输入任意模型 ID。";
+}
+
+function computeLimitsSummary(contextWindow: number, maxOutputTokens: number): string {
+  if (
+    Number.isSafeInteger(contextWindow) &&
+    Number.isSafeInteger(maxOutputTokens) &&
+    contextWindow >= 2 &&
+    maxOutputTokens >= 1
+  ) {
+    return `${formatTokenNumber(contextWindow)} / ${formatTokenNumber(maxOutputTokens)}`;
+  }
+  return "请填写有效整数";
+}
+
+function computeLimitsHint(
+  kind: ModelProfileKind,
+  matchedSuggestion: ModelSuggestion | null,
+  limitsOverridden: boolean,
+): { readonly text: string; readonly tone: "hint" | "ok" } {
+  const hasPresetLimits = matchedSuggestion?.contextWindow !== undefined;
+  if (kind === "compatible") {
+    if (limitsOverridden) {
+      return {
+        text: "已使用你填写的令牌上限；兼容网关的实际窗口与输出上限请以所用网关为准。",
+        tone: "ok",
+      };
+    }
+    if (hasPresetLimits) {
+      return {
+        text: "已按参考预设填入令牌上限；兼容网关的实际窗口与输出上限请以所用网关为准，可直接覆写。",
+        tone: "ok",
+      };
+    }
+    return {
+      text: `未命中预设时默认上下文 ${formatTokenNumber(DEFAULT_PROFILE_CONTEXT_WINDOW)}；兼容网关的实际窗口与输出上限请以所用网关为准，可直接覆写。`,
+      tone: "ok",
+    };
+  }
+  if (limitsOverridden) {
+    return {
+      text: "已使用你自定义的令牌上限，将原样保存到新档案。",
+      tone: "hint",
+    };
+  }
+  if (hasPresetLimits) {
+    return {
+      text: "已按所选预设参考填入令牌上限，可随时按需覆写。",
+      tone: "ok",
+    };
+  }
+  return {
+    text: `未命中预设时默认上下文 ${formatTokenNumber(DEFAULT_PROFILE_CONTEXT_WINDOW)}、单次输出 ${formatTokenNumber(DEFAULT_PROFILE_MAX_OUTPUT_TOKENS)}，可按模型规格自由覆写。`,
+    tone: "hint",
+  };
 }
 
 export function getProfileStatusMeta(state: ModelProfileState): ProfileStatusMeta {
@@ -230,8 +416,12 @@ export function createProfileWindowController(
   let model = "";
   let alias = "";
   let reasoningEffort: "" | "max" = "";
-  let contextWindow = 32000;
-  let maxOutputTokens = 4096;
+  let contextWindow = DEFAULT_PROFILE_CONTEXT_WINDOW;
+  let maxOutputTokens = DEFAULT_PROFILE_MAX_OUTPUT_TOKENS;
+  let contextWindowTouched = false;
+  let maxOutputTokensTouched = false;
+  let activeSuggestionIndex = -1;
+  let lastSelectedSuggestion: { readonly kind: ModelProfileKind; readonly id: string } | null = null;
   let apiKeyClearToken = 0;
   let submitting = false;
   let status = "";
@@ -239,11 +429,32 @@ export function createProfileWindowController(
 
   let currentState = buildState();
 
+  function syncModelDerivedState(): void {
+    if (kind !== "openai" || model.trim() !== OPENAI_MAX_MODEL) {
+      reasoningEffort = "";
+    }
+    const matched = findModelSuggestion(kind, model);
+    if (!contextWindowTouched) {
+      contextWindow = matched?.contextWindow ?? DEFAULT_PROFILE_CONTEXT_WINDOW;
+    }
+    if (!maxOutputTokensTouched) {
+      maxOutputTokens = matched?.maxOutputTokens ?? DEFAULT_PROFILE_MAX_OUTPUT_TOKENS;
+    }
+  }
+
   function buildState(): ProfileWindowState {
     const showReasoning = kind === "openai" && model.trim() === OPENAI_MAX_MODEL;
     const effectiveReasoning: "" | "max" = showReasoning ? reasoningEffort : "";
     const origin = computeOriginHint(kind, baseUrl);
     const aliasFeedback = computeAliasHint(alias, kind, profiles);
+    const modelSuggestions = getModelSuggestions(kind);
+    const matchedSuggestion = findModelSuggestion(kind, model);
+    const clampedActiveIndex =
+      activeSuggestionIndex >= 0 && activeSuggestionIndex < modelSuggestions.length
+        ? activeSuggestionIndex
+        : -1;
+    const limitsOverridden = contextWindowTouched || maxOutputTokensTouched;
+    const limitsFeedback = computeLimitsHint(kind, matchedSuggestion, limitsOverridden);
     return {
       loading,
       loadError,
@@ -265,6 +476,11 @@ export function createProfileWindowController(
         originText: origin.text,
         originValid: origin.valid,
         model,
+        modelPlaceholder: getModelPlaceholder(kind),
+        modelHint: getModelHint(kind),
+        modelSuggestions,
+        matchedSuggestionId: matchedSuggestion?.id ?? null,
+        activeSuggestionIndex: clampedActiveIndex,
         alias,
         aliasHint: aliasFeedback.text,
         aliasHintTone: aliasFeedback.tone,
@@ -272,6 +488,10 @@ export function createProfileWindowController(
         reasoningEffort: effectiveReasoning,
         contextWindow,
         maxOutputTokens,
+        limitsSummary: computeLimitsSummary(contextWindow, maxOutputTokens),
+        limitsHint: limitsFeedback.text,
+        limitsHintTone: limitsFeedback.tone,
+        limitsOverridden,
         hasApiKey: pendingApiKey.length > 0,
         apiKeyClearToken,
         submitting,
@@ -327,14 +547,26 @@ export function createProfileWindowController(
   }
 
   function setKind(nextKind: ModelProfileKind): void {
+    const prevKind = kind;
     if (kind === "compatible") {
       compatibleEndpoint = baseUrl;
     }
     kind = nextKind;
     baseUrl = nextKind === "compatible" ? compatibleEndpoint : OFFICIAL_PROFILE_URLS[nextKind];
-    if (nextKind !== "openai" || model.trim() !== OPENAI_MAX_MODEL) {
-      reasoningEffort = "";
+    activeSuggestionIndex = -1;
+    // 若当前模型 ID 是从上一个服务商的候选芯片点选填入的，切换到另一官方服务商时清空，避免带入跨服务无效 ID；
+    // 手工输入的模型 ID（或切往兼容网关）完整保留，避免误清作者输入。
+    if (
+      nextKind !== prevKind &&
+      nextKind !== "compatible" &&
+      lastSelectedSuggestion !== null &&
+      lastSelectedSuggestion.kind === prevKind &&
+      model === lastSelectedSuggestion.id
+    ) {
+      model = "";
+      lastSelectedSuggestion = null;
     }
+    syncModelDerivedState();
     // 换服务后立即清空尚未提交的密钥，避免串投。
     clearPendingApiKey();
     notify();
@@ -351,10 +583,51 @@ export function createProfileWindowController(
 
   function setModel(value: string): void {
     model = value;
-    if (kind !== "openai" || model.trim() !== OPENAI_MAX_MODEL) {
-      reasoningEffort = "";
+    activeSuggestionIndex = -1;
+    lastSelectedSuggestion = null;
+    syncModelDerivedState();
+    notify();
+  }
+
+  function selectModelSuggestion(modelId: string): void {
+    model = modelId;
+    activeSuggestionIndex = -1;
+    lastSelectedSuggestion = { kind, id: modelId };
+    syncModelDerivedState();
+    notify();
+  }
+
+  function moveActiveSuggestion(delta: -1 | 1): void {
+    const suggestions = getModelSuggestions(kind);
+    if (suggestions.length === 0) {
+      if (activeSuggestionIndex !== -1) {
+        activeSuggestionIndex = -1;
+        notify();
+      }
+      return;
+    }
+    if (activeSuggestionIndex < 0 || activeSuggestionIndex >= suggestions.length) {
+      activeSuggestionIndex = delta > 0 ? 0 : suggestions.length - 1;
+    } else {
+      activeSuggestionIndex = (activeSuggestionIndex + delta + suggestions.length) % suggestions.length;
     }
     notify();
+  }
+
+  function commitActiveSuggestion(): boolean {
+    const suggestions = getModelSuggestions(kind);
+    if (activeSuggestionIndex < 0 || activeSuggestionIndex >= suggestions.length) {
+      return false;
+    }
+    selectModelSuggestion(suggestions[activeSuggestionIndex]!.id);
+    return true;
+  }
+
+  function clearActiveSuggestion(): boolean {
+    if (activeSuggestionIndex < 0) return false;
+    activeSuggestionIndex = -1;
+    notify();
+    return true;
   }
 
   function setAlias(value: string): void {
@@ -374,11 +647,13 @@ export function createProfileWindowController(
 
   function setContextWindow(value: number): void {
     contextWindow = value;
+    contextWindowTouched = true;
     notify();
   }
 
   function setMaxOutputTokens(value: number): void {
     maxOutputTokens = value;
+    maxOutputTokensTouched = true;
     notify();
   }
 
@@ -457,6 +732,12 @@ export function createProfileWindowController(
       model = "";
       alias = "";
       reasoningEffort = "";
+      activeSuggestionIndex = -1;
+      lastSelectedSuggestion = null;
+      contextWindowTouched = false;
+      maxOutputTokensTouched = false;
+      contextWindow = DEFAULT_PROFILE_CONTEXT_WINDOW;
+      maxOutputTokens = DEFAULT_PROFILE_MAX_OUTPUT_TOKENS;
       status = `已保存「${result.displayName}」`;
       statusTone = "success";
       listNotice = null;
@@ -662,6 +943,10 @@ export function createProfileWindowController(
     setKind,
     setEndpoint,
     setModel,
+    selectModelSuggestion,
+    moveActiveSuggestion,
+    commitActiveSuggestion,
+    clearActiveSuggestion,
     setAlias,
     setReasoningEffort,
     setApiKey,

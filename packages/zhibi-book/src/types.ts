@@ -254,6 +254,7 @@ export interface BookWorkspaceListing {
   readonly styles: {
     readonly present: boolean;
     readonly healthy: boolean;
+    readonly fileHashHex?: string | null;
     readonly profiles: ReadonlyArray<BookStyleProfileSummary>;
   };
   readonly diagnostics: ReadonlyArray<BookDiagnosticEntry>;
@@ -548,10 +549,33 @@ export interface BookRecoveryDetail {
   readonly swappedOut: BookRecoveryVersion | null;
 }
 
+export interface BookStyleProfileInput {
+  readonly id: string;
+  readonly name: string;
+  readonly directives: readonly string[];
+  readonly bannedTerms: readonly string[];
+  readonly examples: readonly BookQuoteRef[];
+}
+
+export interface BookSaveStyleRequest {
+  readonly mountId: string;
+  readonly profile: BookStyleProfileInput;
+  readonly expectedFileHash?: string | null;
+}
+
+export interface BookSaveStyleResult {
+  readonly kind: "save_style_result";
+  readonly mountId: string;
+  readonly status: BookSaveStatus;
+  readonly message: string;
+  readonly fileHashHex: string | null;
+}
+
 export type BookSaveErrorCode =
   | "INVALID_MAINTENANCE_REQUEST"
   | "INVALID_SAVE_REQUEST"
   | "INVALID_SAVE_FACT_REQUEST"
+  | "INVALID_SAVE_STYLE_REQUEST"
   | "SAVE_UNAVAILABLE"
   | "SAVE_ID_REUSED"
   | "UNKNOWN_SAVE_ID"
@@ -581,6 +605,7 @@ export interface BookRepository {
   save(request: BookSaveRequest): BookSaveResult;
   createChapter(request: BookCreateChapterRequest): BookCreateChapterResult;
   saveFact(request: BookSaveFactRequest): BookSaveFactResult;
+  saveStyle(request: BookSaveStyleRequest): BookSaveStyleResult;
   previewMaintenance(input: BookMaintenanceInput): BookMaintenancePreview;
   applyMaintenance(input: BookMaintenanceInput, token: string): BookMaintenanceReceipt;
   recover(saveId: string): BookSaveResult | BookCreateChapterResult;
@@ -686,6 +711,12 @@ export type WorkspacePortRequest =
   | {
       readonly type: "workspace_req";
       readonly reqId: string;
+      readonly method: "saveStyle";
+      readonly params: BookSaveStyleRequest;
+    }
+  | {
+      readonly type: "workspace_req";
+      readonly reqId: string;
       readonly method: "recover";
       readonly params: { readonly saveId: string };
     }
@@ -717,6 +748,7 @@ export type WorkspacePortResult =
   | BookSaveResult
   | BookCreateChapterResult
   | BookSaveFactResult
+  | BookSaveStyleResult
   | BookDraftReceipt
   | BookRecoveryDetail
   | ReadonlyArray<BookRecoveryCandidate>;

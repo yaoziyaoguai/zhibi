@@ -1,19 +1,35 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { defaultKeymap, historyKeymap, isolateHistory, redo, undo } from "@codemirror/commands";
-import { Compartment, EditorSelection, EditorState, Transaction, type Text } from "@codemirror/state";
-import { Decoration, EditorView, keymap, placeholder } from "@codemirror/view";
-import type { BookChapterDocument, BookQuoteHit, BookRecoveryCandidate, BookRecoveryVersion, WorkspacePortClient } from "@zhibi/book/client";
-import { locateSpan, type ExactSpan } from "../shared/studio-contract.js";
+import { Compartment, EditorSelection, EditorState, Prec, RangeSetBuilder, Transaction, type Text } from "@codemirror/state";
+import { Decoration, EditorView, keymap, placeholder, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import {
+  BookReadError,
+  WorkspaceRpcError,
+  type BookChapterDocument,
+  type BookEntityDocument,
+  type BookEntitySummary,
+  type BookFact,
+  type BookPoint,
+  type BookQuoteHit,
+  type BookRecoveryCandidate,
+  type BookRecoveryVersion,
+  type BookStyleProfileSummary,
+  type WorkspacePortClient,
+} from "@zhibi/book/client";
+import { locateSpan, type ExactSpan, type Polish } from "../shared/studio-contract.js";
 import { chapterEditorExtensions, chapterTextField, changeRawBody, changeTitle, characterCount,
   manuscriptCount, normalizedBody, setChapterFormat } from "./chapter-editor-state.js";
 import { chapterText, errorMessage, type ChapterSession, type ChapterText } from "./chapter-session.js";
+import { ChapterHeader } from "./ChapterHeader.js";
+import { entityKindLabel } from "./EntityPanel.js";
+import {
+  CHINESE_CLOSE_CHARS,
+  CHINESE_OPEN_PAIRS,
+  loadEditorErgonomics,
+  type EditorErgonomics,
+} from "./editor-ergonomics.js";
 import { comparisonExternalVersions, readComparison, RecoveryComparison, type Comparison } from "./RecoveryComparison.js";
-
-const statusLabels = {
-  disk: "磁盘稿", saved: "已保存", dirty: "待保存", saving: "正在保存…", conflict: "正式稿有冲突",
-  draft: "本机稿已保留", disconnected: "文件仓已断开", composition: "输入法组字中", failed: "保存失败",
-  indeterminate: "上次保存待核对",
-};
+import "./editor-flow.css";
 
 const quoteChanged = "原文已变化，请重新搜索。";
 const quoteAmbiguous = "原文位置不唯一，请重新搜索。";
@@ -61,13 +77,86 @@ export interface ChapterEditorAccess {
   applyWritingChange(change: { readonly from: number; readonly to: number; readonly insert: string }): void;
 }
 
+export interface InlineAiCommandPayload {
+  readonly mode: "selection" | "cursor";
+  readonly instruction: string;
+  readonly polish?: Polish;
+}
+
+export interface ChapterCritiqueAnchor {
+  readonly opinionId: string;
+  readonly span: ExactSpan;
+  readonly text: string;
+}
+
+/** 按当前阅读章与回溯时点（worldAsOf）保守过滤人物悬停卡事实，杜绝跨章剧透或展示已过期设定。 */
+export function filterEntityFactsAtChapter(
+  facts: ReadonlyArray<BookFact>,
+  currentChapterId: string,
+  orderedChapterIds: ReadonlyArray<string>,
+  worldAsOf?: BookPoint | null,
+): { readonly visible: ReadonlyArray<BookFact>; readonly hiddenCount: number } {
+  const orderMap = new Map(orderedChapterIds.map((id, idx) => [id, idx]));
+  const readingIdx = orderMap.get(currentChapterId);
+  if (readingIdx === undefined) {
+    return { visible: [], hiddenCount: facts.length };
+  }
+  const worldChapterId = worldAsOf?.chapter ?? currentChapterId;
+  const worldIdx = orderMap.get(worldChapterId);
+  if (worldIdx === undefined) {
+    return { visible: [], hiddenCount: facts.length };
+  }
+  const worldEdge = worldAsOf && "edge" in worldAsOf ? worldAsOf.edge : "end";
+  const reachedByReadingEnd = (point: BookPoint | null | undefined): boolean => {
+    if (point === null || point === undefined) return false;
+    const idx = orderMap.get(point.chapter);
+    return idx !== undefined && idx <= readingIdx;
+  };
+  const activeAtWorld = (validFrom: BookPoint): boolean => {
+    const vIdx = orderMap.get(validFrom.chapter);
+    if (vIdx === undefined) return false;
+    return vIdx < worldIdx || (vIdx === worldIdx && (worldEdge === "end" || ("edge" in validFrom && validFrom.edge === "start")));
+  };
+  const expiredAtWorld = (validTo: BookPoint | undefined): boolean => {
+    if (validTo === undefined) return false;
+    const tIdx = orderMap.get(validTo.chapter);
+    if (tIdx === undefined || tIdx < worldIdx) return true;
+    return tIdx === worldIdx && "edge" in validTo && validTo.edge === "start";
+  };
+  const visible: BookFact[] = [];
+  let hiddenCount = 0;
+  for (const fact of facts) {
+    if (
+      fact.readerFrom !== null &&
+      reachedByReadingEnd(fact.readerFrom) &&
+      activeAtWorld(fact.validFrom) &&
+      !expiredAtWorld(fact.validTo)
+    ) {
+      visible.push(fact);
+    } else {
+      hiddenCount += 1;
+    }
+  }
+  return { visible, hiddenCount };
+}
+
 interface Props {
   readonly session: ChapterSession;
+  readonly bookId?: string;
+  readonly orderedChapterIds?: ReadonlyArray<string>;
   readonly companionSpan: ExactSpan | null;
   readonly client: WorkspacePortClient | null;
   readonly candidate: BookRecoveryCandidate | null;
+  readonly entities?: ReadonlyArray<BookEntitySummary>;
+  readonly styles?: ReadonlyArray<BookStyleProfileSummary>;
+  readonly critiqueAnchors?: ReadonlyArray<ChapterCritiqueAnchor>;
   readonly clearCandidate: () => void;
   readonly onSelectionChange: (selected: boolean) => void;
+  readonly onSelectionQuoteChange?: (quote: string | undefined) => void;
+  readonly onInlineAiCommand?: (payload: InlineAiCommandPayload) => void;
+  readonly onOpenEntity?: (entityId: string) => void;
+  readonly onSelectCritique?: (opinionId: string) => void;
+  readonly onWordCountChange?: (chapterId: string, count: number) => void;
   readonly onEditorReady: (editor: ChapterEditorAccess) => () => void;
 }
 
@@ -87,24 +176,218 @@ function editorExtensions(text: ChapterText, lock: Compartment, frozen: boolean)
   ];
 }
 
-export function ChapterEditor({ session, companionSpan, client, candidate, clearCandidate, onSelectionChange, onEditorReady }: Props) {
+const EMPTY_ENTITIES: ReadonlyArray<BookEntitySummary> = [];
+const EMPTY_STYLES: ReadonlyArray<BookStyleProfileSummary> = [];
+const EMPTY_CRITIQUES: ReadonlyArray<ChapterCritiqueAnchor> = [];
+const EMPTY_CHAPTER_IDS: ReadonlyArray<string> = [];
+const PRIVATE_NOTE_LINE_RE = /^[ \t]*%%/;
+
+function buildEntityMentionPlugin(
+  entities: ReadonlyArray<BookEntitySummary>,
+  enabled: boolean,
+) {
+  const terms: { term: string; entityId: string }[] = [];
+  if (enabled) {
+    const seen = new Set<string>();
+    for (const entity of entities) {
+      const names = [entity.name, ...entity.aliases];
+      for (const raw of names) {
+        const term = raw.trim();
+        if (term.length < 2 || seen.has(term)) continue;
+        seen.add(term);
+        terms.push({ term, entityId: entity.id });
+      }
+    }
+    terms.sort((a, b) => b.term.length - a.term.length);
+  }
+  const linePlugin = ViewPlugin.fromClass(
+    class {
+      decorations: DecorationSet;
+      constructor(view: EditorView) {
+        this.decorations = this.build(view);
+      }
+      update(update: ViewUpdate) {
+        if (update.docChanged || update.viewportChanged) {
+          this.decorations = this.build(update.view);
+        }
+      }
+      build(view: EditorView): DecorationSet {
+        const builder = new RangeSetBuilder<Decoration>();
+        const marks: { from: number; to: number; deco: Decoration }[] = [];
+        for (const { from, to } of view.visibleRanges) {
+          let pos = from;
+          while (pos <= to) {
+            const line = view.state.doc.lineAt(pos);
+            if (PRIVATE_NOTE_LINE_RE.test(line.text)) {
+              marks.push({
+                from: line.from,
+                to: line.from,
+                deco: Decoration.line({ class: "cm-private-note-line" }),
+              });
+            } else if (terms.length > 0 && line.text.length >= 2) {
+              const occupied: boolean[] = new Array(line.text.length).fill(false);
+              for (const { term, entityId } of terms) {
+                let idx = line.text.indexOf(term);
+                while (idx !== -1) {
+                  let overlaps = false;
+                  for (let k = idx; k < idx + term.length; k += 1) {
+                    if (occupied[k]) { overlaps = true; break; }
+                  }
+                  if (!overlaps) {
+                    for (let k = idx; k < idx + term.length; k += 1) occupied[k] = true;
+                    marks.push({
+                      from: line.from + idx,
+                      to: line.from + idx + term.length,
+                      deco: Decoration.mark({
+                        class: "cm-entity-mention",
+                        attributes: { "data-entity-id": entityId },
+                      }),
+                    });
+                  }
+                  idx = line.text.indexOf(term, idx + term.length);
+                }
+              }
+            }
+            if (line.to >= to) break;
+            pos = line.to + 1;
+          }
+        }
+        marks.sort((a, b) => a.from - b.from || (a.from === a.to ? -1 : 1));
+        for (const m of marks) builder.add(m.from, m.to, m.deco);
+        return builder.finish();
+      }
+    },
+    { decorations: (value) => value.decorations },
+  );
+  return linePlugin;
+}
+
+export function ChapterEditor({
+  session,
+  bookId,
+  orderedChapterIds = EMPTY_CHAPTER_IDS,
+  companionSpan,
+  client,
+  candidate,
+  entities = EMPTY_ENTITIES,
+  styles = EMPTY_STYLES,
+  critiqueAnchors = EMPTY_CRITIQUES,
+  clearCandidate,
+  onSelectionChange,
+  onSelectionQuoteChange,
+  onInlineAiCommand,
+  onOpenEntity,
+  onSelectCritique,
+  onWordCountChange,
+  onEditorReady,
+}: Props) {
   const doc = session.document;
   const [state, setState] = useState(session.view);
   const [counts, setCounts] = useState(() => ({ total: manuscriptCount(session.initialText.rawBody), selection: 0 }));
   const [comparison, setComparison] = useState<OpenComparison | null>(null);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [ergonomics, setErgonomics] = useState<EditorErgonomics>(() => loadEditorErgonomics());
+  const ergonomicsRef = useRef(ergonomics);
+  ergonomicsRef.current = ergonomics;
+  const [inlineAi, setInlineAi] = useState<{
+    readonly mode: "selection" | "cursor";
+    readonly left: number;
+    readonly top: number;
+  } | null>(null);
+  const [inlineInstruction, setInlineInstruction] = useState("");
+  const inlineInputRef = useRef<HTMLInputElement>(null);
+  const inlineBarRef = useRef<HTMLDivElement>(null);
+  const [hoverEntity, setHoverEntity] = useState<{
+    readonly doc: BookEntityDocument;
+    readonly left: number;
+    readonly top: number;
+  } | null>(null);
+  const hoverCacheRef = useRef<Map<string, BookEntityDocument>>(new Map());
   const titleHost = useRef<HTMLInputElement>(null);
   const editorHost = useRef<HTMLDivElement>(null);
   const editor = useRef<{ view: EditorView; replace(text: ChapterText): void; reset(text: ChapterText): void } | null>(null);
+  const selectionQuoteCallback = useRef(onSelectionQuoteChange);
+  selectionQuoteCallback.current = onSelectionQuoteChange;
+  const inlineAiCallback = useRef(onInlineAiCommand);
+  inlineAiCallback.current = onInlineAiCommand;
+  const selectCritiqueCallback = useRef(onSelectCritique);
+  selectCritiqueCallback.current = onSelectCritique;
+  const wordCountCallback = useRef(onWordCountChange);
+  wordCountCallback.current = onWordCountChange;
+  const clientRef = useRef(client);
+  clientRef.current = client;
   const compareRequest = useRef(0);
   const [passage] = useState(() => new Compartment());
+  const [mentionComp] = useState(() => new Compartment());
+  const [critiqueComp] = useState(() => new Compartment());
+
+  useEffect(() => {
+    const onErgo = (event: Event) => {
+      if (event instanceof CustomEvent && event.detail) {
+        setErgonomics(event.detail as EditorErgonomics);
+      } else {
+        setErgonomics(loadEditorErgonomics());
+      }
+    };
+    window.addEventListener("zhibi:ergonomics-changed", onErgo);
+    return () => window.removeEventListener("zhibi:ergonomics-changed", onErgo);
+  }, []);
+
+  useEffect(() => {
+    hoverCacheRef.current.clear();
+    setHoverEntity(null);
+    setInlineAi(null);
+  }, [doc.id, entities]);
+
+  useEffect(() => {
+    wordCountCallback.current?.(doc.id, counts.total);
+  }, [doc.id, counts.total]);
+
+  useEffect(() => {
+    if (!hoverEntity) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setHoverEntity(null);
+    };
+    const stage = editor.current?.view.dom.closest(".formal-stage");
+    const onScroll = () => setHoverEntity(null);
+    window.addEventListener("keydown", onKeyDown);
+    stage?.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      stage?.removeEventListener("scroll", onScroll);
+    };
+  }, [hoverEntity]);
+
+  useEffect(() => {
+    if (!inlineAi) return;
+    requestAnimationFrame(() => inlineInputRef.current?.focus());
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && !inlineBarRef.current?.contains(event.target)) {
+        setInlineAi(null);
+      }
+    };
+    const stage = editor.current?.view.dom.closest(".formal-stage");
+    const onScroll = () => setInlineAi(null);
+    document.addEventListener("pointerdown", onPointerDown);
+    stage?.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      stage?.removeEventListener("scroll", onScroll);
+    };
+  }, [inlineAi]);
 
   useEffect(() => {
     const parent = editorHost.current!;
     const title = titleHost.current!;
     const lock = new Compartment();
     let frozen = session.view.frozen;
+    let lastQuote: string | undefined;
+    const emitQuote = (nextQuote: string | undefined) => {
+      if (nextQuote === lastQuote) return;
+      lastQuote = nextQuote;
+      selectionQuoteCallback.current?.(nextQuote);
+    };
     type Source = "title" | "body";
     const composing = new Set<Source>();
     const ending = new Map<Source, ReturnType<typeof setTimeout>>();
@@ -141,6 +424,97 @@ export function ChapterEditor({ session, companionSpan, client, candidate, clear
         extensions: [
           editorExtensions(text, lock, frozen),
           passage.of([]),
+          mentionComp.of(buildEntityMentionPlugin(entities, ergonomicsRef.current.entityHighlight)),
+          critiqueComp.of([]),
+          Prec.high(keymap.of([
+            {
+              key: "Mod-k",
+              run(cmView) {
+                if (isComposing() || frozen || !inlineAiCallback.current) return false;
+                const main = cmView.state.selection.main;
+                const coords = cmView.coordsAtPos(main.to) ?? cmView.coordsAtPos(main.from);
+                const left = Math.max(16, Math.min((coords?.left ?? 160), window.innerWidth - 476));
+                const top = Math.max(56, Math.min((coords?.bottom ?? 180) + 10, window.innerHeight - 150));
+                setInlineInstruction("");
+                setInlineAi({ mode: main.empty ? "cursor" : "selection", left, top });
+                return true;
+              },
+            },
+            {
+              key: "Enter",
+              run(cmView) {
+                if (isComposing() || frozen || !inlineAiCallback.current) return false;
+                const main = cmView.state.selection.main;
+                if (!main.empty) return false;
+                const line = cmView.state.doc.lineAt(main.head);
+                const before = line.text.slice(0, main.head - line.from);
+                if (!before.endsWith("+++")) return false;
+                cmView.dispatch({
+                  changes: { from: main.head - 3, to: main.head, insert: "" },
+                  annotations: isolateHistory.of("full"),
+                });
+                inlineAiCallback.current({
+                  mode: "cursor",
+                  instruction: "顺着上文自然往下写一段，保持当前人物视角与叙事节奏。",
+                });
+                return true;
+              },
+            },
+          ])),
+          EditorView.inputHandler.of((cmView, from, to, inserted) => {
+            if (!ergonomicsRef.current.smartChinesePairs || isComposing() || frozen || inserted.length !== 1) {
+              return false;
+            }
+            const closeChar = CHINESE_OPEN_PAIRS[inserted];
+            if (closeChar !== undefined && from === to) {
+              cmView.dispatch({
+                changes: { from, to, insert: `${inserted}${closeChar}` },
+                selection: EditorSelection.cursor(from + 1),
+              });
+              return true;
+            }
+            if (CHINESE_CLOSE_CHARS.has(inserted) && from === to && cmView.state.sliceDoc(from, from + 1) === inserted) {
+              cmView.dispatch({ selection: EditorSelection.cursor(from + 1) });
+              return true;
+            }
+            return false;
+          }),
+          EditorView.domEventHandlers({
+            click(event) {
+              const target = event.target instanceof HTMLElement ? event.target : null;
+              if (!target) return false;
+              const critiqueEl = target.closest<HTMLElement>("[data-opinion-id]");
+              if (critiqueEl?.dataset.opinionId && selectCritiqueCallback.current) {
+                selectCritiqueCallback.current(critiqueEl.dataset.opinionId);
+                return false;
+              }
+              const entityEl = target.closest<HTMLElement>("[data-entity-id]");
+              const entityId = entityEl?.dataset.entityId;
+              const activeClient = clientRef.current;
+              if (entityId && activeClient && ergonomicsRef.current.entityHighlight) {
+                const rect = entityEl.getBoundingClientRect();
+                const left = Math.max(12, Math.min(rect.left, window.innerWidth - 316));
+                const top = Math.max(52, Math.min(rect.bottom + 8, window.innerHeight - 220));
+                const cached = hoverCacheRef.current.get(entityId);
+                if (cached) {
+                  setHoverEntity({ doc: cached, left, top });
+                } else {
+                  void activeClient.read({ id: entityId }).then((res) => {
+                    if (res.kind === "entity") {
+                      hoverCacheRef.current.set(entityId, res);
+                      setHoverEntity({ doc: res, left, top });
+                    }
+                  }, (err: unknown) => {
+                    if (err instanceof BookReadError || err instanceof WorkspaceRpcError) return;
+                    throw err;
+                  });
+                }
+              } else {
+                setHoverEntity(null);
+              }
+              return false;
+            },
+          }),
           EditorView.domEventObservers({
             compositionstart: () => begin("body"),
             compositionupdate: () => begin("body"),
@@ -152,6 +526,23 @@ export function ChapterEditor({ session, companionSpan, client, candidate, clear
               const total = update.state.field(characterCount);
               const selection = from === 0 && to === update.state.doc.length ? total : manuscriptCount(update.state.sliceDoc(from, to));
               setCounts((old) => old.total === total && old.selection === selection ? old : { total, selection });
+              if (!composing.has("body") && !update.view.compositionStarted) {
+                const rawQuote = from === to ? "" : update.state.sliceDoc(from, to).trim();
+                emitQuote(rawQuote.length > 0 ? rawQuote.slice(0, 1024) : undefined);
+              }
+            }
+            if (update.docChanged && ergonomicsRef.current.typewriterScroll && !update.view.compositionStarted) {
+              const stage = update.view.dom.closest<HTMLElement>(".formal-stage");
+              const coords = update.view.coordsAtPos(update.state.selection.main.head);
+              if (stage && coords) {
+                const stageRect = stage.getBoundingClientRect();
+                const targetTop = stageRect.top + stageRect.height * 0.42;
+                const delta = coords.top - targetTop;
+                if (Math.abs(delta) > 28) {
+                  const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+                  stage.scrollBy({ top: delta, behavior: reduced ? "auto" : "smooth" });
+                }
+              }
             }
             if (update.startState.selection.main.empty !== update.state.selection.main.empty) {
               onSelectionChange(!update.state.selection.main.empty);
@@ -178,6 +569,7 @@ export function ChapterEditor({ session, companionSpan, client, candidate, clear
         view.setState(makeState(text));
         setCounts({ total: view.state.field(characterCount), selection: 0 });
         onSelectionChange(false);
+        emitQuote(undefined);
         title.value = text.title;
       },
     };
@@ -293,10 +685,50 @@ export function ChapterEditor({ session, companionSpan, client, candidate, clear
       title.removeEventListener("compositionend", titleEnd);
       title.removeEventListener("keydown", titleKey);
       for (const timer of ending.values()) clearTimeout(timer);
+      emitQuote(undefined);
       view.destroy();
       editor.current = null;
     };
   }, [session, onSelectionChange, onEditorReady, passage]);
+
+  useLayoutEffect(() => {
+    const view = editor.current?.view;
+    if (!view || state.composing || session.view.composing || view.compositionStarted) return;
+    view.dispatch({
+      effects: mentionComp.reconfigure(buildEntityMentionPlugin(entities, ergonomics.entityHighlight)),
+      annotations: Transaction.addToHistory.of(false),
+    });
+  }, [entities, ergonomics.entityHighlight, mentionComp, session, state.composing]);
+
+  useLayoutEffect(() => {
+    const view = editor.current?.view;
+    if (!view || state.composing || session.view.composing || view.compositionStarted) return;
+    if (critiqueAnchors.length === 0) {
+      view.dispatch({ effects: critiqueComp.reconfigure([]), annotations: Transaction.addToHistory.of(false) });
+      return;
+    }
+    const ext = EditorView.decorations.compute(["doc"], ({ doc: cmDoc }) => {
+      const text = cmDoc.toString();
+      const ranges: { from: number; to: number; opinionId: string; title: string }[] = [];
+      for (const anchor of critiqueAnchors) {
+        const match = locateSpan(text, anchor.span, false);
+        if (match) ranges.push({ from: match.from, to: match.to, opinionId: anchor.opinionId, title: anchor.text });
+      }
+      ranges.sort((a, b) => a.from - b.from || a.to - b.to);
+      const builder = new RangeSetBuilder<Decoration>();
+      let cursor = 0;
+      for (const r of ranges) {
+        if (r.from < cursor || r.to <= r.from) continue;
+        builder.add(r.from, r.to, Decoration.mark({
+          class: "cm-critique-span",
+          attributes: { "data-opinion-id": r.opinionId, title: `审稿意见：${r.title.slice(0, 80)}` },
+        }));
+        cursor = r.to;
+      }
+      return builder.finish();
+    });
+    view.dispatch({ effects: critiqueComp.reconfigure(ext), annotations: Transaction.addToHistory.of(false) });
+  }, [critiqueAnchors, critiqueComp, session, state.composing]);
 
   useLayoutEffect(() => {
     const view = editor.current?.view;
@@ -479,38 +911,28 @@ export function ChapterEditor({ session, companionSpan, client, candidate, clear
   const hasFailure = issue !== null || !state.connected;
   return (
     <article data-testid="chapter-reader">
-      <header className="doc-header chapter-editor-header">
-        <div className="chapter-header-row">
-          <div>
-            <div className="chapter-volume">
-              <span>{doc.volumeTitle} · 正式稿</span>
-              <span className="chapter-count" data-testid="chapter-count" title="不计空白，含标点">
-                本章 {counts.total} 字符{counts.selection > 0 && <strong> · 选中 {counts.selection}</strong>}
-              </span>
-            </div>
-            <h1 data-testid="doc-title"><input ref={titleHost} className="chapter-heading-input" data-testid="chapter-title-input"
-              aria-label="章题" defaultValue={session.initialText.title} spellCheck={false} /></h1>
-          </div>
-          <div className="chapter-actions">
-            <span role="status" className="save-status" data-testid="save-status" data-state={state.state}>{statusLabels[state.state]}</span>
-            <button className="btn btn-ghost" type="button" data-testid="save-chapter" title="⌘S" disabled={state.frozen || !state.connected} onClick={() => void session.flush()}>保存</button>
-          </div>
-        </div>
-        <details className="chapter-file-details">
-          <summary>文件信息</summary>
-          <div className="doc-meta-row">
-            <span className="mono-tag" data-testid="doc-id">{doc.id}</span>
-            <span className="mono-tag" data-testid="doc-relpath">{doc.relPath}</span>
-            <span className="mono-tag">order {doc.order}</span>
-            {doc.pov !== null && <span className="mono-tag">
-              {{ first_person: "第一人称", third_limited: "第三人称有限", omniscient: "全知视角" }[doc.pov.mode]}
-              {doc.pov.entity !== undefined && ` · ${doc.pov.entity}`}
-            </span>}
-            <span className="mono-tag" data-testid="doc-encoding">{doc.hasBom ? "UTF-8 BOM" : "UTF-8"} · {doc.lineEnding}</span>
-            <span className="mono-tag">sha256:{state.sha.slice(0, 12)}</span>
-          </div>
-        </details>
-      </header>
+      <ChapterHeader
+        doc={doc}
+        state={state}
+        initialTitle={session.initialText.title}
+        titleRef={titleHost}
+        counts={counts}
+        entities={entities}
+        styles={styles}
+        bookId={bookId}
+        getBodyText={() => editor.current?.view.state.doc.toString() ?? doc.body}
+        onRestoreSnapshot={(snapshot) => {
+          const cm = editor.current;
+          if (!cm || state.frozen || state.composing) return;
+          cm.view.dispatch({
+            changes: { from: 0, to: cm.view.state.doc.length, insert: snapshot.body.replace(/\r\n?/g, "\n") },
+            effects: [changeTitle.of(snapshot.title)],
+            annotations: isolateHistory.of("full"),
+          });
+          if (titleHost.current) titleHost.current.value = snapshot.title;
+        }}
+        onSave={() => void session.flush()}
+      />
       {doc.hasOrderConflict && <div className="notice-box" data-testid="order-conflict-notice">
         同卷内存在重复的 order={doc.order}（{doc.orderConflictPaths.join("、")}）。本章仍可独立编辑，依赖先后次序的操作已暂停。
       </div>}
@@ -542,7 +964,124 @@ export function ChapterEditor({ session, companionSpan, client, candidate, clear
           onUseExternal={canUseExternal ? () => void adoptCompared(comparison, archivedExternal) : undefined}
           onClose={closeComparison} />
       )}
-      <div className="chapter-writing-sheet" data-testid="chapter-body" ref={editorHost} />
+      <div
+        className="chapter-writing-sheet"
+        data-testid="chapter-body"
+        data-indent={ergonomics.firstLineIndent ? "2em" : undefined}
+        ref={editorHost}
+      />
+      {inlineAi && (
+        <div
+          ref={inlineBarRef}
+          className="inline-ai-bar"
+          data-testid="inline-ai-command-bar"
+          style={{ left: inlineAi.left, top: inlineAi.top }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              setInlineAi(null);
+              editor.current?.view.focus();
+            }
+          }}
+        >
+          <div className="inline-ai-row">
+            <input
+              ref={inlineInputRef}
+              type="text"
+              className="input inline-ai-input"
+              data-testid="inline-ai-input"
+              placeholder={inlineAi.mode === "selection" ? "想怎么改这段？（Enter 送往 AI 伴写）" : "想让下文怎么走？（Enter 送往 AI 伴写）"}
+              value={inlineInstruction}
+              onChange={(event) => setInlineInstruction(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.key !== "Enter") return;
+                event.preventDefault();
+                const text = inlineInstruction.trim();
+                if (!text) return;
+                const mode = inlineAi.mode;
+                setInlineAi(null);
+                onInlineAiCommand?.({ mode, instruction: text });
+              }}
+            />
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={!inlineInstruction.trim()}
+              onClick={() => {
+                const text = inlineInstruction.trim();
+                if (!text) return;
+                const mode = inlineAi.mode;
+                setInlineAi(null);
+                onInlineAiCommand?.({ mode, instruction: text });
+              }}
+            >
+              发送
+            </button>
+          </div>
+          <div className="inline-ai-chips">
+            <div className="inline-ai-chip-group">
+              {inlineAi.mode === "selection" ? (
+                <>
+                  <button type="button" className="inline-ai-chip" onClick={() => { setInlineAi(null); onInlineAiCommand?.({ mode: "selection", instruction: "优化这段对白的潜台词与人物腔调", polish: "dialogue" }); }}>对白精修</button>
+                  <button type="button" className="inline-ai-chip" onClick={() => { setInlineAi(null); onInlineAiCommand?.({ mode: "selection", instruction: "结合动作与环境补足五感细节", polish: "senses" }); }}>五感扩写</button>
+                  <button type="button" className="inline-ai-chip" onClick={() => { setInlineAi(null); onInlineAiCommand?.({ mode: "selection", instruction: "去掉套话与空洞形容词，写得更克制", polish: "plain" }); }}>去套话</button>
+                </>
+              ) : (
+                <>
+                  <button type="button" className="inline-ai-chip" onClick={() => { setInlineAi(null); onInlineAiCommand?.({ mode: "cursor", instruction: "顺着上文自然往下写一段，保持人物视角与节奏。" }); }}>顺接续写</button>
+                  <button type="button" className="inline-ai-chip" onClick={() => { setInlineAi(null); onInlineAiCommand?.({ mode: "cursor", instruction: "用环境细节与动作停顿铺垫这一处的悬念氛围。" }); }}>铺垫氛围</button>
+                  <button type="button" className="inline-ai-chip" onClick={() => { setInlineAi(null); onInlineAiCommand?.({ mode: "cursor", instruction: "给这里几个不同的剧情走向建议。" }); }}>聊此处走向</button>
+                </>
+              )}
+            </div>
+            <span className="inline-ai-hint">Esc 返回</span>
+          </div>
+        </div>
+      )}
+      {hoverEntity && (() => {
+        const { visible: publicFacts, hiddenCount: hiddenFactsCount } = filterEntityFactsAtChapter(
+          hoverEntity.doc.facts,
+          doc.id,
+          orderedChapterIds,
+          doc.worldAsOf,
+        );
+        return (
+          <div
+            className="entity-hover-card"
+            data-testid="entity-hover-card"
+            style={{ left: hoverEntity.left, top: hoverEntity.top }}
+            onMouseLeave={() => setHoverEntity(null)}
+          >
+            <div className="entity-hover-head">
+              <span className="entity-hover-name">{hoverEntity.doc.name}</span>
+              <span className="entity-hover-kind">{entityKindLabel(hoverEntity.doc.entityKind)}</span>
+            </div>
+            {publicFacts.length > 0 && (
+              <ul className="entity-hover-facts">
+                {publicFacts.slice(0, 3).map((fact) => (
+                  <li key={fact.id}>{fact.text.slice(0, 72)}{fact.text.length > 72 ? "…" : ""}</li>
+                ))}
+              </ul>
+            )}
+            {hiddenFactsCount > 0 && (
+              <span className="entity-hover-private">另有 {hiddenFactsCount} 条未揭示或非本章时点设定</span>
+            )}
+            {onOpenEntity && (
+              <button
+                type="button"
+                className="zstudio-link"
+                onClick={() => {
+                  const id = hoverEntity.doc.id;
+                  setHoverEntity(null);
+                  onOpenEntity(id);
+                }}
+              >
+                打开完整设定卡 →
+              </button>
+            )}
+          </div>
+        );
+      })()}
     </article>
   );
 }

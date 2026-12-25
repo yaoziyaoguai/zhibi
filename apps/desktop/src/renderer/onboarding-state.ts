@@ -17,6 +17,7 @@ export interface PendingNewBookHandoff {
 export interface PendingFirstChapterHandoff {
   readonly bookDir: string;
   readonly idea: string;
+  readonly intent?: OnboardingEntryIntent;
 }
 
 export type FirstChapterSource = "manual" | "adopted";
@@ -27,6 +28,7 @@ export type FirstChapterGuideState =
       readonly mountId: string;
       readonly bookDir: string;
       readonly idea: string;
+      readonly intent?: OnboardingEntryIntent;
     }
   | {
       readonly stage: "editor";
@@ -93,6 +95,42 @@ const STARTER_EXAMPLES: Readonly<Record<OnboardingEntryIntent, string>> = {
   discuss:
     "我想写一对久未联络的兄妹在整理老宅遗物时发现一封未寄出的旧信。先给我两个会导致不同人物抉择的故事走向，别靠单纯误会推动。",
 };
+
+export interface HeroInspirationPreset {
+  readonly id: "suspense" | "drama" | "wonder";
+  readonly label: string;
+  readonly testId: string;
+  readonly draftText: string;
+  readonly discussText: string;
+}
+
+export const HERO_INSPIRATION_PRESETS: readonly HeroInspirationPreset[] = [
+  {
+    id: "suspense",
+    label: "悬疑 · 雨夜旧书店",
+    testId: "first-example",
+    draftText: STARTER_EXAMPLES.draft,
+    discussText: STARTER_EXAMPLES.discuss,
+  },
+  {
+    id: "drama",
+    label: "都市 · 凌晨末班车",
+    testId: "hero-preset-drama",
+    draftText:
+      "凌晨一点的环线公交只剩两名乘客，刚辞职的录音师发现前排女生背包拉链里露出一盘写着自己名字的磁带。用克制的都市白描写两人开口前的试探。",
+    discussText:
+      "想写两位阔别七年的大学室友在搬家清算旧物时各自隐瞒了一件当年真相。给我两个能让情绪逐渐升温的冲突推进方案。",
+  },
+  {
+    id: "wonder",
+    label: "奇想 · 失重旧灯塔",
+    testId: "hero-preset-wonder",
+    draftText:
+      "海平面退去十年的小岛上，守塔人每天仍按时点亮灯塔，今晚却在雾里听见了早已停航的汽笛声。用第一人称写出孤独与骤然被打破的悬念。",
+    discussText:
+      "我想设定一座每逢暴雨就会交换住客记忆片段的旧公寓，先帮我推演两条互相关联的人物线和核心代价。",
+  },
+] as const;
 
 function resolveStorage(storage?: OnboardingStorageLike | null): OnboardingStorageLike | null {
   if (storage !== undefined) return storage;
@@ -184,11 +222,16 @@ export function resolveFirstChapterHandoff(input: {
   readonly ok: boolean;
   readonly bookDir: string;
   readonly idea: string | null | undefined;
+  readonly intent?: OnboardingEntryIntent;
 }): PendingFirstChapterHandoff | null {
   if (input.mode !== "new" || !input.ok) return null;
   if (input.bookDir.trim() === "") return null;
   if (typeof input.idea !== "string" || input.idea.trim() === "") return null;
-  return { bookDir: input.bookDir, idea: input.idea };
+  return {
+    bookDir: input.bookDir,
+    idea: input.idea,
+    ...(input.intent !== undefined ? { intent: input.intent } : {}),
+  };
 }
 
 export function consumeFirstChapterHandoff(input: HandoffContext & { readonly pending: PendingFirstChapterHandoff | null }) {
@@ -308,18 +351,20 @@ export function shelfPathGuidance(
     return { highlight: "none", hint: null };
   }
   if (path === "draft" || path === "discuss") {
-    const location = options.hasDir ? "位置已选好" : "选一个空文件夹";
     const next = path === "discuss" ? "先聊想法" : "写第一章";
-    return { highlight: "create", hint: `${location}，点「新建一本书」确认后才会进入「${next}」。` };
+    const hint = options.hasDir
+      ? `位置已选好，点「新建一本书」确认后才会进入「${next}」。`
+      : `点新建并挑一个空文件夹，确认后才会进入「${next}」。`;
+    return { highlight: "create", hint };
   }
   if (options.hasRecentBooks) {
     const hint = options.hasDir
-      ? "点左侧最近作品，或点「打开已有书」继续写。"
-      : "点左侧最近作品，或在右侧挑好文件夹点「打开已有书」继续写。";
+      ? "点最近作品，或点「打开文件夹」打开已选路径继续写。"
+      : "点最近作品，或点「打开文件夹」挑一个本地书稿继续写。";
     return { highlight: "open", hint };
   }
   const hint = options.hasDir
     ? "位置已选好，点「打开已有书」继续写。"
-    : "在下方挑一个已有书文件夹，再点「打开已有书」继续写。";
+    : "点「打开已有书」直接挑一个本机书稿文件夹继续写。";
   return { highlight: "open", hint };
 }

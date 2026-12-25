@@ -8,7 +8,7 @@
   "environment": "macOS 15.5 arm64，APFS disk3s1，Electron 45.7.0。实窗使用仓库外虚构样书及独立 userData，离线回读副本在本轮隔离目录。Apple 简体拼音父输入源未启用。",
   "verification": {
     "level": "integration",
-    "reason": "目标 18 首章实操与章尾取材复验，构建 4bdf3dcb8895。全仓 508 项通过，2 项默认跳过。长书前台另跑通过，首章实操四个实窗覆盖手写、受控起草、采纳手改与冷开续章。未复验原生组字、商业云或网关，作者留稿待本人判断。",
+    "reason": "目标 18 审计修复、现代 UI/UX 重构、5 大生产力切片及三轮独立对抗审计修复闭环（最终 0 P0 / 0 P1）：最新构建通过 pnpm typecheck、全仓 5 包 build、repository_check、@zhibi/book 110/110、@zhibi/narrative 76/76、@zhibi/engine 7/7、桌面快速契约 22 组 251/251 及同一最终构建串行通过的 5 组实窗验收（m1-1 7/7、audit-experience 3/3、workbench 8/8（长段跨行 1000 首次点击超时后单独复跑 1/1 通过）、m1-5 6/6、m1-5.science 4/4）。apps/desktop/src/main 与 preload 零改动；商业云实连、自定义网关实连、原生中文输入法专项及作者本人留稿体验待验。",
     "freshness": "content",
     "repository_policy": "devco-repository.json",
     "repository_scope": "m1-a",
@@ -56,6 +56,58 @@
 
 ## 本轮目标
 
+### 新窗口交接
+
+**2026-12-25 核对 · 目标 18 本地交付与现代 UI/UX 重构已完成，待作者试用。** 在 `/Users/jinkun.wang/work_space/zhibi` 原工作区继续。先读本节、[当前决定](#当前决定)、[验收标准](#验收标准)和[下一步](#下一步)。需要查某项结论时再看[目标 18 独立审计复核](#目标-18-独立审计复核)。下方旧试用书架、历史任务和旧预算仅供追溯。
+
+**2026-12-26 · 三轮独立对抗审计修复闭环（`0 P0 / 0 P1`）**　在现代 UI/UX 重构与 5 大生产力升级之上完成三轮独立审修闭环（`apps/desktop/src/main` 与 `preload` 零改动）：
+- **首轮审计修复（7 项：`2 P0 + 4 P1 + 1 P2`）**：`search-content.ts` 增加等长空格遮罩 `maskPrivateNoteLines` 阻断 `%%` 行进分词与实体提及；`zhibi-narrative` 隔离 `%%` 行范围并在 `review` 剥离、`selectionBoundaries` 自动避让；`saveStyle` 改为 `YAML.parseDocument` 无损更新并补齐 `styles.fileHashHex` 与交换后暂存清理；`App.tsx` / `ManuscriptImportModal.tsx` 完善导入错误保留与 `pendingImportRef` 清理；`ChapterEditor.tsx` 悬停卡按阅读序过滤事实、`daily-progress.ts` 改为单章当日最高水位线防撤销虚增、`StudioDesk.tsx` `@` 点名屏蔽邮箱。
+- **次轮二阶审计修复（5 项：`2 P1 + 3 P2`）**：
+  - `R2-P1-1`（`packages/zhibi-narrative/src/visibility.ts`）：移除对 `%%` 原行的无条件 `protectLiteral`，仅对长度 `>= 6` 且不在公开实体名/别名/章名集合中的实质备忘与分句登记字面量黑名单，避免短词书签 `%% 崔掌柜` 误杀全书人名；行范围硬隔离与 `review` 剥离仍无条件生效。
+  - `R2-P1-2`（`apps/desktop/src/renderer/style-analyzer.ts`、`StyleWorkshopModal.tsx`、`packages/zhibi-book/src/save.ts`）：文风样章提取跳过多句 `%%` 行且 `prefix / suffix` 严格限同行；`saveStyle` 拒绝引用 `%%` 行或缺失基线哈希覆盖已有 `styles.yaml`，补齐 `isCurrentBook()` / `checkoutVerdict() === "ok"` 检出校验、字节不变短路与并发冲突换出件转存恢复区清理。
+  - `R2-P2-1 ~ R2-P2-3`：`studio-materials.ts` 补齐「单段正文 + `%%` 批注」裁剪返回干净单段；`App.tsx` 导入消费增加 `entities.length === 0` 与循环内 `bindingRef` 切书中止；`ChapterEditor.tsx` 悬停卡支持 `worldAsOf` 回溯过滤及 `Escape` / 滚动收起。
+- **第三轮独立 Diff 终审**：逐文件复核上述全部改动，确认 **`0 P0 / 0 P1`**，无静默兜底与类型断言逃逸。
+- **本轮验证证据**：`pnpm typecheck`、全仓 5 包 `build`、`repository_check.py --scope m1-a` 全部退出 `0`；`@zhibi/book` **110/110**（5 文件）、`@zhibi/narrative` **76/76**（6 文件）、`@zhibi/engine` **7/7**（1 文件）、`@zhibi/desktop` 快速契约与配置窗 **251/251**（22 文件，含新增 regression 用例）；同一最终构建串行通过 5 套 Electron 实窗验收（`m1-1` **7/7**、`audit-experience` **3/3**、`workbench` **8/8**（`伴写 · 1000 长段跨行` 首次超时后单独复跑 `1/1` 通过；先前 00:24–00:26 宿主机 1 分钟负载峰值达 `111.96` 导致首次 `quitWritingWindow` / `/json/list` 超时，回落至 `27.84` 后复跑通过）、`m1-5` **6/6**、`m1-5.science` **4/4**）。商业云实连、自定义网关实连、macOS 原生中文输入法与作者本人试用仍待验。
+
+**2026-12-25 · 调研驱动的 5 大核心生产力升级（`dev_co` 全量落地）**　在现代 UI/UX 重构之上，按 P0 → P2 顺序全部完成并保持 `apps/desktop/src/main` 与 `preload` 零改动、原件真源与 `W/R/POV` 隐私边界不变：
+- **去程序员化 + 平台发布净稿 + 单章快照**：`BookRail.tsx` 新增 `formatDiagnosticBadge` 人话诊断标签与底部可点击「个人文风 · 从样章提取」（保留 `sr-only` 断言兼容）；`EntityPanel.tsx` / `StudioFactForm.tsx` 隐藏工程黑话并折叠内部标识；新增 `clean-manuscript.ts`（剥离独占行 `%%` 私密备注、保留正文 `%`、全角两格缩进、未闭合标点提醒）与 `chapter-snapshots.ts`（单章 15 条本地快照对比还原），接入 `ChapterHeader.tsx`。
+- **外部旧稿一键切章导入建书**：新增 `manuscript-import.ts`（UTF-8 strict + GB18030 自动回退、对话引号防误切、序章与 Markdown Frontmatter 剥离）与 `ManuscriptImportModal.tsx`，接入 `BookShelf.tsx`、只读诊断救援页及 `App.tsx` 复用 `openBook(new) + createChapter + save` 零特权导入流水线。
+- **受控 `saveStyle` + 个人文风工坊 + 定稿提炼设定**：在 `@zhibi/book`（`types/save/repository/protocol/client`）新增 `saveStyle` 原子写入（含越界软链拦截、引文真实性校验、基线哈希保护与原子交换）；新增离线零 Token `style-analyzer.ts`（句长/对白/短段指纹与忌用词避让作者习惯）及 `StyleWorkshopModal.tsx`；右侧栏新增「提取本章新设定」一键入口。
+- **CM6 指尖 AI 心流 + 中文码字人体工学**：新增独立存储 `editor-ergonomics.ts`（`zhibi.ergonomics.v1`）与 `ReadingSettings.tsx` 4 项开关；`ChapterEditor.tsx` 接入首行两格视觉缩进、`%%` 私密备注高亮、非组字态中文成对标点补全、打字机居中滚动、视口内人物/设定下划线与防剧透悬停卡、`⌘K`（`Mod-k`）原位 AI 毛玻璃指令条及 `+++` 行尾回车续写（`Prec.high` 优先于默认回车）；`StudioDesk.tsx` 接入 `@` 万物点名菜单。
+- **日更目标环 + 页边审稿锚点 + 全题材叮嘱 + 双槽模型路由**：新增 `daily-progress.ts` 与顶栏 `daily-word-pill`（含近 7 日柱状图与目标切换）、`ChapterEditor ↔ StudioDesk` 页边审稿波浪锚点点击定位、跨题材快捷创作叮嘱胶囊，以及 `model-routing.ts` 审稿/提炼自动选用轻量辅助模型（可随时覆盖）。
+- **本轮验证证据**：`pnpm typecheck`、全仓 5 包 `build`、`repository_check.py --scope m1-a` 全部退出 `0`；`@zhibi/book`（含新增 `save-style.contract.test.ts`）**109/109**、`@zhibi/narrative` **74/74**、`@zhibi/engine` **7/7**、`@zhibi/desktop` 快速契约与配置窗（含新增 `manuscript-import`、`clean-manuscript-snapshots`、`style-analyzer-ergonomics`）**22/22 文件，248/248 全部通过**；5 组串行实窗 Electron 验收全部通过（`m1-1` **7/7**、`audit-experience` **3/3**、`workbench` **8/8**、`m1-5` **6/6**、`m1-5.science` **4/4**，其中 `workbench` 的 `伴写 · 1000 长段跨行` 首次超时后单独复跑 1/1 通过）；并完成最新实窗截图目检。未提交、未推送；商业云实连、自定义网关实连、macOS 原生中文输入法与作者本人试用仍待验。
+
+**2026-12-25 · 现代 UI/UX 重构**　仅改动桌面表现层（`apps/desktop/src/shared/paper.css`、`apps/desktop/src/renderer/`、`apps/desktop/src/profile/`）与 4 组 UI 契约测试，未触碰书仓、叙事隐私、CM6 落稿权、Main/Preload/Utility 安全边界与恢复语义。
+- **现代设计系统**：移除旧宣纸褐底与山水船印 SVG（`<Landscape />`），改用清透冷白 / 深邃石墨灰中性基底、靛紫（`#5B5BD6` / `#7C82FF`）主强调色与青绿（`#0D9488` / `#2DD4BF`）参考色、无衬线 UI 层次与大圆角卡片；仅在正文阅读与写作舞台（`.formal-stage` / `.reading-specimen`）保留可选「纯白 / 暖纸」护眼纸色切换（`zhibi.paper.v1`）。
+- **灵感直达首页**：中心化单句灵感输入卡（3 个多题材灵感胶囊、`直出首章 / 先聊走向` 分段切换、一键选目录建书入场）、次级双卡快捷入口（`新建空白书` / `打开文件夹`）、可折叠手工路径区与 Bento 渐变封面书库画廊；首章无材料时支持一键直发，取消强制“0 材料复核墙”。
+- **统一写作舞台与右侧 AI 伴写**：顶栏新增可折叠左侧栏按钮（`⌘\`）与 `AI 模型` 实时连接状态点；左侧检索升级为现代搜索栏胶囊；选区浮条升级为毛玻璃胶囊工具条；合并并统一右侧 `AI 伴写` 与 `写正文 · 聊剧情 · 大纲` 分段切换、悬浮圆角输入框与空态快捷提示词，同步现代化独立受信 `AI 模型设置` 窗。
+- **本次构建验证**：`pnpm typecheck` 与 `pnpm --filter @zhibi/desktop build` 退出 `0`；11 组桌面快速 UI 契约测试 **152/152 通过**；4 组串行实窗验收全部通过（`audit-experience.desktop.test.ts` 3/3、`workbench.desktop.test.ts` 8/8、`m1-1.desktop.acceptance.test.ts` 通过、`m1-5.desktop.acceptance.test.ts` 6/6），覆盖 `1380×880` 与 `1000×660` 视口及 `840×570` / `554×472` 模型设置窗，并完成 15 张最新实窗截图目检。未改动底层引擎与核心逻辑；商业云实连、自定义网关实连、macOS 原生中文输入法与作者本人上手体验仍待验。
+
+**提交与归属状态**　基于 `main` 基线 `f437ad0` 获准按归属分两次提交并同步至 `origin/main`：
+- 协作规则：`AGENTS.md` 与新增的 [engineering-rules.md](engineering-rules.md) 单独成组提交，避免遗漏被引用新文件。
+- 产品与测试：`packages/zhibi-book`、`packages/zhibi-narrative`、`apps/desktop` 下的目标 18 审计修复、现代 UI/UX 重构、五大生产力升级、三轮对抗审计修复与本记录文件合并提交。本机忽略目录 `.project-workflow/` 不纳入提交。
+
+**按问题定位**　下表为相对仓库根的路径。修表摊、家书和栖港是测试样书，产品保持全题材自由创作。
+
+| 已完成 | 实现入口 | 先看哪组回归 |
+|---|---|---|
+| Core-1～3 正式原句与文风取材、跨视角保密、公开词查据。按实际场景、世界时点与读者进度判定，空接续提示核对 | `packages/zhibi-narrative/src/{materials,observations,visibility,compile}.ts`、`apps/desktop/src/utility/studio-materials.ts` | `visibility-continuity`、`tool-privacy`、`studio-materials-visibility-continuity` |
+| Core-4 续章显式引用讨论时采用更正或撤回，旧候选审改保留原决定。原问题复现在会话接口 | `apps/desktop/src/utility/studio-{premises,session,input}.ts`、`src/shared/studio-contract.ts`（桌面包内） | `continuation-premise`、`studio-premises` |
+| UI-P0～P2 三种开书方式、默认分屏、参考摘要和单次发送、双稿宽屏、选区浮条、人物事实、因果排查、主题与模型档案 | `apps/desktop/src/renderer/` 下的 `BookShelf`、`App`、`BookRail`、`ChapterHeader`、`StudioDesk`、`useStudioLivePreview`、`EntityPanel`、`StudioImpact`，另见 `apps/desktop/src/profile/` | `audit-experience`、`studio-workbench`、`workbench`、`studio-watch` |
+| 实窗启动失焦恢复，限测试驱动的单窗无书阶段。系统最初失焦原因未确定 | `apps/desktop/test/support/m12-{window.ts,main-probe.mjs}` | [主动失焦验证](../.project-workflow/repair-audit-vLiAYp/recovery2/audit.json) |
+
+**可复用证据**　12 月 20 日构建 `023519b614bf`。交接时重算了 [222 项源码和配置](../.project-workflow/repair-audit-vLiAYp/full6/source.json)及 [21 份产物](../.project-workflow/repair-audit-vLiAYp/full6/result.json)的哈希，均与验收时一致。交接仅改文档，未重跑应用测试。以 [verified.json](../.project-workflow/repair-audit-vLiAYp/verified.json) 和 `full6` 为最终结果。127 项探针通过，类型检查与构建通过，`ZHIBI_TEST_NATIVE_WINDOW=1 pnpm test` 通过 594 项、默认跳过 2 项。长书另跑通过，原生输入仍待验。[61 个创作实窗](../.project-workflow/repair-audit-vLiAYp/full6/audit.json)覆盖六项、四入口和 A–E，290 次受控请求、55 次非空工具续轮、[16 组变更对照](../.project-workflow/repair-audit-vLiAYp/full6/counterfactuals.json)。[首章引导](../.project-workflow/repair-audit-vLiAYp/guide2/audit.json)及[界面专项](../.project-workflow/repair-audit-vLiAYp/native2/audit.json)单列。[34 张实窗截图](../.project-workflow/repair-audit-vLiAYp/compare.html)和探针均在本机忽略目录，勿清理或纳入提交。
+
+**接下来**　优先按作者反馈复现。没有新反馈时，从下方「直接试用」走首章手改、冷开续章，记录首处卡点、实际带入的原句及作者是否愿意留稿。无新增实连授权时用隔离虚构样书和受控响应。商业云此版未复测，自定义网关未实连，原生中文组字及 M1.6 作者留稿独立待验。仅有交接需求时无需重跑全仓。改动后按影响验证，阶段交付再用同一构建联合复验。
+
+**协作状态**　代码实现曾用 agy Gemini Neon XHigh，交接时默认 tmux 中没有 `zhibi:agy`。后续有代码任务时先核对会话和归属。若仍缺失且会话名空闲，在仓库根用 `tmux new-session -d -s zhibi -n agy -c "$PWD" 'agy --no-server --model gemini-4-neon-xhigh --effort xhigh --mode auto'` 恢复。按文件分工，不并发争用实窗焦点。
+
+### 试用与历史入口
+
+**2026-12-20 · 独立审计复核**　[问题与范围](../.project-workflow/audit-2026-12-20-f437ad0.md) · [本轮验证](#目标-18-独立审计复核) · [七组实窗对照与首章实操](../.project-workflow/repair-audit-vLiAYp/compare.html)。核实并修复 Core-1 至 Core-4，完成书架、分屏创作、设定与长书导航的 UI-P0 至 UI-P2。以下本机证据链接在验收机上可用。
+
+**直接试用**　在仓库根运行 `pnpm --filter @zhibi/desktop start`。新书架点「带我写第一章」，填想法、选新目录，再选择自己写或配置模型。已有书可从「切换或新建」回书架。首章采纳后手改一句，等「已保存」，关窗重开点「写下一章」，只说“继续”。在参考摘要里核对刚改的原句。
+
 **目标 18 · 从一句话到两章。** 这次用同一个主题走完直写、选方向、改前提、挑写法、保留原句、局改、采纳、手改和冷开续写。已有三本用指定 OpenAI 档案写出的虚构样书。题材自由选择，栖港是按需启用专业辅助的一个例子。[试用与修复](#目标-18-实连试用与交互审计) · [本地反例](#目标-18-从一句话到两章) · [仍需验证](#下一步)
 
 **2026-12-14 · 带我写第一章**　[提交前试用](#目标-18-提交前试用) · [首章实操与复验](#目标-18-首章实操) · [试用书架](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/ferry-recent-1380-9i3km4gt/ferry-recent/00-shelf.png) · [九本虚构样书](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/books18/inventory.json) · [已启动的试用窗口](../.project-workflow/m1-4-m1-5/first-chapter-bDiDtD/window.json)。首次点击「带我写第一章」，也可以直接写、聊或打开已有书。跳过后，在首页点顶栏「新手引导」→「重新选择起步方式」。保留[上一版三条起步路径](#目标-18-首次使用引导)。
@@ -94,7 +146,7 @@ pnpm --filter @zhibi/desktop start --user-data-dir="$HOME/work_space/zhibi-read1
 
 **受控回读**　[另有八本受控虚构样书](../.project-workflow/m1-4-m1-5/independent-fix-PwBqGc/books18/inventory.json)。在仓库根用 `pnpm --filter @zhibi/desktop start --user-data-dir="$PWD/.project-workflow/m1-4-m1-5/independent-fix-PwBqGc/books18/userData"` 打开《修表摊》，读《打烊》《半张票》，再看「主题记录」→「创作笔记」→「D2 打烊」。界面显示的兼容网关名称来自隔离的受控测试，副本无档案或凭据。这些应答可以复核取材、版本和采纳，文稿效果请读上面的两本实连作品。
 
-**创作路径**　选择空目录新建书，在「写成整章」输入几句话即可直写。若想先比较，在「聊一个主题」选走向，用「方向」更正作者原话或记「只留本机」，点「试两种写法」。读完可交换左右、点句保留、两份都不要，或填一句反馈并采用。起草后选原文或点「返修选区」找一句，读差异再决定是否采用。保存正式手改，关闭重开，点「写下一章」，可展开「接续依据」或只写“继续”。选择写法、生成、采用分别由作者发起。
+**创作路径**　选择空目录新建书，在「写成整章」输入几句话即可直写。若想先比较，在「剧情讨论」选走向，用「方向」更正作者原话或记「私密便签」，点「试两种写法」。读完可交换左右、点句保留、两份都不要，或填一句反馈并采用。起草后选原文或点「返修选区」找一句，读差异再决定是否采用。保存正式手改，关闭重开，点「写下一章」，可展开「上章衔接」或只写“继续”。选择写法、生成、采用分别由作者发起。
 
 **目标 16 历史体验入口**　双击 `$HOME/work_space/zhibi-studio-v16-9hgjvmpy/启动执笔.command`。先在《栖港收报簿》点「主题记录」→「地球与栖港殖民地……」→「意见」或「聊一个主题」，向上滚动看三种走向。《江岸夜话》先打开第四十三章，在「老崔究竟认没认出来……」主题查看 B2、B3、合写和续章。《戏园散场》先打开《戏台》，选择旧戏园主题，点「聊一个主题」向上看矩阵；《离岸与鱼符》可直接点「因果热力」。另含空书、直写两章、家规和雾季书铺。全部回读本都是受控虚构样书，七份台账逐字节迁入独立 `userData/studio/`，不带模型档案、恢复区和旧索引。新生成须先从独立受信窗口配置档案，只有作者可选择采用。该包依赖本机仓库已安装的 Electron，不是可在其他机器安装的发行包。[目录与指纹](../.project-workflow/m1-4-m1-5/repair16/check3/delivery.json) · [两个入口与八本书实测](../.project-workflow/m1-4-m1-5/repair16/check3/smoke-report.json) · [离线 B3](../.project-workflow/m1-4-m1-5/repair16/check3/smoke-jKY41x/江岸夜话B3.png)
 
@@ -144,8 +196,8 @@ pnpm --filter @zhibi/desktop start --user-data-dir="$HOME/work_space/zhibi-read1
 |---|---|---|
 | M1.1 打开一本可携带的书 | 真实 Electron 窗口核对新建准入与重开、首屏零挂载与切书重连、冲突原件逐份预览及旧特权桥不可达。对比纯 MD/YAML 克隆书的路径集合与原始字节 SHA-256，复验外部探针正向对照与构建产物隔离。 | 已验证 |
 | M1.2 安心写完一章 | [六项验收](architecture/HARNESS_ARCHITECTURE.md#m12-单章桌面验收)覆盖目标卷实际换出稿、真实中文输入及保存、冲突留稿后离开、冷启动恢复与桌面回归 | 原有 23 项单章实窗和新增失焦恢复通过。Apple 拼音父输入源未启用，原生输入与延迟待验 |
-| M1.3 查回原文 | 中文全文检索、阅读截止位置的配角最后提及和原句跳转。用 1,500 章、约 300 万字样书核对冷建时码字与保存，测热查询延迟，重建缓存后引文仍可定位 | 普通检索及前台长书专项通过，冷建保存 P95 274.4 ms，热查 72.5 ms。原生输入延迟另验 |
-| M1.4 在正确的视角里写 | B 操作对象与外部引用，D 家书、无卡跨视角、人称与事实纠正，E 两条路径的有效前提和保密 | 目标 18 同构建受控实窗覆盖 B、D、E 的指定正反例和两类窗口。自然语言识别仍有局限，见[分项证据](#目标-18-独立试用复核与工作台修复) |
+| M1.3 查回原文 | 中文全文检索、阅读截止位置的配角最后提及和原句跳转。用 1,500 章、约 300 万字样书核对冷建时码字与保存，测热查询延迟，重建缓存后引文仍可定位 | 普通检索及[本轮前台长书专项](#目标-18-独立审计复核)通过，冷建保存 P95 197.9 ms，热查 64.7 ms。原生输入延迟另验 |
+| M1.4 在正确的视角里写 | B 操作对象与外部引用，D 家书、无卡跨视角、人称与事实纠正，E 两条路径的有效前提和保密 | [本轮同构建受控实窗](#目标-18-独立审计复核)覆盖 B、D、E 的指定正反例与两种尺寸。无人物卡且场景归属不明时仍保守取材 |
 | M1.5 从主题到定稿 | 同一最终构建验四入口、开放题材与 A–E，检查候选、回执、手改和冷开续写 | [商业云普通创作与栖港 E](#目标-18-实连试用与交互审计)有修复前的实连证据。自定义网关未实连，未完整签收 |
 | M1.6 两章真实创作 | 用原型未预置的新题，经真实模型写出作者愿意留下的两章。保留耗时、返修和重述次数，以及冷重开、外改恢复和无显式 AI 操作时零外发的证据 | 待验证 |
 
@@ -236,6 +288,34 @@ pnpm --filter @zhibi/desktop start --user-data-dir="$HOME/work_space/zhibi-read1
 - frontmatter 中的 `repository_scope` 沿用现存仓库基线标识 `m1-a`。此标识用于比较文件归属。当前产品切片按 M1.1 至 M1.6 编号。Git 提交、推送遵循任务授权。
 
 ## 最近验证
+
+### 目标 18 独立审计复核
+
+**修复前**　基线 `f437ad0`。[原探针与新对照](../.project-workflow/repair-audit-vLiAYp/before/checks.json)复现四项问题。Core-4 需要在续章接口显式引用讨论，当前界面没有传该上下文。原 L5 缺少 `learned` 且目标不是卷末，保留原输入，另加[跨卷对照](../.project-workflow/repair-audit-vLiAYp/before/extra.json)。[六组保存与重连](../.project-workflow/repair-audit-vLiAYp/before/session.jsonl)未复现覆盖手改。[原构建实窗](../.project-workflow/repair-audit-vLiAYp/ui-original/report.json)中，续写、讨论隐藏了正式稿，折叠的伏笔仍显示备注。空路径打开已有书确实会调起选目录流程，使用模拟选择结果验证。
+
+**创作与保密**　按每句实际场景、世界时点和读者进度判断。已知同一视角及明确全知可带入合规前文、内心动机与文风样章。另一有限视角未获知的动作默认不发，删除人物卡、改掉“独自”也不改变边界。作者可单独确认在场动作，改原稿、接收场景或指令会使确认失效。无人物卡且场景不明时仍保守筛选，空接续会提示核对。公开姓名和道具可查，普通无命中保留闭合的工具回合。含受限内容的查询或标识符不回显，预算和保密允许时向模型说明本轮未取到可用前文。续章引用主题时使用有效更正，旧候选审改仍按自身决定。
+
+**界面**　书架首屏分为「带我写第一章」「新建空白书」「打开已有书」。手动路径收起，有书以后「写下一章」旁的箭头可选整章起草。讨论、续写、精修默认可对照正文，选区工具条随选区浮现。可查看或撤下即将带入的原句。常规请求在摘要就绪后点一次或按 ⌘Enter 发送，首次引导、显式预览、材料变化、空接续或需要调整范围时停下核对。未确认落盘的原件标「本地原稿」，只有匹配编辑序号和文件的耐久回执才显示「已保存」。
+
+**长书与设置**　目录、设定和伏笔分栏，章序按钮在悬停或键盘聚焦后显示。伏笔备注默认折叠。可直接登记人物、补充和修订事实，默认私密。因果排查沿用当前人物或选区。章头显示人名和叙述视角，文件属性与 YAML 按需展开。新用户默认跟随系统明暗，保留旧偏好。模型档案可选建议或自由输入，既有档案的上下文上限保持原值。
+
+**修复后**　原始探针和补充对照在基线失败 30/119。先取得[内核 123 项通过](../.project-workflow/repair-audit-vLiAYp/after02/checks.json)，再调整工作台。复核时增加删除人物卡的跨视角对照，[本轮 127 项](../.project-workflow/repair-audit-vLiAYp/release/checks.json)全部通过，含原句移除、跨卷、更正撤回和六组保存重连。检查对象是生产适配器序列化后的实际请求，部分探针截取请求后主动停止。
+
+**交互复核**　双稿回读自动展开宽屏，切到别章后，原章的伴写任务单独展示。快速把指令从 A 改到 B 又回到 A 时，调度器曾直接复用 A，漏掉取消 B。现已作废未发起及在途的 B，保留作者的剔除项。[同一探针修复前](../.project-workflow/repair-audit-vLiAYp/rapid-before.log) · [修复后](../.project-workflow/repair-audit-vLiAYp/rapid-after.log) · [18 项工作台测试](../.project-workflow/repair-audit-vLiAYp/scheduler.log)
+
+**实窗与取材**　[布局巡检](../.project-workflow/repair-audit-vLiAYp/ui-release/checks.json)覆盖 15 个画面，检查浮条、保存区、分屏、折叠备注、文字和可用按钮热区。[首章四个前台窗口](../.project-workflow/repair-audit-vLiAYp/guide2/audit.json)验证独立书架、手写、受控起草、采纳手改与冷开。删去上章结尾或交接句，受控续写会拒绝作答，换人后第二章开头随之改变。[另三个前台窗口](../.project-workflow/repair-audit-vLiAYp/native2/audit.json)核对点击和 ⌘Enter 均只发送一次最新要求，未采纳时原稿不变。新建人物与编辑事实无模型请求。两种外框为 1000×660 与 1380×880，使用项目驱动操作实际 Electron 窗口，目录选择和模型服务在隔离环境内受控。
+
+**验收驱动**　早期构建出现双稿第二段在窗外、切章仍并排显示原章伴写及小窗圈选超时。修复布局后，大、小窗圈选及双稿回看均已通过。单章采样中起始正文偏离和失焦的两组无效数据未纳入统计。暂停时中断的回归与调整摘要后中止的旧构建回归均不计通过。
+
+同一应用构建的[内容尺寸回归](../.project-workflow/repair-audit-vLiAYp/full4/completed-only.json)和[外框尺寸回归](../.project-workflow/repair-audit-vLiAYp/full5/completed-only.json)各有一次启动失焦，整轮退出码均为 1。实际尺寸正确，尚未开书、无请求和回执。两条用例均在原模式单独复跑通过（[大窗创作](../.project-workflow/repair-audit-vLiAYp/station-resume/audit.json) · [小窗冷开](../.project-workflow/repair-audit-vLiAYp/control-resume/audit.json)）。旧驱动连续执行相同的置前动作，系统最初移交焦点的原因未确定。测试驱动现在仅在启动时、单一写作窗口且无书、首次恢复未生效的条件下隐藏后重显一次。没有增加超时或模拟焦点。[三组主动失焦实窗](../.project-workflow/repair-audit-vLiAYp/recovery2/audit.json)核对两次失焦、可见性、真实焦点和开书，未修改书稿。
+
+**最终构建**　[核验汇总](../.project-workflow/repair-audit-vLiAYp/verified.json) · [构建](../.project-workflow/repair-audit-vLiAYp/build-u6.log) · [类型检查](../.project-workflow/repair-audit-vLiAYp/type-u7.log) · [全仓日志](../.project-workflow/repair-audit-vLiAYp/full6/run.log) · [退出状态和 21 项产物哈希](../.project-workflow/repair-audit-vLiAYp/full6/result.json)。应用构建 `023519b614bf`。驱动修补后用 `ZHIBI_TEST_NATIVE_WINDOW=1 pnpm test` 跑完全仓，退出码 0。594 项通过，默认跳过长书和原生输入两项。长书已单独通过。另跑[原先失焦的大窗](../.project-workflow/repair-audit-vLiAYp/station2/audit.json)与[小窗](../.project-workflow/repair-audit-vLiAYp/control2/audit.json)均通过。本次同一完整回归没有触发额外恢复，恢复分支由主动失焦探针覆盖。全量、引导、界面专项和长书开始及结束时核对了相同的 222 项代码与配置和 21 份产物。
+
+**受控请求与落稿**　[全仓创作实窗](../.project-workflow/repair-audit-vLiAYp/full6/audit.json)覆盖四入口、六项回归、同书两章和 A–E。61 个窗口，290 次请求，含 55 次非空工具续轮。按轮复核请求字节、挂载和任务归属，核对 58 条保存记录、16 份创作台账、54 份文件与 22 条采纳。首次引导和另外三窗的数据分列，不累加到这些数字。[16 组条件变更](../.project-workflow/repair-audit-vLiAYp/full6/counterfactuals.json)逐条以实窗捕获的原始请求重算。换样段、分钟数、反馈、指定原句、持票人或交接人，6 组答复改变。删除关键引文、夹带私密便签、错标稿版等 10 组由受控服务拒答。错误输入被检出与产品本地阻止外发分别判断。
+
+**前台性能**　[单章 24 次](../.project-workflow/repair-audit-vLiAYp/full6/receipt-check.json)保存至匹配耐久回执 P95 为 249.8 ms。逐次核对编辑序号、保存标识、磁盘字节哈希以及下一次保存的基线。[长书 1,500 章、3,037,211 个码点](../.project-workflow/m1-3/long-book-BeFSd5/timing-and-network-summary.json)前台 6 轮，冷建期间 24 组有效保存 P95 为 197.9 ms，24 次热查至可见结果 P95 为 64.7 ms。CDP 合成输入至匹配帧的 P95 分别为 31.8 和 32.6 ms。
+
+**未验范围**　[系统只读预检](../.project-workflow/repair-audit-vLiAYp/input-state.json)确认 Apple 拼音父输入源未启用，未更改系统设置，原生中文输入和候选框待验。写作端未读取真实凭据或书稿，未重新实连商业云或自定义网关。受控实窗验证交互、取材和保存，实际生成质量与两章留稿仍由作者判断。
 
 ### 目标 18 提交前试用
 
@@ -847,7 +927,7 @@ pnpm --filter @zhibi/desktop exec electron "$demo/app" "--user-data-dir=$demo/us
 
 ## 下一步
 
-同一构建的[提交前试用](#目标-18-提交前试用)已补齐前台全量、24 次单章采样和长书专项。
+接手先看[新窗口交接](#新窗口交接)。下一步由作者从「带我写第一章」试用，核对手改后第二章开头是否接对、是否愿意保留两章。原生中文输入、商业云与网关分别补验。
 
 新手回访先从[独立试用书架](#本轮目标)开始，不额外提示。观察能否自己发现「带我写第一章」，写下想法、建书、完成首章并说出文件在哪，以及误退后能否找回引导。观察能否手写第一段、指出这次带入哪几句、说清采用会写到哪一章，再关窗重开继续。记录第一次需要解释的位置和愿意保留的文字。纯文本导出、分段差异与命令面板仍待作者反馈。
 

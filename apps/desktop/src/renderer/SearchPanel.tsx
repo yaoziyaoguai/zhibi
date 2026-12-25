@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { BookEntitySummary, BookFindResult, BookIndexProgress, BookQuoteHit, WorkspacePortClient } from "@zhibi/book/client";
 import { errorMessage } from "./chapter-session.js";
+import { InkIcon } from "./InkIcon.js";
 
 const MAX_QUERY_LENGTH = 1024;
 const BUILDING_POLL_MS = 250;
@@ -104,15 +105,15 @@ export function SearchPanel({ client, entities, chapterCount, hasChapter, isWork
   return (
     <section className="rail-section search-panel" aria-label="原文搜索">
       <div className="rail-heading search-heading">
-        <button type="button" className="btn btn-ghost" data-testid="search-toggle" aria-expanded={open}
+        <button type="button" className="btn btn-ghost search-pill-trigger" data-testid="search-toggle" aria-expanded={open}
           onClick={() => {
             if (open) clearResults();
             setOpen(!open);
-          }}>搜索</button>
+          }}><InkIcon name="search" size={13} /><span>搜索正文与角色…</span></button>
         <span className="save-status" role="status" data-testid="index-progress" data-state={progress?.state}
           data-indexed={progress?.indexed} data-total={progress?.total}>
-          {progress !== null ? `${progressLabels[progress.state]} · ${progress.indexed}/${progress.total} 章` :
-            progressError === null ? "正在读取索引…" : "索引状态读取失败"}
+          {progress !== null ? `${progressLabels[progress.state]} · ${progress.indexed}/${progress.total}` :
+            progressError === null ? "索引中…" : "索引异常"}
         </span>
       </div>
       {progressError !== null && <div className="search-notice notice-box">{progressError}</div>}

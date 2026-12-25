@@ -1,0 +1,353 @@
+/* UI-P1-1 / UI-P1-2 独立导航样式：顶栏更多菜单 + 左栏固定搜索、常驻恢复/诊断、三段式 Tab 与静默调序。 */
+/* 注意：main.tsx 在 App.tsx 之后引入 styles.css，故覆盖规则使用更高特异度以避免被 styles.css 覆盖。 */
+
+/* 顶栏更多操作菜单（收纳低频新手引导与刷新目录） */
+.chrome-actions .chrome-more-menu {
+  position: relative;
+}
+
+.chrome-actions .chrome-more-trigger {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: var(--type-lg);
+  line-height: 1;
+  letter-spacing: 0.08em;
+  user-select: none;
+}
+
+.chrome-actions .chrome-more-trigger::-webkit-details-marker {
+  display: none;
+}
+
+.chrome-actions .chrome-more-menu[open] > .chrome-more-trigger {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.chrome-actions .chrome-more-popover {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 30;
+  min-width: 148px;
+  padding: 5px;
+  border-radius: 10px;
+  border: 1px solid var(--line-bezel);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-popover);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.chrome-actions .chrome-more-item {
+  width: 100%;
+  justify-content: flex-start;
+  height: 32px;
+  padding: 0 10px;
+  font-size: var(--type-sm);
+  color: var(--ink-1);
+}
+
+/* 左栏三层固定骨架：顶部固定搜索与 Tab + 常驻异常/恢复提示 + 独立滚动列表 + 底部文风页脚 */
+.workspace-body > .rail-left.rail-tabbed {
+  overflow: hidden;
+  padding: 12px 10px 12px;
+  gap: 10px;
+}
+
+.rail-left.rail-tabbed .rail-sticky-top {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line-hair);
+}
+
+.rail-left.rail-tabbed .search-heading {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rail-left.rail-tabbed .search-heading .search-pill-trigger {
+  flex: 1 1 132px;
+  justify-content: flex-start;
+  gap: 6px;
+  min-height: 30px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-hair);
+  background: var(--bg-elevated);
+  color: var(--ink-3);
+  font-size: var(--type-xs);
+  font-weight: 450;
+  overflow: hidden;
+}
+
+.rail-left.rail-tabbed .search-heading .search-pill-trigger span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-left.rail-tabbed .search-heading .search-pill-trigger:hover:not(:disabled) {
+  border-color: var(--line-bezel);
+  color: var(--ink-1);
+  background: var(--bg-elevated);
+}
+
+.rail-left.rail-tabbed .search-heading .search-pill-trigger[aria-expanded="true"] {
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.rail-left.rail-tabbed .rail-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.58fr;
+  gap: 3px;
+  padding: 3px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line-hair);
+  background: var(--surface-subtle);
+}
+
+.rail-left.rail-tabbed .rail-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 3px 4px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--type-xs);
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.rail-left.rail-tabbed .rail-tab-btn:hover {
+  color: var(--ink-1);
+  background: var(--bg-hover);
+}
+
+.rail-left.rail-tabbed .rail-tab-btn[aria-selected="true"] {
+  background: var(--bg-elevated);
+  border-color: var(--line-hair);
+  color: var(--ink-1);
+  font-weight: 600;
+  box-shadow: var(--shadow-soft);
+}
+
+.rail-left.rail-tabbed .rail-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rail-left.rail-tabbed .rail-tab-count {
+  flex: none;
+  font-size: var(--type-xxs);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+.rail-left.rail-tabbed .rail-tab-btn[aria-selected="true"] .rail-tab-count {
+  color: var(--accent);
+}
+
+/* 常驻冲突诊断与本机恢复稿条带（不随 Tab 切换消失） */
+.rail-left.rail-tabbed .rail-pinned-alerts {
+  flex: 0 1 auto;
+  max-height: min(32vh, 240px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-bezel) transparent;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 6px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--signal-warn) 30%, var(--line-hair));
+  background: color-mix(in srgb, var(--signal-warn-soft) 55%, var(--bg-rail));
+}
+
+.rail-left.rail-tabbed .rail-alert-block {
+  gap: 4px;
+}
+
+.rail-left.rail-tabbed .rail-alert-heading {
+  color: var(--signal-warn);
+}
+
+.rail-left.rail-tabbed .rail-scroll-body {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-bezel) transparent;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-right: 2px;
+}
+
+.rail-left.rail-tabbed .rail-scroll-body > [hidden] {
+  display: none;
+}
+
+.rail-left.rail-tabbed .rail-heading-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 卷折叠标题与新建章节按钮 */
+.rail-left.rail-tabbed .volume-title {
+  padding: 4px 4px 2px;
+  gap: 6px;
+}
+
+.rail-left.rail-tabbed .volume-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 auto;
+  min-height: 28px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--type-sm);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-align: left;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.rail-left.rail-tabbed .volume-toggle-btn:hover {
+  background: var(--bg-hover);
+  color: var(--ink-1);
+}
+
+.rail-left.rail-tabbed .volume-toggle-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-left.rail-tabbed .volume-toggle-count {
+  flex: none;
+  font-size: var(--type-xxs);
+  font-weight: 500;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+/* 章节行调序箭头仅在悬停或键盘聚焦时显现（单章卷不渲染该节点）。 */
+.rail-left.rail-tabbed .chapter-row > .chapter-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex: none;
+  padding-right: 3px;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.rail-left.rail-tabbed .chapter-row:hover > .chapter-step,
+.rail-left.rail-tabbed .chapter-row:focus-within > .chapter-step {
+  opacity: 1;
+}
+
+.rail-left.rail-tabbed .chapter-row > .chapter-step > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-3);
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.rail-left.rail-tabbed .chapter-row > .chapter-step > button:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--ink-1);
+}
+
+.rail-left.rail-tabbed .chapter-row > .chapter-step > button:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+/* 伏笔防剧透摘要提示 */
+.rail-left.rail-tabbed .thread-summary-cue {
+  display: block;
+  margin-top: 2px;
+  padding-left: 14px;
+  font-size: var(--type-xs);
+  font-weight: 400;
+  color: var(--ink-3);
+}
+
+.rail-left.rail-tabbed .rail-footer {
+  flex: 0 0 auto;
+  margin-top: 0;
+  padding: 8px 6px 0;
+}
+
+.rail-left.rail-tabbed .rail-style-trigger {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--type-xs);
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.rail-left.rail-tabbed .rail-style-trigger:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+.rail-left.rail-tabbed .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}

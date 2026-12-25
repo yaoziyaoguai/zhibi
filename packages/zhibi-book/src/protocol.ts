@@ -14,6 +14,7 @@ import {
   type BookReadResult,
   type BookRepository,
   type BookSaveFactRequest,
+  type BookSaveStyleRequest,
   type BookWorkspaceListing,
   type WorkspaceErrorCode,
   type WorkspacePortResponse,
@@ -125,6 +126,7 @@ export function serveWorkspacePort(
       method === "find" ||
       method === "save" ||
       method === "saveFact" ||
+      method === "saveStyle" ||
       method === "previewMaintenance" ||
       method === "applyMaintenance" ||
       method === "createChapter" ||
@@ -225,6 +227,16 @@ export function serveWorkspacePort(
         }
         // 和 read 一样，端口及本机调用共用仓储入口的参数校验。
         const result = repository.saveFact(raw.params as BookSaveFactRequest);
+        send({ type: "workspace_ok", reqId, result });
+        if (result.status === "saved") index?.refresh();
+        return;
+      }
+
+      if (method === "saveStyle") {
+        if (Object.keys(raw).some((key) => key !== "type" && key !== "reqId" && key !== "method" && key !== "params")) {
+          throw new BookSaveError("INVALID_SAVE_STYLE_REQUEST", "saveStyle 不接受额外帧字段。");
+        }
+        const result = repository.saveStyle(raw.params as BookSaveStyleRequest);
         send({ type: "workspace_ok", reqId, result });
         if (result.status === "saved") index?.refresh();
         return;

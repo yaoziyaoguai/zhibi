@@ -2,7 +2,14 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { RecentBookRecord } from "../src/shared/shell-contract.js";
-import { BookShelf, type ShelfOnboardingConfig } from "../src/renderer/BookShelf.js";
+import {
+  BookShelf,
+  isRecentBookPath,
+  resolveShelfOpenPath,
+  shouldAutoExpandShelfPath,
+  shouldClearStaleDirectoryOnMount,
+  type ShelfOnboardingConfig,
+} from "../src/renderer/BookShelf.js";
 import {
   BookOnboardingCue,
   OnboardingPanel,
@@ -234,7 +241,7 @@ describe("本机偏好持久化与隐私边界（loadOnboardingStatus / saveOnbo
   });
 });
 
-describe("书架三路径分流、高亮与不自动建书（shelfPathGuidance / ShelfOnboarding / BookShelf）", () => {
+describe("书架统一入口、引导分流与不误用旧路径（shelfPathGuidance / ShelfOnboarding / BookShelf）", () => {
   it("shelfPathGuidance 精确分流高亮并给出一句简洁自然提示，明确确认新建才进入且无工程术语", () => {
     expect(
       shelfPathGuidance(null, { hasRecentBooks: false, hasDir: false, hasConfiguredProfile: false }),
@@ -253,7 +260,7 @@ describe("书架三路径分流、高亮与不自动建书（shelfPathGuidance /
     expect(draftNoDir.highlight).toBe("create");
     expect(draftWithDir.highlight).toBe("create");
     expect(draftNoDir.hint).toContain("空文件夹");
-    expect(draftNoDir.hint).toContain("新建一本书");
+    expect(draftNoDir.hint).toContain("新建");
     expect(draftNoDir.hint).toContain("确认后才会进入");
     expect(draftWithDir.hint).toContain("新建一本书");
     expect(draftWithDir.hint).toContain("确认后");
@@ -271,8 +278,9 @@ describe("书架三路径分流、高亮与不自动建书（shelfPathGuidance /
     });
     expect(discussNoDir.highlight).toBe("create");
     expect(discussWithDir.highlight).toBe("create");
-    expect(discussNoDir.hint).toContain("新建一本书");
+    expect(discussNoDir.hint).toContain("空文件夹");
     expect(discussNoDir.hint).toContain("先聊想法");
+    expect(discussWithDir.hint).toContain("新建一本书");
     expect(discussWithDir.hint).toContain("确认后");
     expect(discussNoDir.hint).not.toBe(discussWithDir.hint);
 
@@ -301,8 +309,8 @@ describe("书架三路径分流、高亮与不自动建书（shelfPathGuidance /
     expect(openEmptyNoDir.highlight).toBe("open");
     expect(openEmptyWithDir.highlight).toBe("open");
     expect(openWithRecentNoDir.hint).toContain("最近作品");
-    expect(openWithRecentAndDir.hint).toContain("打开已有书");
-    expect(openEmptyNoDir.hint).toContain("已有书文件夹");
+    expect(openWithRecentAndDir.hint).toContain("打开文件夹");
+    expect(openEmptyNoDir.hint).toContain("打开已有书");
     expect(openEmptyWithDir.hint).toContain("打开已有书");
 
     // 全部提示均为简短一句、不含重复「无模型」「选目录」说明，也不含禁词
@@ -326,7 +334,7 @@ describe("书架三路径分流、高亮与不自动建书（shelfPathGuidance /
     }
   });
 
-  it("空架（0 本）与九本试用架（9 本）在 home=true 且未完成时均渲染完整三路径引导并保留全部原控件", () => {
+  it("空架（0 本）展示 3 个去重主意图与折叠手输路径，九本试用架（9 本）突出最近书与简洁打开/新建", () => {
     const emptyHtml = renderBookShelf({
       home: true,
       books: [],
@@ -339,112 +347,127 @@ describe("书架三路径分流、高亮与不自动建书（shelfPathGuidance /
       onboarding: makeShelfOnboarding({ selectedPath: null, hasConfiguredProfile: false }),
     });
 
+    // 无最近书欢迎页为中央灵感直发大卡 + 快捷双卡（新建空白书、打开已有书）
+    expect(emptyHtml).toContain('data-testid="hero-inspiration-card"');
+    expect(emptyHtml).toContain('data-testid="first-idea"');
+    expect(emptyHtml).toContain('class="shelf-welcome-grid" data-columns="2"');
+    expect(emptyHtml).toContain('aria-label="一句话开始新故事"');
+    expect(emptyHtml).toContain('aria-label="新建空白书"');
+    expect(emptyHtml).toContain('aria-label="打开已有书"');
+    expect(emptyHtml).not.toContain('data-testid="recent-books-list"');
+
     for (const html of [emptyHtml, trialHtml]) {
       expect(html).toContain('data-testid="shelf-onboarding"');
       expect(html).toContain('data-selected-path="none"');
-      expect(html).toContain('data-testid="onboarding-path-draft"');
+      expect(html.match(/data-testid="first-start"/gu)).toHaveLength(1);
+      expect(html.match(/data-testid="create-new-btn"/gu)).toHaveLength(1);
+      expect(html.match(/data-testid="open-existing-btn"/gu)).toHaveLength(1);
       expect(html).toContain('data-testid="onboarding-path-discuss"');
-      expect(html).toContain('data-testid="onboarding-path-open"');
       expect(html).toContain('data-testid="onboarding-skip"');
-      expect(html).toContain('data-testid="onboarding-open-panel"');
+      // 消除首屏重复入口：不再重复渲染写第一章/打开已有书副卡与顶栏重复的档案/导览按钮
+      expect(html).not.toContain('data-testid="onboarding-path-draft"');
+      expect(html).not.toContain('data-testid="onboarding-path-open"');
+      expect(html).not.toContain('data-testid="onboarding-open-profile"');
+      expect(html).not.toContain('data-testid="onboarding-open-panel"');
+      expect(html).not.toContain('data-testid="shelf-reopen-guide"');
       // 未选路径时不展示下一步提示，不亮卡片高亮
       expect(html).not.toContain('data-testid="onboarding-next-hint"');
       expect(html).not.toContain('data-onboarding-highlight="true"');
-      // 原有表单入口完整保留
+      // 默认折叠手动路径区，且真实操作控件全部完整保留
+      expect(html).toContain('<details class="shelf-path-fold">');
+      expect(html).toContain('data-testid="shelf-path-toggle"');
       expect(html).toContain('data-testid="book-dir-input"');
       expect(html).toContain('data-testid="pick-dir-btn"');
-      expect(html).toContain('data-testid="open-existing-btn"');
       expect(html).toContain('data-testid="new-book-title-input"');
-      expect(html).toContain('data-testid="create-new-btn"');
       expect(html).not.toMatch(FORBIDDEN_JARGON_RE);
     }
 
-    // 九本试用架完整保留 recent-books-list 与全部 9 项 recent-book-item（首本 featured）
+    // 九本试用架以最近打开为主视觉，顶部配简洁打开文件夹/新建书，保留全部 9 项（首本 featured）
     expect(trialHtml).toContain('data-testid="recent-books-list"');
+    expect(trialHtml).toContain("打开文件夹");
+    expect(trialHtml).toContain("新建书");
     const recentItems = trialHtml.match(/data-testid="recent-book-item"/gu) ?? [];
     expect(recentItems).toHaveLength(9);
     expect(trialHtml).toContain(`data-book-dir="${nineBooks[0]!.bookDir}" data-featured="true"`);
     expect(trialHtml).toContain(nineBooks[8]!.title);
-    expect(emptyHtml).not.toContain('data-testid="recent-books-list"');
   });
 
-  it("抽屉切书态（home=false）不渲染 shelf-onboarding 且不高亮任何卡片", () => {
+  it("抽屉切书态（home=false）不渲染 shelf-onboarding 与折叠外框，路径直接露出且不高亮卡片", () => {
     const drawerHtml = renderBookShelf({
       home: false,
       books: makeRecentBooks(9),
       directory: "/tmp/zhibi-trial/book-1",
       onboarding: makeShelfOnboarding({
         visible: true,
-        selectedPath: "draft",
+        selectedPath: "discuss",
         hasConfiguredProfile: false,
       }),
     });
 
     expect(drawerHtml).not.toContain('data-testid="shelf-onboarding"');
-    expect(drawerHtml).not.toContain('data-testid="onboarding-path-draft"');
+    expect(drawerHtml).not.toContain('data-testid="first-start"');
+    expect(drawerHtml).not.toContain('data-testid="onboarding-path-discuss"');
+    expect(drawerHtml).not.toContain('data-testid="shelf-path-toggle"');
     expect(drawerHtml).not.toContain('data-onboarding-highlight="true"');
     expect(drawerHtml).toContain('data-testid="recent-books-list"');
     expect(drawerHtml).toContain('data-testid="book-dir-input"');
+    expect(drawerHtml).toContain('data-testid="pick-dir-btn"');
+    expect(drawerHtml).toContain('data-testid="open-existing-btn"');
+    expect(drawerHtml).toContain('data-testid="new-book-title-input"');
     expect(drawerHtml).toContain('data-testid="create-new-btn"');
   });
 
-  it("选择 draft / discuss 高亮新建卡，选择 open 高亮已有书区与打开卡，保留已选路径与书名并按档案状态切换提示", () => {
+  it("选择 discuss 高亮新建并保留已填路径/书名，选择 open 高亮打开入口，并按档案状态控制无模型说明", () => {
     const nineBooks = makeRecentBooks(9);
 
-    for (const path of ["draft", "discuss"] as const) {
-      const html = renderBookShelf({
-        home: true,
-        books: nineBooks,
-        directory: "/tmp/new-novel",
-        title: "冬河旧事",
-        onboarding: makeShelfOnboarding({
-          visible: true,
-          selectedPath: path,
-          hasConfiguredProfile: false,
-        }),
-      });
+    // 1) 无最近书欢迎页选 discuss：高亮新建空白书卡、展开已有路径并保留书名与目标提示
+    const emptyDiscussHtml = renderBookShelf({
+      home: true,
+      books: [],
+      directory: "/tmp/new-novel",
+      title: "冬河旧事",
+      onboarding: makeShelfOnboarding({
+        visible: true,
+        selectedPath: "discuss",
+        hasConfiguredProfile: false,
+      }),
+    });
+    expect(emptyDiscussHtml).toContain('data-selected-path="discuss"');
+    expect(emptyDiscussHtml).toContain('data-testid="onboarding-path-discuss" aria-pressed="true"');
+    expect(emptyDiscussHtml).toContain('data-testid="onboarding-next-hint"');
+    expect(emptyDiscussHtml).toContain('<details class="shelf-path-fold" open="">');
+    const createCard = extractSection(emptyDiscussHtml, 'class="shelf-intent-card shelf-mode-create"');
+    const openCard = extractSection(emptyDiscussHtml, 'class="shelf-intent-card shelf-mode-open"');
+    expect(createCard).toContain('data-onboarding-highlight="true"');
+    expect(openCard).not.toContain('data-onboarding-highlight="true"');
+    expect(createCard).toContain('class="btn btn-primary" data-testid="create-new-btn"');
+    expect(emptyDiscussHtml).toContain('value="/tmp/new-novel"');
+    expect(emptyDiscussHtml).toContain('value="冬河旧事"');
+    expect(emptyDiscussHtml).toContain('data-testid="new-book-target-hint"');
+    expect(emptyDiscussHtml).toContain("《冬河旧事》");
+    // 只在没有可用档案时说明一次，自己动笔无需先设置模型。
+    expect(emptyDiscussHtml).toContain("自己写不用配模型");
+    expect(emptyDiscussHtml.match(/不用配模型/gu)).toHaveLength(1);
 
-      expect(html).toContain(`data-selected-path="${path}"`);
-      expect(html).toContain(`data-testid="onboarding-path-${path}" aria-pressed="true"`);
-      expect(html).toContain('data-testid="onboarding-next-hint"');
-      // 高亮新建卡，不高亮已有书区与打开卡
-      const createCard = extractSection(html, 'class="shelf-mode-card shelf-mode-create"');
-      const openCard = extractSection(html, 'class="shelf-mode-card shelf-mode-open"');
-      const recentSection = extractSection(html, 'class="shelf-recent"');
-      expect(createCard).toContain('data-onboarding-highlight="true"');
-      expect(openCard).not.toContain('data-onboarding-highlight="true"');
-      expect(recentSection).not.toContain('data-onboarding-highlight="true"');
-      // 创建路径下仅高亮新建按钮，打开已有书不再呈金色；书名留空时新建同样醒目
-      expect(openCard).not.toContain("shelf-action-ready");
-      expect(createCard).toContain('class="btn btn-primary" data-testid="create-new-btn"');
-      // 保留已填路径、书名与新建目标提示
-      expect(html).toContain('value="/tmp/new-novel"');
-      expect(html).toContain('value="冬河旧事"');
-      expect(html).toContain('data-testid="new-book-target-hint"');
-      expect(html).toContain("《冬河旧事》");
-      // 只在没有可用档案时说明一次，自己动笔无需先设置模型。
-      expect(html).toContain('data-testid="onboarding-open-profile"');
-      expect(html).toContain("自己写不用配模型");
-      expect(html.match(/不用配模型/gu)).toHaveLength(1);
+    // 2) 九本试用架选 discuss：新建书升为主按钮且自动展开折叠区便于选填书名，打开按钮不高亮
+    const recentDiscussHtml = renderBookShelf({
+      home: true,
+      books: nineBooks,
+      directory: "/tmp/new-novel-blank",
+      title: "",
+      onboarding: makeShelfOnboarding({
+        visible: true,
+        selectedPath: "discuss",
+        hasConfiguredProfile: true,
+      }),
+    });
+    expect(recentDiscussHtml).toContain('data-testid="onboarding-path-discuss" aria-pressed="true"');
+    expect(recentDiscussHtml).toContain('class="btn btn-primary" data-testid="create-new-btn"');
+    expect(recentDiscussHtml).toContain('class="btn" data-testid="open-existing-btn"');
+    expect(recentDiscussHtml).toContain('<details class="shelf-path-fold" open="">');
+    expect(recentDiscussHtml).not.toContain("不用配模型");
 
-      const blankTitleHtml = renderBookShelf({
-        home: true,
-        books: nineBooks,
-        directory: "/tmp/new-novel-blank",
-        title: "",
-        onboarding: makeShelfOnboarding({
-          visible: true,
-          selectedPath: path,
-          hasConfiguredProfile: true,
-        }),
-      });
-      const blankCreateCard = extractSection(blankTitleHtml, 'class="shelf-mode-card shelf-mode-create"');
-      const blankOpenCard = extractSection(blankTitleHtml, 'class="shelf-mode-card shelf-mode-open"');
-      expect(blankCreateCard).toContain('class="btn btn-primary" data-testid="create-new-btn"');
-      expect(blankOpenCard).not.toContain("shelf-action-ready");
-    }
-
-    // 选 open 且有可用模型档案：高亮已有书区与打开卡，隐藏多余配档案提示
+    // 3) 选 open 且有可用模型档案：高亮已有书区与打开按钮，隐藏多余无模型说明
     const openConfiguredHtml = renderBookShelf({
       home: true,
       books: nineBooks,
@@ -457,22 +480,16 @@ describe("书架三路径分流、高亮与不自动建书（shelfPathGuidance /
       }),
     });
     expect(openConfiguredHtml).toContain('data-selected-path="open"');
-    expect(openConfiguredHtml).toContain('data-testid="onboarding-path-open" aria-pressed="true"');
-    const createCardOpen = extractSection(openConfiguredHtml, 'class="shelf-mode-card shelf-mode-create"');
-    const openCardOpen = extractSection(openConfiguredHtml, 'class="shelf-mode-card shelf-mode-open"');
     const recentSectionOpen = extractSection(openConfiguredHtml, 'class="shelf-recent"');
-    expect(openCardOpen).toContain('data-onboarding-highlight="true"');
-    expect(openCardOpen).toContain('class="btn btn-primary" data-testid="open-existing-btn"');
-    expect(createCardOpen).toContain('class="btn" data-testid="create-new-btn"');
     expect(recentSectionOpen).toContain('data-onboarding-highlight="true"');
-    expect(createCardOpen).not.toContain('data-onboarding-highlight="true"');
+    expect(openConfiguredHtml).toContain('class="btn btn-primary" data-testid="open-existing-btn"');
+    expect(openConfiguredHtml).toContain('class="btn" data-testid="create-new-btn"');
     expect(openConfiguredHtml).toContain('value="/tmp/existing-novel"');
     expect(openConfiguredHtml).toContain('value="保留书名草稿"');
-    expect(openConfiguredHtml).not.toContain('data-testid="onboarding-open-profile"');
     expect(openConfiguredHtml).not.toContain("无模型");
     expect(openConfiguredHtml).not.toContain("不用配模型");
 
-    // 空架（0 本）选 open 时同样高亮打开已有书卡、不高亮新建卡，且不渲染最近书列表
+    // 4) 空架（0 本）选 open 时高亮打开已有书卡、不高亮新建卡，且不渲染最近书列表
     const emptyOpenHtml = renderBookShelf({
       home: true,
       books: [],
@@ -484,46 +501,47 @@ describe("书架三路径分流、高亮与不自动建书（shelfPathGuidance /
     });
     expect(emptyOpenHtml).not.toContain('class="shelf-recent"');
     expect(emptyOpenHtml).toContain('class="btn btn-primary" data-testid="open-existing-btn"');
-    expect(emptyOpenHtml).toContain('class="btn" data-testid="create-new-btn"');
-    expect(extractSection(emptyOpenHtml, 'class="shelf-mode-card shelf-mode-open"')).toContain(
+    expect(extractSection(emptyOpenHtml, 'class="shelf-intent-card shelf-mode-open"')).toContain(
       'data-onboarding-highlight="true"',
     );
-    expect(extractSection(emptyOpenHtml, 'class="shelf-mode-card shelf-mode-create"')).not.toContain(
+    expect(extractSection(emptyOpenHtml, 'class="shelf-intent-card shelf-mode-create"')).not.toContain(
       'data-onboarding-highlight="true"',
     );
 
-    // 单独验证 ShelfOnboarding 的 busy 禁用配置按钮与 notice 渲染
+    // 5) 单独验证 ShelfOnboarding 的 busy 禁用跳过按钮与 notice 渲染
     const busyOnboardingHtml = renderToStaticMarkup(
       createElement(ShelfOnboarding, {
-        selectedPath: "draft",
+        selectedPath: "discuss",
         hasRecentBooks: false,
         hasDir: false,
         hasConfiguredProfile: false,
         busy: true,
         notice: "无法保存引导状态，本次设置仅对当前窗口生效。",
-        onSelectPath: () => {},
-        onOpenPanel: () => {},
-        onOpenProfile: () => {},
         onSkip: () => {},
       }),
     );
-    expect(busyOnboardingHtml).toContain('data-testid="onboarding-open-profile" disabled=""');
+    expect(busyOnboardingHtml).toContain('data-testid="onboarding-skip" disabled=""');
     expect(busyOnboardingHtml).toContain("无法保存引导状态，本次设置仅对当前窗口生效。");
     expect(busyOnboardingHtml).not.toMatch(FORBIDDEN_JARGON_RE);
   });
 
-  it("跳过引导后 shelf-onboarding 消失、标题与副标题恢复正常，不挡原表单与首本书", () => {
+  it("跳过引导后 shelf-onboarding 与首章引导卡消失、标题与副标题恢复正常，不挡原表单与首本书", () => {
     const emptySkipped = renderBookShelf({
       home: true,
       books: [],
-      onboarding: makeShelfOnboarding({ visible: false, selectedPath: "draft" }),
+      onboarding: makeShelfOnboarding({ visible: false, selectedPath: "discuss" }),
     });
     expect(emptySkipped).not.toContain('data-testid="shelf-onboarding"');
+    expect(emptySkipped).not.toContain('data-testid="first-start"');
+    expect(emptySkipped).not.toContain('data-testid="onboarding-path-discuss"');
     expect(emptySkipped).not.toContain('data-onboarding-highlight="true"');
+    expect(emptySkipped).toContain('class="shelf-welcome-grid" data-columns="2"');
     expect(emptySkipped).toContain("<h1>写下第一章</h1>");
-    expect(emptySkipped).toContain("<p>先选一个文件夹，再决定打开已有书或新建一本书。</p>");
+    expect(emptySkipped).toContain('class="btn btn-primary" data-testid="create-new-btn"');
+    expect(emptySkipped).toContain('data-testid="open-existing-btn"');
+    expect(emptySkipped).toContain('data-testid="shelf-path-toggle"');
     expect(emptySkipped).toContain('data-testid="book-dir-input"');
-    expect(emptySkipped).toContain('data-testid="create-new-btn"');
+    expect(emptySkipped).toContain('data-testid="shelf-reopen-guide"');
 
     const nineBooks = makeRecentBooks(9);
     const trialSkipped = renderBookShelf({
@@ -532,19 +550,145 @@ describe("书架三路径分流、高亮与不自动建书（shelfPathGuidance /
       onboarding: makeShelfOnboarding({ visible: false, selectedPath: "open" }),
     });
     expect(trialSkipped).not.toContain('data-testid="shelf-onboarding"');
+    expect(trialSkipped).not.toContain('data-testid="first-start"');
     expect(trialSkipped).not.toContain('data-onboarding-highlight="true"');
-    expect(trialSkipped).toContain("<h1>我的书架</h1>");
-    expect(trialSkipped).toContain("<p>打开一本书，接着上次的故事写。</p>");
+    expect(trialSkipped).toContain("<h1>继续你的创作</h1>");
+    expect(trialSkipped).toContain('data-testid="hero-inspiration-card"');
     expect(trialSkipped).toContain('data-testid="recent-books-list"');
     expect(trialSkipped).toContain(`data-book-dir="${nineBooks[0]!.bookDir}" data-featured="true"`);
     expect(trialSkipped).toContain('data-testid="open-existing-btn"');
     expect(trialSkipped).toContain('data-testid="create-new-btn"');
+    expect(trialSkipped).toContain('data-testid="shelf-reopen-guide"');
 
-    // 未传 onboarding（向后兼容既有调用方）时同样不渲染引导且保持原书架
+    // 未传 onboarding（向后兼容既有调用方）时同样不渲染引导且保留书架与灵感卡
     const omittedOnboarding = renderBookShelf({ home: true, books: nineBooks });
     expect(omittedOnboarding).not.toContain('data-testid="shelf-onboarding"');
-    expect(omittedOnboarding).toContain("<h1>我的书架</h1>");
+    expect(omittedOnboarding).not.toContain('data-testid="shelf-reopen-guide"');
+    expect(omittedOnboarding).toContain("<h1>继续你的创作</h1>");
     expect(omittedOnboarding).toContain('data-testid="recent-books-list"');
+  });
+
+  it("同名最近书保留可区分的上级目录路径，避免误开他本", () => {
+    const sameTitleBooks: readonly RecentBookRecord[] = [
+      {
+        bookDir: "/Users/author/projects/branch-alpha/novels/渡口",
+        title: "渡口",
+        lastOpenedAt: Date.UTC(2026, 11, 14, 12, 0, 0),
+      },
+      {
+        bookDir: "/Users/author/projects/branch-beta/novels/渡口",
+        title: "渡口",
+        lastOpenedAt: Date.UTC(2026, 11, 13, 12, 0, 0),
+      },
+    ];
+    const html = renderBookShelf({ home: true, books: sameTitleBooks });
+    expect(html).toContain("branch-alpha/novels/渡口");
+    expect(html).toContain("branch-beta/novels/渡口");
+  });
+
+  it("普通打开走空路径触发系统选择，且不把打开旧书的暂存路径误用于新建", () => {
+    const recentBooks = makeRecentBooks(2);
+
+    // 1) 空路径与纯空白路径统一规整为空串，触发系统目录选择
+    expect(resolveShelfOpenPath("")).toBe("");
+    expect(resolveShelfOpenPath("   \t  ")).toBe("");
+    expect(resolveShelfOpenPath("/tmp/my-book")).toBe("/tmp/my-book");
+
+    // 2) 最近书路径识别
+    expect(isRecentBookPath(recentBooks[0]!.bookDir, recentBooks)).toBe(true);
+    expect(isRecentBookPath(`  ${recentBooks[1]!.bookDir}  `, recentBooks)).toBe(true);
+    expect(isRecentBookPath("/tmp/brand-new-empty-dir", recentBooks)).toBe(false);
+    expect(isRecentBookPath("", recentBooks)).toBe(false);
+
+    // 3) 切书抽屉挂载或首页残留最近书路径且无报错时清零旧路径；报错或新目录保留不误清
+    expect(
+      shouldClearStaleDirectoryOnMount({
+        home: false,
+        directory: "/tmp/opened-book",
+        books: recentBooks,
+        hasError: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldClearStaleDirectoryOnMount({
+        home: false,
+        directory: "/tmp/rejected-new-book",
+        books: recentBooks,
+        hasError: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldClearStaleDirectoryOnMount({
+        home: true,
+        directory: recentBooks[0]!.bookDir,
+        books: recentBooks,
+        hasError: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldClearStaleDirectoryOnMount({
+        home: true,
+        directory: "/tmp/brand-new-empty-dir",
+        books: recentBooks,
+        hasError: false,
+      }),
+    ).toBe(false);
+
+    // 4) 折叠路径区默认收起，仅在已有手填路径、建书拒绝报错或最近架填书名/先聊想法时自动展开
+    expect(
+      shouldAutoExpandShelfPath({
+        recent: false,
+        directory: "",
+        title: "",
+        selectedPath: null,
+        error: null,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoExpandShelfPath({
+        recent: false,
+        directory: "",
+        title: "无最近架书名在卡片内不触发路径展开",
+        selectedPath: "discuss",
+        error: null,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoExpandShelfPath({
+        recent: false,
+        directory: "/tmp/custom-dir",
+        title: "",
+        selectedPath: null,
+        error: null,
+      }),
+    ).toBe(true);
+    expect(
+      shouldAutoExpandShelfPath({
+        recent: false,
+        directory: "",
+        title: "",
+        selectedPath: null,
+        error: { summary: "所选文件夹已有其他文件", entries: ["a.md"] },
+      }),
+    ).toBe(true);
+    expect(
+      shouldAutoExpandShelfPath({
+        recent: true,
+        directory: "",
+        title: "新书草稿",
+        selectedPath: null,
+        error: null,
+      }),
+    ).toBe(true);
+    expect(
+      shouldAutoExpandShelfPath({
+        recent: true,
+        directory: "",
+        title: "",
+        selectedPath: "discuss",
+        error: null,
+      }),
+    ).toBe(true);
   });
 });
 

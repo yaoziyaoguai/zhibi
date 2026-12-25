@@ -15,8 +15,8 @@ export interface ShelfOnboardingProps {
   readonly hasConfiguredProfile: boolean;
   readonly busy?: boolean;
   readonly notice?: string;
-  readonly onSelectPath: (path: OnboardingPath | null) => void;
-  readonly onOpenPanel: () => void;
+  readonly onSelectPath?: (path: OnboardingPath | null) => void;
+  readonly onOpenPanel?: () => void;
   readonly onOpenProfile?: () => void;
   readonly onSkip: () => void;
 }
@@ -85,9 +85,6 @@ export function ShelfOnboarding({
   hasConfiguredProfile,
   busy = false,
   notice,
-  onSelectPath,
-  onOpenPanel,
-  onOpenProfile,
   onSkip,
 }: ShelfOnboardingProps) {
   const guidance = shelfPathGuidance(selectedPath, {
@@ -96,17 +93,6 @@ export function ShelfOnboarding({
     hasConfiguredProfile,
   });
 
-  const paths: ReadonlyArray<{
-    readonly id: OnboardingPath;
-    readonly icon: "quill" | "chat" | "book";
-    readonly title: string;
-    readonly desc: string;
-  }> = [
-    { id: "draft", icon: "quill", title: "写第一章", desc: "直接动笔，或让 AI 起草" },
-    { id: "discuss", icon: "chat", title: "先聊想法", desc: "一起找方向，试两种写法" },
-    { id: "open", icon: "book", title: "打开已有书", desc: hasRecentBooks ? "回到上次写作的地方" : "从本机文件夹接着写" },
-  ];
-
   return (
     <section
       className="shelf-onboarding"
@@ -114,67 +100,19 @@ export function ShelfOnboarding({
       data-selected-path={selectedPath ?? "none"}
       aria-label="新手起步引导"
     >
-      <div className="shelf-onboarding-paths" role="group" aria-label="起步路径">
-        {paths.map((item) => {
-          const pressed = selectedPath === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              className="shelf-onboarding-path"
-              data-path={item.id}
-              data-testid={`onboarding-path-${item.id}`}
-              aria-pressed={pressed}
-              disabled={busy}
-              onClick={() => onSelectPath(pressed ? null : item.id)}
-            >
-              <span className="shelf-onboarding-path-icon" aria-hidden="true">
-                <InkIcon name={item.icon} size={17} />
-              </span>
-              <span className="shelf-onboarding-path-copy">
-                <span className="shelf-onboarding-path-title">{item.title}</span>
-                <span className="shelf-onboarding-path-desc">{item.desc}</span>
-              </span>
-              <InkIcon name={pressed ? "check" : "right"} size={16} />
-            </button>
-          );
-        })}
-      </div>
-
       <div className="shelf-onboarding-bar">
         <span className="shelf-onboarding-status">
-          {!hasConfiguredProfile ? (
-            <>
-              <span>自己写不用配模型。想让 AI 一起写？</span>
-              <button
-                type="button"
-                className="onboarding-inline-action"
-                data-testid="onboarding-open-profile"
-                disabled={busy}
-                onClick={() => onOpenProfile?.()}
-              >
-                <InkIcon name="tune" size={13} />
-                配置模型档案
-              </button>
-            </>
-          ) : (
-            <span>正式稿保存在本机文件夹，随时可自己写或让 AI 帮忙。</span>
-          )}
+          {!hasConfiguredProfile
+            ? "自己写不用配模型，需要 AI 一起写时可在顶部「模型档案」设置。"
+            : "正式稿保存在本机文件夹，随时可自己写或让 AI 帮忙。"}
         </span>
 
         <span className="shelf-onboarding-bar-actions">
           <button
             type="button"
-            className="onboarding-link-btn"
-            data-testid="onboarding-open-panel"
-            onClick={onOpenPanel}
-          >
-            三步了解执笔
-          </button>
-          <button
-            type="button"
             className="onboarding-link-btn onboarding-link-muted"
             data-testid="onboarding-skip"
+            disabled={busy}
             onClick={onSkip}
           >
             跳过引导

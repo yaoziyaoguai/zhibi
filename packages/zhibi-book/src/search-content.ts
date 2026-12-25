@@ -3,9 +3,15 @@ import type { BookEntitySummary, BookQuoteHit } from "./types.js";
 
 const words = new Intl.Segmenter("zh-Hans", { granularity: "word" });
 const SENTENCE_BOUNDARY = /[\n。！？!?；;]/u;
+const PRIVATE_NOTE_LINE_MASK = /^[ \t]*%%[^\r\n]*/gmu;
 const CONTEXT_U16 = 24;
 const FRAGMENT_U16 = 1024;
 export const MAX_BOOK_TEXT_QUERY_U16 = 1024;
+
+/** 将独占一行的 %% 私密批注等长替换为空格，阻止进入索引与实体提及且保持 UTF-16 偏移不变。 */
+export function maskPrivateNoteLines(body: string): string {
+  return body.replace(PRIVATE_NOTE_LINE_MASK, (line) => " ".repeat(line.length));
+}
 
 interface TextSpan {
   readonly from: number;
@@ -69,12 +75,13 @@ export function wordBoundaries(text: string): ReadonlySet<number> {
 
 export function locateMentions(body: string, lexicon: MentionLexicon): ReadonlyArray<Mention> {
   if (lexicon.byInitial.size === 0) return [];
-  const boundaries = wordBoundaries(body);
+  const masked = maskPrivateNoteLines(body);
+  const boundaries = wordBoundaries(masked);
   const matches: Mention[] = [];
   for (const from of boundaries) {
-    const terms = lexicon.byInitial.get(body.charAt(from));
+    const terms = lexicon.byInitial.get(masked.charAt(from));
     if (terms === undefined) continue;
-    const term = terms.find(({ text }) => body.startsWith(text, from) && boundaries.has(from + text.length));
+    const term = terms.find(({ text }) => masked.startsWith(text, from) && boundaries.has(from + text.length));
     if (term === undefined) continue;
     const to = from + term.text.length;
     const previous = matches.at(-1);
@@ -115,10 +122,11 @@ function literalTokens(text: string): string {
 }
 
 export function* indexFragments(body: string): Generator<TextSpan & { words: string; literal: string }> {
-  for (let from = 0; from < body.length;) {
-    const next = codePointBoundary(body, Math.min(body.length, from + FRAGMENT_U16), 1);
-    const to = codePointBoundary(body, Math.min(body.length, next + MAX_BOOK_TEXT_QUERY_U16 - 1), 1);
-    const fragment = body.slice(from, to);
+  const masked = maskPrivateNoteLines(body);
+  for (let from = 0; from < masked.length;) {
+    const next = codePointBoundary(masked, Math.min(masked.length, from + FRAGMENT_U16), 1);
+    const to = codePointBoundary(masked, Math.min(masked.length, next + MAX_BOOK_TEXT_QUERY_U16 - 1), 1);
+    const fragment = masked.slice(from, to);
     yield { from, to, words: segmentedWords(fragment), literal: literalTokens(fragment) };
     from = next;
   }

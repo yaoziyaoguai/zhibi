@@ -1,9 +1,13 @@
+import type { BookPovSpec } from "@zhibi/book";
 import {
-  compare, isSingleObservation, onChapter, orderedChapter, overlaps, quoteAt, sameKnownViewer, sceneAt, scenesAt,
+  compare, isSingleObservation, observationRanges, onChapter, orderedChapter, overlaps, quoteAt, sameKnownViewer, sceneAt, scenesAt,
   sentenceRanges, slice, validRange, within, type ChapterLocation,
 } from "./locations.js";
-import { partitionSelection, protectedFragment, protectedRange, protectedText, type visibility } from "./visibility.js";
-import { isObservableAction } from "./observations.js";
+import {
+  normalized, overlapBlocked, partitionSelection, protectedFragment, protectedRange, protectedText,
+  stripPrivateNoteLines, toolLiteralBlocked, toolTokens, type visibility,
+} from "./visibility.js";
+import { hasForeignExclusivePerception, isCardlessContinuableStatement, isObservableAction } from "./observations.js";
 import type {
   CandidateOrigin, CompileInput, NarrativeDiagnostic, NarrativeQuoteSource, QuoteEvidence, TaskObject, TextRange,
 } from "./types.js";
@@ -43,6 +47,33 @@ function chapterIssue(view: View, chapter: ChapterLocation, range: TextRange): N
   return protectedText(view.protection, slice(document.body, range));
 }
 
+/** 候选取材和查据参数共用场景准入。仅在调用者核对过原文、范围与时点后使用。 */
+function observationCheck(input: CompileInput, view: View) {
+  const targetPov = view.location.pov;
+  const knownEntities = new Set(input.snapshot.entities.map((item) => item.id));
+  const isKnownCharacter = (spec: BookPovSpec | null): boolean =>
+    spec !== null && spec.mode !== "omniscient" && spec.entity !== undefined && knownEntities.has(spec.entity);
+  const viewer = targetPov?.entity === undefined ? undefined : input.snapshot.entities.find((item) => item.id === targetPov.entity);
+  const entityNames = viewer?.name === undefined ? [] : [viewer.name, ...(viewer.aliases ?? [])].filter((name) =>
+    !input.snapshot.entities.some((other) => other !== viewer && (other.name === name || other.aliases?.includes(name))));
+  return (quote: string, sourcePov: BookPovSpec | null, restricted: boolean): boolean => {
+    const limitedSource = sourcePov !== null && sourcePov.mode !== "omniscient";
+    if (!restricted && targetPov?.mode === "omniscient") {
+      // 缺少人物档案的旧书仍只能自动带入能独立核实的外部叙述。
+      return !limitedSource || isKnownCharacter(sourcePov) || isCardlessContinuableStatement(quote);
+    }
+    if (!restricted && sourcePov?.mode === "omniscient" && targetPov === null) return true;
+    if (limitedSource) {
+      // 章头或段内声明已经划分视角，删除人物卡不等于公开那场戏。
+      if (!sameKnownViewer(sourcePov, view.location.pov)) return false;
+      const names = sourcePov.mode === "first_person" ? [...entityNames, "我"] : entityNames;
+      return !hasForeignExclusivePerception(quote, names);
+    }
+    if (sourcePov === null && targetPov === null && !restricted) return isCardlessContinuableStatement(quote);
+    return isObservableAction(quote, { names: entityNames, limited: true });
+  };
+}
+
 export function permittedEvidence(input: CompileInput, view: View, blind: boolean): readonly QuoteEvidence[] {
   const approved: QuoteEvidence[] = [];
   if (!blind) {
@@ -54,22 +85,21 @@ export function permittedEvidence(input: CompileInput, view: View, blind: boolea
     }
   }
   if (input.observations === undefined || input.target.kind === "discussion") return approved;
-  const pov = view.location.pov;
-  const viewer = pov?.entity === undefined ? undefined : input.snapshot.entities.find((item) => item.id === pov.entity);
-  const names = viewer?.name === undefined ? [] : [viewer.name, ...(viewer.aliases ?? [])].filter((name) =>
-    !input.snapshot.entities.some((other) => other !== viewer && (other.name === name || other.aliases?.includes(name))));
+  const infer = observationCheck(input, view);
   for (const observation of input.observations) {
     const { evidence, audience } = observation;
     if (!currentEvidence(view, evidence)) continue;
     const chapter = orderedChapter(view.book, evidence.ref.chapter)!;
     if (!isSingleObservation(chapter.document.body, evidence.range)) continue;
     if (chapterIssue(view, chapter, evidence.range) !== undefined) continue;
+    const scenes = scenesAt(view.book, chapter)!;
+    const sourcePov = sceneAt(scenes, evidence.range.fromU16).pov;
     if (audience === "scene") {
-      const scenes = scenesAt(view.book, chapter)!;
-      if (!sameKnownViewer(sceneAt(scenes, evidence.range.fromU16).pov, view.location.pov)) continue;
+      if (!sameKnownViewer(sourcePov, view.location.pov)) continue;
     } else if (audience === "inferred") {
-      const limited = observation.restricted || (pov !== null && pov.mode !== "omniscient");
-      if (!isObservableAction(evidence.ref.quote, { names, limited })) continue;
+      if (!infer(evidence.ref.quote, sourcePov, observation.restricted)) {
+        continue;
+      }
     }
     approved.push(evidence);
   }
@@ -101,22 +131,35 @@ function operationIssue(input: CompileInput, view: View, origin: CandidateOrigin
       (target.kind === "chapter" && (range.fromU16 !== 0 || range.toU16 !== chapter.document.body.length))) {
     return { code: "target-unavailable", ...at };
   }
-  const partition = partitionSelection(view.book, input.snapshot, { ...range, chapterId });
+  const allowMaskedNotes = input.intent === "review";
+  const partition = partitionSelection(view.book, input.snapshot, { ...range, chapterId }, { allowMaskedNotes });
   if (partition.kind === "blocked") return partition.diagnostics[0]!;
   if (partition.segments.length > 1) return { code: "selection-crosses-boundary", ...at };
-  return protectedRange(view.protection, chapterId, range);
+  return protectedRange(view.protection, chapterId, range, { ignorePrivateNotes: allowMaskedNotes });
 }
 
 export function objectIssue(input: CompileInput, view: View, approved: readonly QuoteEvidence[], object: TaskObject): NarrativeDiagnostic | undefined {
   const { range, text } = object;
   if (object.kind === "chapter") {
     const issue = operationIssue(input, view, object, text);
-    return issue === undefined ? protectedFragment(view.protection, text) : issue;
+    if (issue !== undefined) return issue;
+    if (input.intent === "review") {
+      const effectiveText = stripPrivateNoteLines(text);
+      if (effectiveText.trim().length === 0) return { code: "locked-material", chapterId: object.chapterId, range };
+      return protectedFragment(view.protection, effectiveText);
+    }
+    return protectedFragment(view.protection, text);
   }
   if (!validRange(object.body, range) || slice(object.body, range) !== text) return { code: "invalid-range", range };
   if (object.origin !== undefined) {
     const issue = operationIssue(input, view, object.origin);
     if (issue !== undefined) return issue;
+  }
+  if (input.intent === "review") {
+    const effectiveText = stripPrivateNoteLines(text);
+    if (effectiveText.trim().length === 0) return { code: "locked-material", range };
+    const candidate = effectiveText === text ? object : { ...object, text: effectiveText };
+    return rawSourceIssue(view, approved, effectiveText, candidate);
   }
   return rawSourceIssue(view, approved, text, input.intent === "discuss" ? undefined : object);
 }
@@ -136,9 +179,14 @@ export function rawSourceIssue(
   text: string,
   candidate?: Extract<TaskObject, { kind: "candidate" }>,
 ): NarrativeDiagnostic | undefined {
+  return protectedFragment(view.protection, text) ?? quotedSentenceIssue(view, approved, text, candidate);
+}
+
+function quotedSentenceIssue(
+  view: View, approved: readonly QuoteEvidence[], text: string,
+  candidate?: Extract<TaskObject, { kind: "candidate" }>,
+): NarrativeDiagnostic | undefined {
   const origin = candidate?.origin;
-  const lock = protectedFragment(view.protection, text);
-  if (lock !== undefined) return lock;
   for (const chapter of view.book.orderedEntries) {
     const { body, id } = chapter.document;
     for (const range of sentenceRanges(body)) {
@@ -155,4 +203,58 @@ export function rawSourceIssue(
       return issue === undefined ? { code: "unverified-visibility", chapterId: id, range } : issue;
     }
   }
+}
+
+/** 在发送查据历史前核对回显内容，不以命中本身作为知情证据。缓存只在这次编译内有效。 */
+export function toolScreen(input: CompileInput, view: View, approved: readonly QuoteEvidence[], visible: readonly string[]) {
+  if (!input.turns?.length) return () => false;
+  const keys = [...visible, ...approved.map(({ ref }) => ref.quote)].map(normalized);
+  const grounded = (term: string) => keys.some((text) => text.includes(term));
+  const infer = observationCheck(input, view);
+  const restricted = input.observations?.some((item) => item.audience === "inferred" && item.restricted) ?? false;
+  const checked = new Map<string, boolean>();
+  const normalizedChapters = new Map<ChapterLocation, string>();
+  function bodyKey(chapter: ChapterLocation): string {
+    let value = normalizedChapters.get(chapter);
+    if (value === undefined) {
+      value = normalized(chapter.document.body);
+      normalizedChapters.set(chapter, value);
+    }
+    return value;
+  }
+
+  // 预检时工具命中尚未返回。仅当普通词也出现在私密备注里，才查找独立的可见出处。
+  function publicTerm(term: string): boolean {
+    if (grounded(term)) return true;
+    if (input.target.kind === "discussion" || input.omit?.some((id) => id.startsWith("source:")) || !term) return false;
+    const prior = checked.get(term);
+    if (prior !== undefined) return prior;
+    const found = view.book.orderedEntries.some((chapter) => {
+      if (!chapter.ordered || !bodyKey(chapter).includes(term)) return false;
+      const scenes = scenesAt(view.book, chapter);
+      if (scenes === null) return false;
+      for (const unit of observationRanges(chapter.document.body)) {
+        const quote = slice(chapter.document.body, unit);
+        if (normalized(quote).includes(term) && isCardlessContinuableStatement(quote) && chapterIssue(view, chapter, unit) === undefined &&
+            infer(quote, sceneAt(scenes, unit.fromU16).pov, restricted)) return true;
+      }
+      return false;
+    });
+    checked.set(term, found);
+    return found;
+  }
+
+  return (query: string, id: string): boolean => {
+    if (rawSourceIssue(view, approved, id) || quotedSentenceIssue(view, approved, query)) return false;
+    const key = normalized(query);
+    if (toolLiteralBlocked(view.protection, query, publicTerm)) return false;
+    const tokens = toolTokens(id);
+    if (tokens.some((token) => [...view.protection.literals.keys()].some((text) => text.includes(token)))) return false;
+    const checkLong = key.length >= 4 && !grounded(key);
+    if (!checkLong && !tokens.length) return true;
+    return !view.book.orderedEntries.some((chapter) => {
+      const body = bodyKey(chapter);
+      return tokens.some((token) => body.includes(token)) || (checkLong && overlapBlocked(key, body, publicTerm));
+    });
+  };
 }

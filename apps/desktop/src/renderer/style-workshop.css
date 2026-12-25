@@ -1,0 +1,212 @@
+.style-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: color-mix(in srgb, var(--bg-canvas) 72%, transparent);
+  backdrop-filter: blur(10px);
+}
+
+.style-modal-card {
+  width: min(700px, 100%);
+  max-height: min(88vh, 760px);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 22px 24px;
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--line-bezel);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-popover);
+  color: var(--ink-1);
+}
+
+.style-modal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.style-modal-head h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--type-xl);
+  font-weight: 700;
+}
+
+.style-modal-head p {
+  margin: 4px 0 0;
+  font-size: var(--type-xs);
+  color: var(--ink-3);
+}
+
+.style-modal-body {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-right: 4px;
+}
+
+.style-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.style-result-section {
+  padding-top: 12px;
+  border-top: 1px solid var(--line-hair);
+}
+
+.style-section-label {
+  font-size: var(--type-xs);
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.style-muted {
+  margin: 0;
+  font-size: var(--type-xs);
+  color: var(--ink-3);
+}
+
+.style-chapter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.style-pick-chip {
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line-hair);
+  background: var(--surface-subtle);
+  color: var(--ink-2);
+  font-size: var(--type-xs);
+  cursor: pointer;
+}
+
+.style-pick-chip[data-active="true"] {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.style-paste-input {
+  width: 100%;
+  resize: vertical;
+  font-family: var(--font-prose-serif);
+  font-size: var(--type-sm);
+}
+
+.style-extract-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.style-metric-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.style-metric-chips span {
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  background: var(--reference-soft);
+  color: var(--reference);
+  font-size: var(--type-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.style-name-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--type-xs);
+  color: var(--ink-2);
+}
+
+.style-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.style-tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.style-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px 3px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line-hair);
+  background: var(--surface-subtle);
+  color: var(--ink-1);
+  font-size: var(--type-xs);
+}
+
+.style-tag-warn {
+  border-color: color-mix(in srgb, var(--warn) 30%, var(--line-hair));
+  background: color-mix(in srgb, var(--warn) 8%, transparent);
+}
+
+.style-tag button {
+  min-width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.style-add-row {
+  display: flex;
+  gap: 8px;
+}
+
+.style-add-row .input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  min-height: 30px;
+  font-size: var(--type-xs);
+}
+
+.style-example-quote {
+  margin: 0;
+  padding: 8px 12px;
+  border-left: 2px solid var(--reference);
+  border-radius: 0 8px 8px 0;
+  background: var(--reference-soft);
+  color: var(--ink-2);
+  font-family: var(--font-prose-serif);
+  font-size: var(--type-sm);
+  line-height: 1.65;
+}
+
+.style-modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-hair);
+}

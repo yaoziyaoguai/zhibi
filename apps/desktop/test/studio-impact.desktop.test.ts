@@ -33,6 +33,7 @@ function prepareBook(book: string) {
 }
 
 async function inspect(app: DesktopHarness, choice: string, proposal = "") {
+  await clickWindow(app, "nav-threads");
   await clickWindow(app, "studio-impact");
   await selectOption(app, "impact-source", choice);
   if (choice === "") await app.setInputValue("impact-term", "鱼符");

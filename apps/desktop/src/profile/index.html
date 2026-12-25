@@ -15,8 +15,8 @@
     <div class="profile-shell">
       <header class="profile-header">
         <div class="header-copy">
-          <h1>模型档案</h1>
-          <p class="header-subtitle">为不同模型取便于辨认的名字，随时停用或恢复。</p>
+          <h1>AI 模型设置</h1>
+          <p class="header-subtitle">连接你的模型 API（支持 OpenAI、Claude、DeepSeek 等兼容网关），随时切换或停用。</p>
         </div>
         <div class="trust-badge" title="密钥仅通过系统安全凭据库在本机加密，保存档案不触发任何网络连接">
           <svg class="trust-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
@@ -99,8 +99,8 @@
                 <label class="field-label" for="profile-kind">模型服务</label>
                 <select id="profile-kind">
                   <option value="openai">OpenAI</option>
-                  <option value="anthropic">Anthropic</option>
-                  <option value="compatible">OpenAI 兼容网关</option>
+                  <option value="anthropic">Anthropic (Claude)</option>
+                  <option value="compatible">OpenAI 兼容网关（DeepSeek / OpenRouter 等）</option>
                 </select>
               </div>
 
@@ -119,16 +119,37 @@
               </div>
 
               <div class="field">
-                <label class="field-label" for="profile-model">模型 ID</label>
+                <label class="field-label" for="profile-model">
+                  <span>模型 ID</span>
+                  <span class="field-optional">点选参考或自由输入</span>
+                </label>
                 <input
                   id="profile-model"
                   type="text"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-expanded="true"
+                  aria-controls="profile-model-suggestions"
+                  aria-describedby="profile-model-hint"
                   spellcheck="false"
                   autocapitalize="off"
                   maxlength="256"
-                  placeholder="例如：gpt-4.1 / claude-sonnet-4-5"
+                  placeholder="例如：gpt-4.1，或直接输入其他 OpenAI 模型 ID"
                   required
                 />
+                <div
+                  id="profile-model-suggestions"
+                  class="model-suggestions"
+                  data-testid="profile-model-suggestions"
+                  role="listbox"
+                  aria-label="常用模型 ID 参考"
+                ></div>
+                <p
+                  id="profile-model-hint"
+                  class="field-hint"
+                  data-testid="profile-model-hint"
+                  data-tone="hint"
+                ></p>
               </div>
 
               <div id="profile-reasoning-row" class="field" hidden>
@@ -155,18 +176,29 @@
                 />
               </div>
 
-              <details class="limits-disclosure">
-                <summary>令牌上限</summary>
+              <details class="limits-disclosure" data-testid="profile-limits-disclosure">
+                <summary data-testid="profile-limits-toggle">
+                  <span>令牌上限</span>
+                  <span id="profile-limits-summary" class="limits-summary" data-testid="profile-limits-summary">
+                    128,000 / 4,096
+                  </span>
+                </summary>
                 <div class="limits">
                   <label class="field-label-stack" for="profile-context-window">
                     <span>上下文</span>
-                    <input id="profile-context-window" type="number" min="2" step="1" value="32000" required />
+                    <input id="profile-context-window" type="number" min="2" step="1" value="128000" required />
                   </label>
                   <label class="field-label-stack" for="profile-max-output-tokens">
                     <span>单次输出（含推理）</span>
                     <input id="profile-max-output-tokens" type="number" min="1" step="1" value="4096" required />
                   </label>
                 </div>
+                <p
+                  id="profile-limits-hint"
+                  class="field-hint limits-hint"
+                  data-testid="profile-limits-hint"
+                  data-tone="hint"
+                ></p>
               </details>
 
               <p id="profile-status" role="status" aria-live="polite"></p>

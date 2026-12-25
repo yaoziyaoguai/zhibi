@@ -1,11 +1,18 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { CreateBookRejection } from "@zhibi/book/client";
 import type { RecentBookRecord } from "../shared/shell-contract.js";
 import { InkIcon } from "./InkIcon.js";
 import { ShelfOnboarding } from "./OnboardingGuide.js";
-import { shelfPathGuidance, type OnboardingPath } from "./onboarding-state.js";
+import {
+  HERO_INSPIRATION_PRESETS,
+  shelfPathGuidance,
+  type OnboardingEntryIntent,
+  type OnboardingPath,
+} from "./onboarding-state.js";
 import "./bookshelf.css";
-import { FirstChapterStart, type FirstChapterStartStep } from "./FirstChapterStart.js";
+import { FIRST_IDEA_MAX_LENGTH, FirstChapterStart, type FirstChapterStartStep } from "./FirstChapterStart.js";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 export interface ShelfErrorDetail {
   readonly summary: string;
@@ -83,6 +90,45 @@ export function formatNewBookTargetHint(directory: string, title: string): NewBo
   };
 }
 
+export function isRecentBookPath(directory: string, books: readonly RecentBookRecord[]): boolean {
+  const trimmed = directory.trim();
+  return trimmed.length > 0 && books.some((book) => book.bookDir === trimmed);
+}
+
+export function resolveShelfOpenPath(directory: string): string {
+  return directory.trim().length > 0 ? directory : "";
+}
+
+// 切书抽屉打开或重回书架时，不把先前打开旧书遗留的目录带进下一次新建。
+export function shouldClearStaleDirectoryOnMount(input: {
+  readonly home: boolean;
+  readonly directory: string;
+  readonly books: readonly RecentBookRecord[];
+  readonly hasError: boolean;
+}): boolean {
+  if (input.hasError || input.directory.trim().length === 0) return false;
+  if (!input.home) return true;
+  return isRecentBookPath(input.directory, input.books);
+}
+
+export function shouldAutoExpandShelfPath(input: {
+  readonly recent: boolean;
+  readonly directory: string;
+  readonly title: string;
+  readonly selectedPath: OnboardingPath | null;
+  readonly error: string | ShelfErrorDetail | null;
+}): boolean {
+  if (input.directory.trim().length > 0) return true;
+  if (input.error !== null && typeof input.error !== "string") return true;
+  if (
+    input.recent &&
+    (input.title.trim().length > 0 || input.selectedPath === "discuss" || input.selectedPath === "draft")
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export interface ShelfOnboardingConfig {
   readonly visible: boolean;
   readonly selectedPath: OnboardingPath | null;
@@ -128,105 +174,12 @@ export interface ShelfProps {
   onOpen: (path: string) => void;
   onCreate: () => void;
   readonly onGuidedCreate?: (idea: string) => void;
+  readonly onHeroCreate?: (idea: string, intent: OnboardingEntryIntent) => void;
+  readonly onImportManuscript?: () => void;
   readonly guidedOpen?: boolean;
   readonly onGuidedOpenChange?: (open: boolean) => void;
   onDismiss: () => void;
   onboarding?: ShelfOnboardingConfig;
-}
-
-export function Landscape() {
-  const id = useId();
-  return <svg className="shelf-landscape" viewBox="0 0 680 180" preserveAspectRatio="xMaxYMax meet" fill="none" aria-hidden="true">
-    <defs>
-      <radialGradient id={`${id}-halo`} cx="50%" cy="50%" r="50%">
-        <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.28" />
-        <stop offset="48%" stopColor="var(--accent)" stopOpacity="0.09" />
-        <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
-      </radialGradient>
-      <linearGradient id={`${id}-sun`} x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.86" />
-        <stop offset="72%" stopColor="var(--accent)" stopOpacity="0.68" />
-        <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.32" />
-      </linearGradient>
-      <linearGradient id={`${id}-r0`} x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stopColor="var(--ridge-0)" stopOpacity="0.86" />
-        <stop offset="72%" stopColor="var(--ridge-0)" stopOpacity="0.48" />
-        <stop offset="100%" stopColor="var(--ridge-0)" stopOpacity="0.08" />
-      </linearGradient>
-      <radialGradient id={`${id}-mist`} cx="50%" cy="50%" r="50%">
-        <stop offset="0%" stopColor="var(--landscape-paper, var(--bg-stage))" stopOpacity="0.58" />
-        <stop offset="65%" stopColor="var(--landscape-paper, var(--bg-stage))" stopOpacity="0.18" />
-        <stop offset="100%" stopColor="var(--landscape-paper, var(--bg-stage))" stopOpacity="0" />
-      </radialGradient>
-      <linearGradient id={`${id}-r1`} x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stopColor="var(--ridge-1)" stopOpacity="0.94" />
-        <stop offset="76%" stopColor="var(--ridge-1)" stopOpacity="0.62" />
-        <stop offset="100%" stopColor="var(--ridge-1)" stopOpacity="0.18" />
-      </linearGradient>
-      <linearGradient id={`${id}-r2`} x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stopColor="var(--ridge-2)" stopOpacity="0.96" />
-        <stop offset="82%" stopColor="var(--ridge-2)" stopOpacity="0.72" />
-        <stop offset="100%" stopColor="var(--ridge-2)" stopOpacity="0.34" />
-      </linearGradient>
-      <linearGradient id={`${id}-water`} x1="0" y1="0" x2="1" y2="0">
-        <stop offset="0%" stopColor="var(--accent)" stopOpacity="0" />
-        <stop offset="32%" stopColor="var(--accent)" stopOpacity="0.18" />
-        <stop offset="56%" stopColor="var(--accent)" stopOpacity="0.44" />
-        <stop offset="78%" stopColor="var(--accent)" stopOpacity="0.2" />
-        <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
-      </linearGradient>
-    </defs>
-
-    <g className="landscape-sun">
-      <circle cx="436" cy="64" r="66" fill={`url(#${id}-halo)`} />
-      <circle cx="436" cy="64" r="33" fill="var(--accent)" opacity="0.14" />
-      <circle cx="436" cy="64" r="23" fill={`url(#${id}-sun)`} />
-    </g>
-
-    <g className="landscape-ridges">
-      <path fill={`url(#${id}-r0)`}
-        d="M0 156C58 152 104 140 152 126C192 114 224 98 262 100C298 102 326 120 364 115C402 110 432 82 470 84C502 86 526 102 556 89C588 75 616 52 648 54C662 55 672 60 680 65V180H0Z" />
-      <ellipse cx="476" cy="116" rx="188" ry="22" fill={`url(#${id}-mist)`} />
-      <path fill={`url(#${id}-r1)`}
-        d="M0 164C70 159 128 147 186 132C228 121 260 112 296 118C334 124 364 136 406 127C448 118 480 95 520 97C552 99 576 111 606 94C632 79 656 71 680 76V180H0Z" />
-      <path d="M406 127C448 118 480 95 520 97C552 99 576 111 606 94C632 79 656 71 680 76"
-        stroke="var(--accent)" strokeWidth="0.85" strokeLinecap="round" opacity="0.26" />
-      <path fill={`url(#${id}-r2)`}
-        d="M0 170C58 166 116 157 170 149C214 142 256 140 298 146C340 152 384 156 434 149C482 142 526 128 574 122C614 117 650 102 680 96V180H0Z" />
-      <path d="M124 162Q350 157 596 160" stroke={`url(#${id}-water)`} strokeWidth="6" strokeLinecap="round" opacity="0.44" />
-    </g>
-
-    <g className="landscape-craft" stroke="var(--accent)" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M396 153h72" strokeWidth="1.15" opacity="0.54" />
-      <path d="M412 158h44" strokeWidth="1" opacity="0.44" />
-      <path d="M422 163h26" strokeWidth="0.9" opacity="0.34" />
-      <path d="M184 164h92m18 0h54m120 0h68" strokeWidth="1" opacity="0.34" />
-      <path d="M228 170h164m16 0h86m22 0h50" strokeWidth="0.95" opacity="0.28" />
-      <path d="M146 157h66m286-1h56" strokeWidth="0.9" opacity="0.24" />
-
-      <path d="M353 125C343 132 340 140 342 147.5H352.5Z" fill="var(--accent)" stroke="none" opacity="0.22" />
-      <path d="M354.5 131.5C360.5 136 362.5 142 361.5 147.5H354Z" fill="var(--accent)" stroke="none" opacity="0.14" />
-      <path d="M326 150.5C340 155.8 364 155.8 379 149.8C370.5 152.6 342 153.2 326 150.5Z" fill="var(--accent)" stroke="none" opacity="0.84" />
-      <path d="M353.2 150.5V123.5" strokeWidth="1.2" opacity="0.86" />
-      <path d="M353 125C343 132 340 140 342 147.5H353" strokeWidth="1.15" opacity="0.82" />
-      <path d="M354.5 131.5C360.5 136 362.5 142 361.5 147.5H354" strokeWidth="1" opacity="0.72" />
-      <path d="M326 150.5C341 155.5 364 155.5 379 149.8" strokeWidth="1.25" opacity="0.88" />
-      <path d="M333 157Q353 158.6 374 156.6" strokeWidth="0.95" opacity="0.46" />
-
-      <path d="M282 58q6-4.5 12 2q4.5-8.5 13-9.5" strokeWidth="1.25" opacity="0.68" />
-      <path d="M316 41q5-3.5 9.5 1.5q4-6 11-7" strokeWidth="1.1" opacity="0.56" />
-      <path d="M250 69q4.5-3.5 8.5 1q3.5-5.5 9.5-6.5" strokeWidth="1" opacity="0.46" />
-      <path d="M344 52q3.5-2.5 6.5 1q2.5-4 7.5-4.5" strokeWidth="0.9" opacity="0.38" />
-    </g>
-
-    <g className="landscape-seal">
-      <rect className="landscape-seal-mark" x="560" y="18" width="18" height="18" rx="2.4" />
-      <rect className="landscape-seal-frame" x="561.7" y="19.7" width="14.6" height="14.6" rx="1.4" strokeWidth="0.65" />
-      <path className="landscape-seal-glyph"
-        d="M563.6 24.6h4m-2-2.6v10.2m-2-2.8 4-1.6m3.4-5.8v6.8c0 2-.9 3-2.2 3.6m.4-7.8h4.2v6.2c0 1.1.5 1.4 1.2 1.4m-4.9-4.7 2.4 1.5"
-        strokeWidth="1.2" strokeLinecap="square" strokeLinejoin="round" />
-    </g>
-  </svg>;
 }
 
 const openedDate = new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric" });
@@ -245,23 +198,47 @@ function compactPath(
   maxUnits: number,
 ): readonly [string, string] {
   if (visualUnits(dir) <= maxUnits) return ["", dir];
-  const starts = Array.from(dir.matchAll(/[\\/](?=[^\\/])/g), match => match.index);
+  const starts = Array.from(dir.matchAll(/[\\/](?=[^\\/])/g), (match) => match.index);
   let index = starts.length - 2;
   if (!sameTitle && visualUnits(dir.slice(starts[index] ?? 0)) > maxUnits) index++;
   for (; index >= 0; index--) {
     const start = starts[index]!;
     const tail = dir.slice(start);
-    if (!allDirs.some(other => other !== dir && other.endsWith(tail))) return [dir.slice(0, start), tail];
+    if (!allDirs.some((other) => other !== dir && other.endsWith(tail))) return [dir.slice(0, start), tail];
   }
   return ["", dir];
 }
 
-export function BookShelf({ home, books, busy, error, directory, title, onDirectory, onTitle, onPick, onOpen, onCreate, onGuidedCreate, guidedOpen, onGuidedOpenChange, onDismiss, onboarding }: ShelfProps) {
+export function BookShelf({
+  home,
+  books,
+  busy,
+  error,
+  directory,
+  title,
+  onDirectory,
+  onTitle,
+  onPick,
+  onOpen,
+  onCreate,
+  onGuidedCreate,
+  onHeroCreate,
+  onImportManuscript,
+  guidedOpen,
+  onGuidedOpenChange,
+  onDismiss,
+  onboarding,
+}: ShelfProps) {
   const pathInput = useRef<HTMLInputElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const createNewBtnRef = useRef<HTMLButtonElement>(null);
-  const firstRecentBtn = useRef<HTMLButtonElement>(null);
   const firstStartBtnRef = useRef<HTMLButtonElement>(null);
+  const heroIdeaRef = useRef<HTMLTextAreaElement>(null);
+  const heroIdeaComposingRef = useRef(false);
+  const dirEditedRef = useRef(false);
+  const pickingForOpenRef = useRef(false);
+  const clearedOnMountRef = useRef(false);
+
   const [uncontrolledGuidedOpen, setUncontrolledGuidedOpen] = useState(false);
   const isGuidedOpen = guidedOpen ?? uncontrolledGuidedOpen;
   const setGuidedOpen = (next: boolean) => {
@@ -270,43 +247,169 @@ export function BookShelf({ home, books, busy, error, directory, title, onDirect
   };
   const [guidedStep, setGuidedStep] = useState<FirstChapterStartStep>(1);
   const [guidedIdea, setGuidedIdea] = useState("");
-  useEffect(() => {
-    if (!home) pathInput.current?.focus();
-  }, [home]);
+  const [heroEmptyHint, setHeroEmptyHint] = useState(false);
+  const [localDiscussMode, setLocalDiscussMode] = useState(false);
 
   const recent = books.length > 0;
   const bookDirs = books.map((book) => book.bookDir);
   const hasDir = directory.trim().length > 0;
   const hasTitle = title.trim().length > 0;
+  const hasHeroIdea = guidedIdea.trim().length > 0;
   const newBookTarget = formatNewBookTargetHint(directory, title);
   const showOnboarding = home && Boolean(onboarding?.visible);
   const showGuided = home && isGuidedOpen && (guidedOpen !== undefined || showOnboarding);
+  const activeSelectedPath = showOnboarding ? (onboarding?.selectedPath ?? null) : null;
+  const autoExpandPath = shouldAutoExpandShelfPath({
+    recent,
+    directory,
+    title,
+    selectedPath: activeSelectedPath,
+    error,
+  });
+  const [pathOpen, setPathOpen] = useState(
+    () =>
+      !shouldClearStaleDirectoryOnMount({
+        home,
+        directory,
+        books,
+        hasError: error !== null,
+      }) && autoExpandPath,
+  );
+
+  useIsomorphicLayoutEffect(() => {
+    if (
+      !dirEditedRef.current &&
+      shouldClearStaleDirectoryOnMount({
+        home,
+        directory,
+        books,
+        hasError: error !== null,
+      })
+    ) {
+      clearedOnMountRef.current = true;
+      onDirectory("");
+    }
+    if (!home) pathInput.current?.focus();
+  }, [home]);
+
+  useEffect(() => {
+    if (clearedOnMountRef.current) {
+      clearedOnMountRef.current = false;
+      return;
+    }
+    if (pickingForOpenRef.current) {
+      if (directory.trim().length > 0) {
+        pickingForOpenRef.current = false;
+        onDirectory("");
+      }
+      return;
+    }
+    if (autoExpandPath) {
+      setPathOpen(true);
+    }
+  }, [directory, onDirectory, autoExpandPath]);
+
   useEffect(() => {
     if ((!home || (guidedOpen === undefined && !showOnboarding)) && isGuidedOpen) {
       if (guidedOpen === undefined) setUncontrolledGuidedOpen(false);
       onGuidedOpenChange?.(false);
     }
   }, [home, guidedOpen, showOnboarding, isGuidedOpen, onGuidedOpenChange]);
+
   const guidance = showOnboarding && onboarding
     ? shelfPathGuidance(onboarding.selectedPath, {
-      hasRecentBooks: recent,
-      hasDir,
-      hasConfiguredProfile: onboarding.hasConfiguredProfile,
-    })
+        hasRecentBooks: recent,
+        hasDir,
+        hasConfiguredProfile: onboarding.hasConfiguredProfile,
+      })
     : { highlight: "none" as const, hint: null };
 
   const isCreatePath = showOnboarding && guidance.highlight === "create";
   const isOpenPath = guidance.highlight === "open";
-  const openStyle = isOpenPath ? "btn btn-primary"
-    : !isCreatePath && recent && hasDir ? "btn shelf-action-ready" : "btn";
-  const createStyle = isOpenPath || (showOnboarding && !isCreatePath && !hasDir) ? "btn"
-    : !recent || (isCreatePath && hasDir) ? "btn btn-primary"
-    : isCreatePath || (hasDir && hasTitle) ? "btn shelf-action-ready" : "btn";
+  const discussActive = showOnboarding
+    ? onboarding?.selectedPath === "discuss"
+    : localDiscussMode;
+  const heroIntent: OnboardingEntryIntent = discussActive ? "discuss" : "draft";
 
-  function handleEnterGuided() {
-    if (busy || !showOnboarding) return;
-    setGuidedStep(1);
-    setGuidedOpen(true);
+  const welcomeOpenClass = isOpenPath ? "btn btn-primary" : "btn";
+  const welcomeCreateClass = isOpenPath
+    ? "btn"
+    : !showOnboarding || isCreatePath || hasDir
+      ? "btn btn-primary"
+      : "btn shelf-action-ready";
+  const recentOpenClass = isOpenPath ? "btn btn-primary"
+    : !isCreatePath && hasDir ? "btn shelf-action-ready" : "btn";
+  const recentCreateClass = isOpenPath
+    ? "btn"
+    : isCreatePath
+      ? "btn btn-primary"
+      : hasDir && hasTitle
+        ? "btn shelf-action-ready"
+        : "btn";
+  const drawerOpenClass = hasDir && !hasTitle ? "btn shelf-action-ready" : "btn";
+  const drawerCreateClass = !recent || (hasDir && hasTitle) ? "btn btn-primary" : "btn";
+
+  function handleDirectoryChange(value: string) {
+    dirEditedRef.current = true;
+    pickingForOpenRef.current = false;
+    onDirectory(value);
+  }
+
+  function handlePickFromShelf() {
+    if (busy) return;
+    dirEditedRef.current = true;
+    pickingForOpenRef.current = false;
+    onPick();
+  }
+
+  function handleOpenFromShelf() {
+    if (busy) return;
+    const target = resolveShelfOpenPath(directory);
+    if (target.length > 0) {
+      pickingForOpenRef.current = false;
+      onOpen(target);
+      onDirectory("");
+      return;
+    }
+    pickingForOpenRef.current = true;
+    onOpen("");
+  }
+
+  function handleOpenRecent(bookDir: string) {
+    if (busy) return;
+    pickingForOpenRef.current = false;
+    onOpen(bookDir);
+    onDirectory("");
+  }
+
+  function handleCreateFromShelf() {
+    if (busy) return;
+    pickingForOpenRef.current = false;
+    onCreate();
+  }
+
+  function handleHeroLaunch() {
+    if (busy) return;
+    pickingForOpenRef.current = false;
+    if (hasHeroIdea) {
+      setHeroEmptyHint(false);
+      if (isRecentBookPath(directory, books) && error === null) {
+        onDirectory("");
+      }
+      if (onHeroCreate) {
+        onHeroCreate(guidedIdea, heroIntent);
+      } else if (onGuidedCreate) {
+        onGuidedCreate(guidedIdea);
+      }
+      return;
+    }
+    if (!onHeroCreate && showOnboarding) {
+      setGuidedStep(1);
+      setGuidedOpen(true);
+      return;
+    }
+    setHeroEmptyHint(true);
+    heroIdeaRef.current?.focus();
   }
 
   function handleExitGuided() {
@@ -316,188 +419,639 @@ export function BookShelf({ home, books, busy, error, directory, title, onDirect
     });
   }
 
-  function handleSelectOnboardingPath(path: OnboardingPath | null) {
-    onboarding?.onSelectPath(path);
-    if (path === null) return;
-    requestAnimationFrame(() => {
-      if (path === "draft" || path === "discuss") {
-        const nextEl = hasDir ? titleInputRef.current : createNewBtnRef.current;
-        nextEl?.focus();
-        nextEl?.scrollIntoView?.({ block: "nearest" });
-      } else {
-        const nextEl = recent ? firstRecentBtn.current : pathInput.current;
-        nextEl?.focus();
-        nextEl?.scrollIntoView?.({ block: "nearest" });
-      }
-    });
+  function handleSelectHeroMode(nextIntent: OnboardingEntryIntent) {
+    if (busy) return;
+    pickingForOpenRef.current = false;
+    if (showOnboarding && onboarding) {
+      onboarding.onSelectPath(nextIntent === "discuss" ? "discuss" : null);
+    } else {
+      setLocalDiscussMode(nextIntent === "discuss");
+    }
+    heroIdeaRef.current?.focus();
   }
 
-  return <section className="book-shelf" data-home={home} data-testid="launcher-panel" aria-label="书架"
-    onKeyDown={(event) => {
-      if (!event.nativeEvent.isComposing && event.key === "Escape" && !home && !busy) onDismiss();
-    }}>
-    <div className="shelf-inner" data-testid={home ? "idle-welcome-view" : undefined}>
-      {showGuided ? (
-        <FirstChapterStart
-          step={guidedStep}
-          idea={guidedIdea}
-          directory={directory}
-          title={title}
-          busy={busy}
-          error={error}
-          onIdea={setGuidedIdea}
-          onStepChange={setGuidedStep}
-          onDirectory={onDirectory}
-          onTitle={onTitle}
-          onPick={onPick}
-          onCreate={(idea) => onGuidedCreate?.(idea)}
-          onExit={handleExitGuided}
-        />
-      ) : (
-        <>
-          {home && <header className="shelf-heading" data-onboarding={showOnboarding || undefined}>
-            <Landscape />
-            {showOnboarding ? (
-              <div className="first-start-title-row">
-                <h1>欢迎使用执笔</h1>
-                <button
-                  ref={firstStartBtnRef}
-                  type="button"
-                  className="btn btn-primary first-start-btn"
-                  data-testid="first-start"
-                  disabled={busy}
-                  onClick={handleEnterGuided}
-                >
-                  <InkIcon name="quill" size={15} />
-                  带我写第一章
-                  <InkIcon name="right" size={14} />
-                </button>
-              </div>
-            ) : (
-              <h1>{recent ? "我的书架" : "写下第一章"}</h1>
-            )}
-            <p>{showOnboarding
-              ? "跟着引导，把一个想法写成第一章。也可以直接开书。"
-              : recent ? "打开一本书，接着上次的故事写。" : "先选一个文件夹，再决定打开已有书或新建一本书。"}</p>
-            {showOnboarding && onboarding && (
-              <ShelfOnboarding
-                hasRecentBooks={recent}
-                hasDir={hasDir}
-                hasConfiguredProfile={onboarding.hasConfiguredProfile}
-                selectedPath={onboarding.selectedPath}
-                busy={busy}
-                notice={onboarding.notice}
-                onSelectPath={handleSelectOnboardingPath}
-                onOpenProfile={onboarding.onOpenProfile}
-                onOpenPanel={onboarding.onOpenPanel}
-                onSkip={onboarding.onSkip}
-              />
-            )}
-          </header>}
-          <div className="shelf-content" data-recent={recent}>
-        {recent && <section className="shelf-recent" data-onboarding-highlight={guidance.highlight === "open" ? "true" : undefined}>
-          <h2>最近打开 <span>{books.length}</span></h2>
-          <div className="recent-list" data-testid="recent-books-list">
-            {books.map((book, index) => {
-              const featured = home && index === 0;
-              const sameTitle = books.some((other) => other.bookDir !== book.bookDir && other.title === book.title);
-              const [pathPrefix, pathTail] = compactPath(book.bookDir, bookDirs, sameTitle, featured ? 44 : 24);
-              const dateLabel = Number.isFinite(new Date(book.lastOpenedAt).getTime())
-                ? openedDate.format(book.lastOpenedAt) : null;
-              return <button type="button" ref={index === 0 ? firstRecentBtn : undefined} key={book.bookDir} className="recent-chip" data-testid="recent-book-item"
-                data-book-dir={book.bookDir} data-featured={featured || undefined} disabled={busy} title={book.bookDir}
-                onClick={() => onOpen(book.bookDir)}>
-                <span className="book-spine" aria-hidden="true"
-                  data-ink={Array.from(book.title).reduce((shade, letter) => (shade * 3 + letter.codePointAt(0)!) % 5, 0)}>
-                  <span className="book-slip">{Array.from(book.title)[0]}</span>
-                </span>
-                <span className="recent-copy">
-                  {featured && <span className="recent-eyebrow">上次打开{dateLabel ? ` · ${dateLabel}` : ""}</span>}
-                  <span className="recent-chip-title">{book.title}</span>
-                  <span className="recent-chip-path" data-truncated={pathPrefix.length > 0}>
-                    {pathPrefix && <span className="sr-only">{pathPrefix}</span>}
-                    <span className="path-tail">{pathTail}</span>
+  function handleToggleDiscuss() {
+    if (busy) return;
+    pickingForOpenRef.current = false;
+    if (showOnboarding && onboarding) {
+      const next: OnboardingPath | null = onboarding.selectedPath === "discuss" ? null : "discuss";
+      onboarding.onSelectPath(next);
+      return;
+    }
+    setLocalDiscussMode((prev) => !prev);
+  }
+
+  function handlePresetClick(presetId: (typeof HERO_INSPIRATION_PRESETS)[number]["id"]) {
+    if (busy) return;
+    const preset = HERO_INSPIRATION_PRESETS.find((item) => item.id === presetId);
+    if (!preset) return;
+    const presetText = heroIntent === "discuss" ? preset.discussText : preset.draftText;
+    const isSame = guidedIdea === presetText;
+    setGuidedIdea(isSame ? "" : presetText);
+    setHeroEmptyHint(false);
+    heroIdeaRef.current?.focus();
+  }
+
+  function handlePathKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
+    if (event.key !== "Enter" || event.nativeEvent.isComposing || event.repeat || busy) return;
+    event.preventDefault();
+    if (isCreatePath) {
+      if (hasDir) titleInputRef.current?.focus();
+      else handlePickFromShelf();
+      return;
+    }
+    handleOpenFromShelf();
+  }
+
+  function handleTitleKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
+    if (event.key !== "Enter" || event.nativeEvent.isComposing || event.repeat || busy) return;
+    event.preventDefault();
+    handleCreateFromShelf();
+  }
+
+  function renderRecentList() {
+    return (
+      <div className="recent-list" data-testid="recent-books-list">
+        {books.map((book, index) => {
+          const featured = home && index === 0;
+          const sameTitle = books.some((other) => other.bookDir !== book.bookDir && other.title === book.title);
+          const [pathPrefix, pathTail] = compactPath(book.bookDir, bookDirs, sameTitle, featured ? 42 : 26);
+          const dateLabel = Number.isFinite(new Date(book.lastOpenedAt).getTime())
+            ? openedDate.format(book.lastOpenedAt)
+            : null;
+          const tone = Array.from(book.title).reduce((shade, letter) => (shade * 3 + letter.codePointAt(0)!) % 5, 0);
+          return (
+            <button
+              type="button"
+              key={book.bookDir}
+              className="recent-chip"
+              data-testid="recent-book-item"
+              data-book-dir={book.bookDir}
+              data-featured={featured || undefined}
+              disabled={busy}
+              title={book.bookDir}
+              onClick={() => handleOpenRecent(book.bookDir)}
+            >
+              <span className="book-spine" aria-hidden="true" data-ink={tone}>
+                <span className="book-slip">{Array.from(book.title)[0]}</span>
+              </span>
+              <span className="recent-copy">
+                {featured && (
+                  <span className="recent-eyebrow">
+                    上次打开{dateLabel ? ` · ${dateLabel}` : ""}
                   </span>
+                )}
+                <span className="recent-chip-title">{book.title}</span>
+                <span className="recent-chip-path" data-truncated={pathPrefix.length > 0}>
+                  {pathPrefix && <span className="sr-only">{pathPrefix}</span>}
+                  <span className="path-tail">{pathTail}</span>
                 </span>
-                {featured ? <span className="recent-open-cue" aria-hidden="true">打开<InkIcon name="right" size={14} /></span>
-                  : <>
-                    {dateLabel && <span className="recent-time">{dateLabel}</span>}
-                    <InkIcon name="right" size={14} />
-                  </>}
-              </button>;
-            })}
-          </div>
-        </section>}
-        <section className="shelf-actions">
-          <h2>本地书稿</h2>
-          <div className="shelf-location">
-            <label className="field-group">
-              <span className="field-label">保存位置</span>
-              <input ref={pathInput} type="text" className="text-input" data-testid="book-dir-input"
-                value={directory} onChange={(event) => onDirectory(event.target.value)}
+              </span>
+              {featured ? (
+                <span className="recent-open-cue" aria-hidden="true">
+                  继续写<InkIcon name="right" size={14} />
+                </span>
+              ) : (
+                <>
+                  {dateLabel && <span className="recent-time">{dateLabel}</span>}
+                  <InkIcon name="right" size={14} />
+                </>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
+  function renderTargetHint() {
+    if (!newBookTarget) return null;
+    return (
+      <p className="shelf-target-hint" data-testid="new-book-target-hint" title={newBookTarget.bookDir}>
+        将在文件夹「{newBookTarget.folderName}」中新建
+        {newBookTarget.usesFolderName ? "，默认以此作为书名" : `《${newBookTarget.effectiveTitle}》`}
+      </p>
+    );
+  }
+
+  return (
+    <section
+      className="book-shelf"
+      data-home={home}
+      data-testid="launcher-panel"
+      aria-label="书架"
+      onKeyDown={(event) => {
+        if (!event.nativeEvent.isComposing && event.key === "Escape" && !home && !busy) {
+          event.preventDefault();
+          onDismiss();
+        }
+      }}
+    >
+      <div className="shelf-inner" data-testid={home ? "idle-welcome-view" : undefined}>
+        {showGuided ? (
+          <FirstChapterStart
+            step={guidedStep}
+            idea={guidedIdea}
+            directory={directory}
+            title={title}
+            busy={busy}
+            error={error}
+            onIdea={setGuidedIdea}
+            onStepChange={setGuidedStep}
+            onDirectory={handleDirectoryChange}
+            onTitle={onTitle}
+            onPick={handlePickFromShelf}
+            onCreate={(idea) => onGuidedCreate?.(idea)}
+            onExit={handleExitGuided}
+          />
+        ) : home ? (
+          <div className="shelf-hero-layout">
+            <header className="shelf-heading" data-onboarding={showOnboarding || undefined}>
+              <div className="shelf-heading-badge">
+                <InkIcon name="sparkle" size={13} />
+                <span>本地 Markdown · AI 协创工作台</span>
+              </div>
+              <h1>{showOnboarding ? "今天想写什么故事？" : recent ? "继续你的创作" : "写下第一章"}</h1>
+              <p>
+                {showOnboarding
+                  ? "输入一句话灵感即可直接开新书起草，或从下方新建空白书、打开本机书稿。"
+                  : recent
+                    ? "点开最近的作品继续写，或在上方用一句新灵感开启新书。"
+                    : "正文以 Markdown 保存在本机文件夹，随时自己写或让 AI 陪写。"}
+              </p>
+              {showOnboarding && onboarding && (
+                <ShelfOnboarding
+                  hasRecentBooks={recent}
+                  hasDir={hasDir}
+                  hasConfiguredProfile={onboarding.hasConfiguredProfile}
+                  selectedPath={onboarding.selectedPath}
+                  busy={busy}
+                  notice={onboarding.notice}
+                  onSelectPath={onboarding.onSelectPath}
+                  onOpenProfile={onboarding.onOpenProfile}
+                  onOpenPanel={onboarding.onOpenPanel}
+                  onSkip={onboarding.onSkip}
+                />
+              )}
+            </header>
+
+            <section
+              className="hero-composer-card"
+              data-testid="hero-inspiration-card"
+              aria-label="一句话开始新故事"
+            >
+              <textarea
+                ref={heroIdeaRef}
+                className="hero-idea-input"
+                data-testid="first-idea"
+                aria-label="你的故事想法"
+                maxLength={FIRST_IDEA_MAX_LENGTH}
+                rows={recent ? 2 : 3}
+                value={guidedIdea}
+                onChange={(event) => {
+                  setGuidedIdea(event.target.value);
+                  if (heroEmptyHint && event.target.value.trim().length > 0) setHeroEmptyHint(false);
+                }}
+                onCompositionStart={() => {
+                  heroIdeaComposingRef.current = true;
+                }}
+                onCompositionEnd={() => {
+                  heroIdeaComposingRef.current = false;
+                }}
                 onKeyDown={(event) => {
-                  if (event.key !== "Enter" || event.nativeEvent.isComposing || event.repeat || busy) return;
-                  event.preventDefault();
-                  if (isCreatePath) {
-                    if (hasDir) titleInputRef.current?.focus();
-                    else onPick();
-                    return;
+                  if (
+                    event.key === "Enter" &&
+                    (event.metaKey || event.ctrlKey) &&
+                    !event.nativeEvent.isComposing &&
+                    !heroIdeaComposingRef.current &&
+                    !event.repeat
+                  ) {
+                    event.preventDefault();
+                    handleHeroLaunch();
                   }
-                  onOpen(directory);
-                }} placeholder="选择文件夹，或粘贴本地路径" />
-            </label>
-            <button type="button" className="btn" data-testid="pick-dir-btn" disabled={busy} onClick={onPick}><InkIcon name="folder" />选择目录</button>
-          </div>
-          <div className="shelf-modes">
-            <section className="shelf-mode-card shelf-mode-open" aria-label="打开已有书"
-              data-onboarding-highlight={guidance.highlight === "open" ? "true" : undefined}>
-              <div className="shelf-mode-head">
-                <h3>打开已有书</h3>
-                {home && <p className="shelf-mode-desc">打开本机已有的书稿文件夹，接着上次继续写。</p>}
+                }}
+                placeholder={
+                  discussActive
+                    ? "说说你想聊的人物冲突、悬念设定，建书后先和 AI 一起推演走向…"
+                    : "写下一句话灵感或开场画面，选好文件夹就能生成第一章初稿…"
+                }
+              />
+
+              <div className="hero-presets-row" aria-label="灵感示例">
+                {HERO_INSPIRATION_PRESETS.map((preset) => {
+                  const text = heroIntent === "discuss" ? preset.discussText : preset.draftText;
+                  const active = guidedIdea === text;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className="hero-preset-chip"
+                      data-testid={preset.testId}
+                      aria-pressed={active}
+                      disabled={busy}
+                      onClick={() => handlePresetClick(preset.id)}
+                    >
+                      <InkIcon name="sparkle" size={12} />
+                      <span>{active ? `清空 · ${preset.label}` : preset.label}</span>
+                    </button>
+                  );
+                })}
               </div>
-              <div className="shelf-mode-foot">
-                <button type="button" className={openStyle}
-                  data-testid="open-existing-btn" disabled={busy}
-                  onClick={() => onOpen(directory)}><InkIcon name="book" />打开已有书</button>
-              </div>
-            </section>
-            <section className="shelf-mode-card shelf-mode-create" aria-label="新建一本书"
-              data-onboarding-highlight={guidance.highlight === "create" ? "true" : undefined}>
-              <div className="shelf-mode-head">
-                <h3>新建一本书</h3>
-                {home && <p className="shelf-mode-desc">在选定的空文件夹里新建这本书，确认后才写入文件。</p>}
-              </div>
-              <div className="shelf-create">
-                <label className="field-group">
-                  <span className="field-label">新建书名 <span>选填</span></span>
-                  <input ref={titleInputRef} type="text" className="text-input text-input-sans" data-testid="new-book-title-input" value={title}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" && !event.nativeEvent.isComposing && !event.repeat && !busy) {
-                        event.preventDefault();
-                        if (hasDir) onCreate();
-                        else onPick();
-                      }
-                    }}
-                    onChange={(event) => onTitle(event.target.value)} placeholder="默认使用文件夹名" />
-                </label>
-                <button type="button" ref={createNewBtnRef} className={createStyle}
-                  data-testid="create-new-btn" disabled={busy}
-                  onClick={hasDir ? onCreate : onPick}><InkIcon name="add" />{createNewButtonLabel(directory)}</button>
-              </div>
-              {newBookTarget && (
-                <p className="shelf-target-hint" data-testid="new-book-target-hint" title={newBookTarget.bookDir}>
-                  将在文件夹「{newBookTarget.folderName}」中新建
-                  {newBookTarget.usesFolderName ? "，默认以此作为书名" : `《${newBookTarget.effectiveTitle}》`}
+
+              {heroEmptyHint && (
+                <p className="hero-inline-hint" role="status">
+                  先写下一句故事念头，或点击上方灵感示例，再点开始创作。
                 </p>
               )}
+
+              <div className="hero-composer-foot">
+                <div className="hero-mode-segment" role="group" aria-label="开篇方式">
+                  <button
+                    type="button"
+                    className="hero-mode-btn"
+                    aria-pressed={!discussActive}
+                    disabled={busy}
+                    onClick={() => handleSelectHeroMode("draft")}
+                  >
+                    <InkIcon name="wand" size={13} />
+                    直出首章
+                  </button>
+                  <button
+                    type="button"
+                    className="hero-mode-btn"
+                    data-testid={showOnboarding ? "onboarding-path-discuss" : "hero-mode-discuss"}
+                    aria-pressed={discussActive}
+                    disabled={busy}
+                    onClick={handleToggleDiscuss}
+                  >
+                    <InkIcon name="chat" size={13} />
+                    先聊走向
+                  </button>
+                </div>
+
+                <div className="hero-submit-group">
+                  <span className="hero-shortcut-cue">⌘Enter</span>
+                  <button
+                    ref={firstStartBtnRef}
+                    type="button"
+                    className="btn btn-primary hero-start-btn"
+                    data-testid={showOnboarding ? "first-start" : "hero-start-btn"}
+                    disabled={busy}
+                    onClick={handleHeroLaunch}
+                  >
+                    <InkIcon name="sparkle" size={15} />
+                    {hasHeroIdea
+                      ? hasDir
+                        ? "建书并开始创作"
+                        : "选文件夹并开始"
+                      : "带我写第一章"}
+                    <InkIcon name="right" size={14} />
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            <ShelfErrorBanner error={error} />
+            {renderTargetHint()}
+
+            {recent ? (
+              <div className="shelf-home-recent">
+                <section className="shelf-recent" data-onboarding-highlight={isOpenPath ? "true" : undefined}>
+                  <div className="shelf-recent-head">
+                    <h2>最近作品 <span>{books.length}</span></h2>
+                    <div className="shelf-recent-actions">
+                      {onImportManuscript && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          data-testid="import-manuscript-btn"
+                          disabled={busy}
+                          onClick={onImportManuscript}
+                        >
+                          导入已有书稿
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className={recentOpenClass}
+                        data-testid="open-existing-btn"
+                        disabled={busy}
+                        onClick={handleOpenFromShelf}
+                      >
+                        <InkIcon name="folder" size={14} />打开文件夹
+                      </button>
+                      <button
+                        type="button"
+                        ref={createNewBtnRef}
+                        className={recentCreateClass}
+                        data-testid="create-new-btn"
+                        disabled={busy}
+                        onClick={handleCreateFromShelf}
+                      >
+                        <InkIcon name="add" size={14} />{hasDir ? "新建一本书" : "新建空白书"}
+                      </button>
+                    </div>
+                  </div>
+                  {renderRecentList()}
+                </section>
+
+                <div className="shelf-utility-row">
+                  <details className="shelf-path-fold" open={pathOpen}>
+                    <summary
+                      className="shelf-path-toggle"
+                      data-testid="shelf-path-toggle"
+                      onClick={(event) => {
+                        event.preventDefault();
+                        setPathOpen((prev) => !prev);
+                      }}
+                    >
+                      <InkIcon name="down" size={13} />
+                      <span>手动输入路径或填写新书名</span>
+                      {(hasDir || hasTitle) && <span className="shelf-path-badge">已填写</span>}
+                    </summary>
+                    <div className="shelf-path-body shelf-path-body-recent">
+                      <div className="shelf-location">
+                        <label className="field-group">
+                          <span className="field-label">本地路径</span>
+                          <input
+                            ref={pathInput}
+                            type="text"
+                            className="text-input"
+                            data-testid="book-dir-input"
+                            value={directory}
+                            onChange={(event) => handleDirectoryChange(event.target.value)}
+                            onKeyDown={handlePathKeyDown}
+                            placeholder="粘贴本地文件夹路径，或点右侧选择目录"
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          className="btn"
+                          data-testid="pick-dir-btn"
+                          disabled={busy}
+                          onClick={handlePickFromShelf}
+                        >
+                          <InkIcon name="folder" size={14} />选择目录
+                        </button>
+                      </div>
+                      <label className="field-group shelf-title-field">
+                        <span className="field-label">新建书名 <span>选填</span></span>
+                        <input
+                          ref={titleInputRef}
+                          type="text"
+                          className="text-input text-input-sans"
+                          data-testid="new-book-title-input"
+                          value={title}
+                          onKeyDown={handleTitleKeyDown}
+                          onChange={(event) => {
+                            pickingForOpenRef.current = false;
+                            onTitle(event.target.value);
+                          }}
+                          placeholder="默认使用文件夹名"
+                        />
+                      </label>
+                    </div>
+                  </details>
+                  {!showOnboarding && onboarding && (
+                    <button
+                      type="button"
+                      className="onboarding-link-btn onboarding-link-muted shelf-reopen-guide"
+                      data-testid="shelf-reopen-guide"
+                      disabled={busy}
+                      onClick={() => {
+                        pickingForOpenRef.current = false;
+                        onboarding.onOpenPanel();
+                      }}
+                    >
+                      重看引导
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="shelf-welcome-stack">
+                <div className="shelf-welcome-grid" data-columns="2">
+                  <section
+                    className="shelf-intent-card shelf-mode-create"
+                    aria-label="新建空白书"
+                    data-onboarding-highlight={isCreatePath ? "true" : undefined}
+                  >
+                    <div className="shelf-intent-head">
+                      <span className="shelf-intent-icon" aria-hidden="true">
+                        <InkIcon name="add" size={16} />
+                      </span>
+                      <div className="shelf-intent-copy">
+                        <h2>新建空白书</h2>
+                        <p className="shelf-mode-desc">不配模型也能直接自己动笔，随时再用 AI 协助。</p>
+                      </div>
+                    </div>
+                    <div className="shelf-intent-inline-form">
+                      <input
+                        ref={titleInputRef}
+                        type="text"
+                        aria-label="新建书名"
+                        className="text-input text-input-sans"
+                        data-testid="new-book-title-input"
+                        value={title}
+                        onKeyDown={handleTitleKeyDown}
+                        onChange={(event) => {
+                          pickingForOpenRef.current = false;
+                          onTitle(event.target.value);
+                        }}
+                        placeholder="新书名（选填，默认用文件夹名）"
+                      />
+                      <button
+                        type="button"
+                        ref={createNewBtnRef}
+                        className={welcomeCreateClass}
+                        data-testid="create-new-btn"
+                        disabled={busy}
+                        onClick={handleCreateFromShelf}
+                      >
+                        <InkIcon name="add" size={14} />{createNewButtonLabel(directory)}
+                      </button>
+                    </div>
+                  </section>
+
+                  <section
+                    className="shelf-intent-card shelf-mode-open"
+                    aria-label="打开已有书"
+                    data-onboarding-highlight={isOpenPath ? "true" : undefined}
+                  >
+                    <div className="shelf-intent-head">
+                      <span className="shelf-intent-icon shelf-intent-icon-muted" aria-hidden="true">
+                        <InkIcon name="folder" size={16} />
+                      </span>
+                      <div className="shelf-intent-copy">
+                        <h2>打开本地书稿</h2>
+                        <p className="shelf-mode-desc">打开电脑上已有的执笔作品文件夹，接着上次继续写。</p>
+                      </div>
+                    </div>
+                    <div className="shelf-intent-foot">
+                      <button
+                        type="button"
+                        className={welcomeOpenClass}
+                        data-testid="open-existing-btn"
+                        disabled={busy}
+                        onClick={handleOpenFromShelf}
+                      >
+                        <InkIcon name="book" size={14} />打开已有书
+                      </button>
+                      {onImportManuscript && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          data-testid="import-manuscript-btn"
+                          disabled={busy}
+                          onClick={onImportManuscript}
+                        >
+                          导入旧稿
+                        </button>
+                      )}
+                    </div>
+                  </section>
+                </div>
+
+                <div className="shelf-utility-row">
+                  <details className="shelf-path-fold" open={pathOpen}>
+                    <summary
+                      className="shelf-path-toggle"
+                      data-testid="shelf-path-toggle"
+                      onClick={(event) => {
+                        event.preventDefault();
+                        setPathOpen((prev) => !prev);
+                      }}
+                    >
+                      <InkIcon name="down" size={13} />
+                      <span>手动输入文件夹路径</span>
+                      {hasDir && <span className="shelf-path-badge">已填路径</span>}
+                    </summary>
+                    <div className="shelf-path-body">
+                      <div className="shelf-location">
+                        <label className="field-group">
+                          <span className="field-label">本地路径</span>
+                          <input
+                            ref={pathInput}
+                            type="text"
+                            className="text-input"
+                            data-testid="book-dir-input"
+                            value={directory}
+                            onChange={(event) => handleDirectoryChange(event.target.value)}
+                            onKeyDown={handlePathKeyDown}
+                            placeholder="粘贴本地文件夹路径，或点右侧选择目录"
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          className="btn"
+                          data-testid="pick-dir-btn"
+                          disabled={busy}
+                          onClick={handlePickFromShelf}
+                        >
+                          <InkIcon name="folder" size={14} />选择目录
+                        </button>
+                      </div>
+                    </div>
+                  </details>
+                  {!showOnboarding && onboarding && (
+                    <button
+                      type="button"
+                      className="onboarding-link-btn onboarding-link-muted shelf-reopen-guide"
+                      data-testid="shelf-reopen-guide"
+                      disabled={busy}
+                      onClick={() => {
+                        pickingForOpenRef.current = false;
+                        onboarding.onOpenPanel();
+                      }}
+                    >
+                      重看引导
+                    </button>
+                  )}
+                </div>
+
+                <p className="shelf-hint">正文以标准 Markdown 保存在本机，随时可用任意编辑器打开或 Git 备份。</p>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="shelf-content shelf-drawer" data-recent={recent}>
+            {recent && (
+              <section className="shelf-recent">
+                <h2>最近作品 <span>{books.length}</span></h2>
+                {renderRecentList()}
+              </section>
+            )}
+            <section className="shelf-actions shelf-drawer-actions">
+              <h2>打开或新建作品</h2>
+              <div className="shelf-location">
+                <label className="field-group">
+                  <span className="field-label">本地路径</span>
+                  <input
+                    ref={pathInput}
+                    type="text"
+                    className="text-input"
+                    data-testid="book-dir-input"
+                    value={directory}
+                    onChange={(event) => handleDirectoryChange(event.target.value)}
+                    onKeyDown={handlePathKeyDown}
+                    placeholder="输入或粘贴路径，留空点下方直接选目录"
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="btn"
+                  data-testid="pick-dir-btn"
+                  disabled={busy}
+                  onClick={handlePickFromShelf}
+                >
+                  <InkIcon name="folder" size={14} />选择目录
+                </button>
+              </div>
+              <div className="shelf-drawer-row">
+                <label className="field-group">
+                  <span className="field-label">新建书名 <span>选填</span></span>
+                  <input
+                    ref={titleInputRef}
+                    type="text"
+                    className="text-input text-input-sans"
+                    data-testid="new-book-title-input"
+                    value={title}
+                    onKeyDown={handleTitleKeyDown}
+                    onChange={(event) => {
+                      pickingForOpenRef.current = false;
+                      onTitle(event.target.value);
+                    }}
+                    placeholder="默认使用文件夹名"
+                  />
+                </label>
+                <div className="shelf-drawer-btns">
+                  <button
+                    type="button"
+                    className={drawerOpenClass}
+                    data-testid="open-existing-btn"
+                    disabled={busy}
+                    onClick={handleOpenFromShelf}
+                  >
+                    <InkIcon name="book" size={14} />打开已有书
+                  </button>
+                  <button
+                    type="button"
+                    ref={createNewBtnRef}
+                    className={drawerCreateClass}
+                    data-testid="create-new-btn"
+                    disabled={busy}
+                    onClick={handleCreateFromShelf}
+                  >
+                    <InkIcon name="add" size={14} />{createNewButtonLabel(directory)}
+                  </button>
+                </div>
+              </div>
+              {renderTargetHint()}
+              <ShelfErrorBanner error={error} />
             </section>
           </div>
-          <ShelfErrorBanner error={error} />
-          {home && <p className="shelf-hint">新书需要空文件夹（可保留 .git、.gitignore 或 .DS_Store）。正文以 Markdown 保存，随时可以在本机打开。</p>}
-        </section>
+        )}
       </div>
-        </>
-      )}
-    </div>
-  </section>;
+    </section>
+  );
 }

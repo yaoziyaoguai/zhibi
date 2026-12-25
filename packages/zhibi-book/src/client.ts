@@ -18,6 +18,8 @@ import {
   type BookSaveErrorCode,
   type BookSaveFactRequest,
   type BookSaveFactResult,
+  type BookSaveStyleRequest,
+  type BookSaveStyleResult,
   type BookSaveRequest,
   type BookSaveResult,
   type BookWorkspaceListing,
@@ -47,6 +49,7 @@ export interface WorkspacePortClient {
   save(request: BookSaveRequest, extra?: unknown): Promise<BookSaveResult>;
   createChapter(request: BookCreateChapterRequest, extra?: unknown): Promise<BookCreateChapterResult>;
   saveFact(request: BookSaveFactRequest): Promise<BookSaveFactResult>;
+  saveStyle(request: BookSaveStyleRequest): Promise<BookSaveStyleResult>;
   previewMaintenance(input: BookMaintenanceInput): Promise<BookMaintenancePreview>;
   applyMaintenance(input: BookMaintenanceInput, token: string): Promise<BookMaintenanceReceipt>;
   recover(saveId: string): Promise<BookSaveResult | BookCreateChapterResult>;
@@ -71,6 +74,7 @@ const SAVE_ERROR_CODES: ReadonlySet<string> = new Set([
   "INVALID_MAINTENANCE_REQUEST",
   "INVALID_SAVE_REQUEST",
   "INVALID_SAVE_FACT_REQUEST",
+  "INVALID_SAVE_STYLE_REQUEST",
   "SAVE_UNAVAILABLE",
   "SAVE_ID_REUSED",
   "UNKNOWN_SAVE_ID",
@@ -210,6 +214,9 @@ export function connectWorkspacePort(endpoint: MessagePortEndpoint): WorkspacePo
     },
     saveFact(factRequest) {
       return request<BookSaveFactResult>("saveFact", factRequest);
+    },
+    saveStyle(styleRequest) {
+      return request<BookSaveStyleResult>("saveStyle", styleRequest);
     },
     previewMaintenance(input) {
       return request<BookMaintenancePreview>("previewMaintenance", input);

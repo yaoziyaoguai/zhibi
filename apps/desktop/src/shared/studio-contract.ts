@@ -236,6 +236,8 @@ export interface StudioTaskInput {
   readonly omitted?: readonly string[];
   readonly sources?: readonly (BookQuoteRef & { readonly fileHashHex: string })[];
   readonly reviewedMaterials?: readonly string[];
+  /** 仅为本次视角逐句确认的在场观察，不能从批量核对推导。 */
+  readonly witnessed?: readonly string[];
   readonly allowDraft?: boolean;
   readonly polish?: Polish;
   readonly matrix?: true;
@@ -349,6 +351,8 @@ export type TopicEdit =
   | { readonly kind: "selectDecisions"; readonly topicId: string; readonly expectedRevision: number; readonly decisions: readonly DecisionRef[] };
 
 export interface StudioPreview {
+  readonly localObservations?: readonly { readonly key: string; readonly quote: string }[];
+  readonly emptyHandoff?: true;
   readonly openThreads?: readonly string[];
   readonly decisions?: readonly DecisionRef[];
   readonly lenses?: readonly CreativeLens[];

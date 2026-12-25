@@ -14,7 +14,7 @@ body,
   background: var(--bg-void);
   color: var(--ink-1);
   font-family: var(--font-ui);
-  font-size: 14px;
+  font-size: var(--type-md);
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }
@@ -52,9 +52,6 @@ button {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  --ridge-0: light-dark(#dae0d5, #374243);
-  --ridge-1: light-dark(#c0cec2, #263235);
-  --ridge-2: light-dark(#a1b6ab, #172024);
 }
 
 /* 应用顶栏 */
@@ -63,7 +60,7 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  height: 44px;
+  height: 46px;
   padding: 0 16px;
   background: var(--bg-rail);
   border-bottom: 1px solid var(--line-hair);
@@ -73,7 +70,7 @@ button {
 .chrome-left {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -85,30 +82,57 @@ button {
 .brand-mark {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   color: var(--ink-1);
   flex: none;
-  font: 650 16.5px/1 var(--font-title);
-  letter-spacing: 0.08em;
+  font: 650 var(--type-md)/1 var(--font-display);
+  letter-spacing: 0.01em;
 }
 
-.brand-mark svg {
-  width: 20px;
-  height: 20px;
-  color: var(--accent);
+.brand-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 72%, var(--reference)));
+  color: var(--accent-ink);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
 .brand-mark small {
-  font: 600 9.5px/1 var(--font-ui);
-  letter-spacing: 0.2em;
+  font: 600 var(--type-xxs)/1 var(--font-ui);
+  letter-spacing: 0.12em;
   color: var(--ink-3);
   margin-left: -2px;
+}
+
+.rail-toggle-btn {
+  width: 30px;
+  min-width: 28px;
+  height: 30px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+}
+
+.profile-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--signal-warn);
+  flex-shrink: 0;
+}
+
+.profile-status-dot[data-ready="true"] {
+  background: var(--signal-ok);
 }
 
 .session-pill {
   padding: 2px 0 2px 12px;
   border-left: 1px solid var(--line-hair);
-  font-size: 13px;
+  font-size: var(--type-sm);
   font-weight: 500;
   color: var(--ink-3);
   max-width: min(46vw, 440px);
@@ -139,10 +163,12 @@ button {
 
 .chrome-actions .btn {
   height: 30px;
+  min-height: 28px;
   min-width: 28px;
-  padding: 0 9px;
-  font-size: 12.5px;
-  border-radius: 6px;
+  padding: 0 10px;
+  font-size: var(--type-sm);
+  white-space: nowrap;
+  border-radius: var(--radius-sm);
 }
 
 .chrome-actions .btn-ghost {
@@ -159,10 +185,11 @@ button {
 
 .chrome-actions .chrome-shelf-btn {
   margin-left: 4px;
-  padding: 0 11px;
-  background: var(--surface-subtle);
+  padding: 0 12px;
+  background: var(--bg-elevated);
   border-color: var(--line-hair);
   color: var(--ink-1);
+  box-shadow: var(--shadow-soft);
 }
 
 .chrome-actions .chrome-shelf-btn:where(:hover:not(:disabled)) {
@@ -179,27 +206,31 @@ button {
   border-color: transparent;
 }
 
-/* 通用按钮与输入（以 :where 控制 hover/focus 特异度为 0,1,0，避免盖过组件样式） */
+/* 通用按钮与输入（以 :where 控制默认尺寸与交互特异度，避免强盖其他组件样式） */
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 32px;
   min-width: 28px;
-  padding: 0 12px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--line-bezel);
   background: var(--bg-elevated);
   color: var(--ink-1);
-  font-size: 13px;
+  font-size: var(--type-sm);
   font-weight: 500;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 100ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease, transform 100ms ease;
+}
+
+:where(.btn) {
+  height: 32px;
+  min-height: 28px;
+  padding: 0 12px;
 }
 
 .btn:where(:hover:not(:disabled)) {
   background: var(--bg-hover);
-  border-color: color-mix(in srgb, var(--ink-3) 50%, transparent);
+  border-color: color-mix(in srgb, var(--ink-3) 42%, transparent);
 }
 
 .btn-primary {
@@ -207,11 +238,19 @@ button {
   border-color: var(--accent);
   color: var(--accent-ink);
   font-weight: 600;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--accent) 25%, transparent);
+}
+
+:where(.btn-primary) {
+  height: auto;
+  min-height: 36px;
+  padding: 6px 15px;
 }
 
 .btn-primary:where(:hover:not(:disabled)) {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
 .btn-ghost {
@@ -232,23 +271,24 @@ button {
 }
 
 .text-input {
-  height: 32px;
-  padding: 0 10px;
-  border-radius: 6px;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--line-bezel);
   background: var(--bg-stage);
   color: var(--ink-1);
   font-family: var(--font-mono);
-  font-size: 12.5px;
-  transition: border-color 140ms ease, background-color 140ms ease;
+  font-size: var(--type-sm);
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
 }
 
 .text-input:where(:hover:not(:disabled)) {
-  border-color: color-mix(in srgb, var(--ink-3) 55%, transparent);
+  border-color: color-mix(in srgb, var(--ink-3) 50%, transparent);
 }
 
 .text-input:where(:focus) {
   border-color: var(--line-focus);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--line-focus) 16%, transparent);
 }
 
 .text-input::placeholder {
@@ -257,7 +297,6 @@ button {
 
 .text-input-sans {
   font-family: var(--font-ui);
-  font-size: 13px;
 }
 
 .error-banner {
@@ -266,7 +305,7 @@ button {
   border: 1px solid color-mix(in srgb, var(--signal-conflict) 34%, transparent);
   background: var(--signal-conflict-soft);
   color: var(--signal-conflict);
-  font-size: 13px;
+  font-size: var(--type-sm);
 }
 
 /* 主体布局 */
@@ -278,7 +317,7 @@ button {
 }
 
 .rail-left {
-  width: clamp(236px, 20.5vw, 276px);
+  width: clamp(232px, 20.5vw, 276px);
   flex-shrink: 0;
   background: var(--bg-rail);
   border-right: 1px solid var(--line-hair);
@@ -287,8 +326,8 @@ button {
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--line-bezel) transparent;
-  padding: 14px 10px 16px;
-  gap: 18px;
+  padding: 12px 10px 16px;
+  gap: 14px;
 }
 
 .rail-section {
@@ -303,11 +342,17 @@ button {
   justify-content: space-between;
   gap: 8px;
   padding: 0 8px 2px;
-  font-size: 11px;
+  font-size: var(--type-xs);
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.04em;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
+}
+
+.rail-heading-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 /* 剧情与伏笔 */
@@ -315,20 +360,20 @@ button {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
-  padding: 2px 4px 2px;
+  padding: 2px 4px;
 }
 
 .rail-tools.impact-actions > .zstudio-link {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 30px;
+  min-height: 32px;
   padding: 4px 8px;
   border-radius: 6px;
   border: 1px solid var(--line-hair);
   background: var(--surface-subtle);
   color: var(--ink-2);
-  font-size: 12.5px;
+  font-size: var(--type-xs);
   font-weight: 500;
   white-space: nowrap;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
@@ -347,16 +392,23 @@ button {
 }
 
 .volume-title {
-  padding: 6px 8px 4px;
-  font-size: 12.5px;
+  padding: 4px 8px 2px;
+  font-size: var(--type-xs);
   font-weight: 600;
   letter-spacing: 0.02em;
   color: var(--ink-2);
 }
 
+.volume-title > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .empty-volume-note {
   padding: 4px 8px 6px 14px;
-  font-size: 12px;
+  font-size: var(--type-xs);
   color: var(--ink-3);
 }
 
@@ -364,9 +416,11 @@ button {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  justify-content: center;
   gap: 2px;
   width: 100%;
-  padding: 7px 10px;
+  min-height: 32px;
+  padding: 6px 10px;
   border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
@@ -407,23 +461,28 @@ button {
   justify-content: space-between;
   gap: 8px;
   width: 100%;
+  min-width: 0;
 }
 
 .nav-item-title {
-  font-size: 13.5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--type-sm);
   font-weight: 500;
   color: var(--ink-1);
 }
 
 .nav-item-meta {
-  font-size: 11.5px;
+  font-size: var(--type-xs);
   font-family: var(--font-mono);
   color: var(--ink-3);
   word-break: break-all;
 }
 
 .nav-item-desc {
-  font-size: 12px;
+  font-size: var(--type-xs);
   line-height: 1.45;
   color: var(--ink-2);
 }
@@ -480,7 +539,7 @@ button {
 }
 
 .chapter-row > .nav-item[data-chapter-id] .nav-item-title {
-  font: 450 13.5px/1.45 var(--font-ui);
+  font: 450 var(--type-sm)/1.45 var(--font-ui);
   color: var(--ink-2);
   overflow: hidden;
   white-space: nowrap;
@@ -499,7 +558,7 @@ button {
 .chapter-number {
   flex: none;
   min-width: 1.8em;
-  font: 500 11.5px/1 var(--font-mono);
+  font: 500 var(--type-xxs)/1 var(--font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--ink-3);
   letter-spacing: 0.02em;
@@ -517,8 +576,9 @@ button {
 
 .search-heading [data-testid="search-toggle"] {
   height: 28px;
+  min-height: 28px;
   padding: 0 10px;
-  font-size: 12.5px;
+  font-size: var(--type-xs);
   font-weight: 500;
   color: var(--ink-2);
   background: var(--surface-subtle);
@@ -539,7 +599,7 @@ button {
 }
 
 .search-heading .save-status {
-  font-size: 11.5px;
+  font-size: var(--type-xs);
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -562,14 +622,16 @@ button {
   flex: 1;
   min-width: 0;
   height: 30px;
-  font-size: 12.5px;
+  font-size: var(--type-sm);
 }
 
 .search-row .btn {
   flex-shrink: 0;
   height: 30px;
+  min-height: 28px;
   padding: 0 10px;
-  font-size: 12px;
+  font-size: var(--type-xs);
+  white-space: nowrap;
 }
 
 .search-results {
@@ -581,12 +643,13 @@ button {
 
 .search-results .nav-item-title,
 .search-snippet {
+  white-space: normal;
   overflow-wrap: anywhere;
 }
 
 .search-snippet {
   color: var(--ink-2);
-  font: 12.5px/1.55 var(--font-ui);
+  font: var(--type-sm)/1.55 var(--font-ui);
   white-space: pre-wrap;
 }
 
@@ -601,7 +664,7 @@ button {
   margin-inline: 4px;
   padding: 4px 8px;
   color: var(--ink-2);
-  font-size: 12px;
+  font-size: var(--type-xs);
   overflow-wrap: anywhere;
 }
 
@@ -610,7 +673,7 @@ button {
   align-items: center;
   padding: 1px 6px;
   border-radius: 4px;
-  font-size: 11.5px;
+  font-size: var(--type-xs);
   font-family: var(--font-mono);
   font-weight: 500;
   flex-shrink: 0;
@@ -644,24 +707,25 @@ button {
 
 .paused-card-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--type-xs);
   font-weight: 600;
   color: var(--signal-conflict);
 }
 
 .paused-probe-btn {
-  min-height: 26px;
-  height: 26px;
+  min-height: 28px;
+  height: 28px;
   padding: 0 8px;
-  font-size: 11.5px;
+  font-size: var(--type-xs);
   flex-shrink: 0;
 }
 
 .paused-card-paths {
-  font-size: 11.5px;
+  font-size: var(--type-xs);
   font-family: var(--font-mono);
   color: var(--ink-2);
   word-break: break-all;
@@ -686,7 +750,8 @@ button {
   display: none;
 }
 
-.studio-shell[data-focused="true"] .workspace-body > .rail-left {
+.studio-shell[data-focused="true"] .workspace-body > .rail-left,
+.workspace-body[data-rail-collapsed="true"] > .rail-left {
   display: none;
 }
 
@@ -703,7 +768,7 @@ button {
   padding: 6px 8px;
   border-radius: 6px;
   color: var(--ink-2);
-  font-size: 12.5px;
+  font-size: var(--type-sm);
   transition: background-color 140ms ease;
 }
 
@@ -713,9 +778,10 @@ button {
 
 .thread-anchor summary {
   cursor: pointer;
+  padding-block: 4px;
   color: var(--ink-1);
   font-weight: 500;
-  line-height: 1.45;
+  line-height: 1.5;
   border-radius: 4px;
 }
 
@@ -737,7 +803,7 @@ button {
 
 .thread-summary-status {
   flex-shrink: 0;
-  font-size: 11.5px;
+  font-size: var(--type-xs);
   font-weight: 400;
   color: var(--ink-3);
 }
@@ -749,7 +815,7 @@ button {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: var(--type-xs);
   font-weight: 400;
   color: var(--ink-2);
 }
@@ -768,7 +834,15 @@ button {
 .thread-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 10px;
+  gap: 4px 8px;
+}
+
+.thread-actions .zstudio-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 2px 6px;
+  font-size: var(--type-xs);
 }
 
 @media (max-width: 1120px) {
@@ -786,7 +860,7 @@ button {
 .stage-center {
   flex: 1;
   min-width: 0;
-  background: var(--bg-stage);
+  background: var(--paper-bg);
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--line-bezel) transparent;
@@ -794,7 +868,7 @@ button {
 }
 
 .stage-inner {
-  max-width: 760px;
+  max-width: 740px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -802,12 +876,13 @@ button {
 }
 
 .empty-stage {
-  max-width: 600px;
-  margin: 48px auto;
-  padding: 28px 30px;
-  border-radius: 12px;
+  max-width: 580px;
+  margin: 56px auto;
+  padding: 30px 32px;
+  border-radius: var(--radius-lg);
   border: 1px solid var(--line-hair);
-  background: var(--surface-subtle);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-soft);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -816,7 +891,7 @@ button {
 .empty-stage p {
   margin: 0;
   color: var(--ink-2);
-  font-size: 14px;
+  font-size: var(--type-md);
   line-height: 1.65;
 }
 
@@ -825,15 +900,18 @@ button {
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  margin-top: 6px;
+  margin-top: 8px;
 }
 
+/* 页面主标题保留独立展示字号例外 */
 .empty-stage h1,
 .diagnostic-card h1,
 .doc-header h1 {
   margin: 0;
-  font-family: var(--font-title);
+  font-family: var(--font-display);
   font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
   line-height: 1.35;
   color: var(--ink-1);
 }
@@ -865,13 +943,13 @@ button {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--type-xs);
   color: var(--ink-2);
 }
 
 .mono-tag {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--type-xs);
   padding: 2px 7px;
   border-radius: 5px;
   background: var(--surface-subtle);
@@ -883,7 +961,7 @@ button {
   font-family: var(--font-reading);
   font-size: var(--text-size);
   line-height: 1.9;
-  color: var(--ink-prose);
+  color: var(--paper-ink);
   white-space: pre-wrap;
   word-break: break-word;
   padding: 12px 0 24px;
@@ -896,7 +974,7 @@ button {
   border: 1px solid var(--line-hair);
   background: var(--bg-rail);
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: var(--type-sm);
   line-height: 1.65;
   color: var(--ink-2);
   white-space: pre-wrap;
@@ -923,14 +1001,14 @@ button {
 }
 
 .fact-text {
-  font-size: 14.5px;
+  font-size: var(--type-md);
   line-height: 1.6;
   color: var(--ink-1);
   font-weight: 500;
 }
 
 .fact-timeline {
-  font-size: 12.5px;
+  font-size: var(--type-xs);
   line-height: 1.55;
   color: var(--ink-2);
 }
@@ -941,14 +1019,14 @@ button {
   border: 1px solid color-mix(in srgb, var(--signal-warn) 34%, transparent);
   background: var(--signal-warn-soft);
   color: var(--signal-warn);
-  font-size: 13px;
+  font-size: var(--type-sm);
 }
 
 .rail-footer {
   margin-top: auto;
   padding: 10px 8px 2px;
   border-top: 1px solid var(--line-hair);
-  font-size: 11.5px;
+  font-size: var(--type-xs);
   line-height: 1.45;
   color: var(--ink-3);
 }
@@ -959,7 +1037,7 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
 }
 
 .chapter-header-row {
@@ -968,10 +1046,10 @@ button {
 }
 
 .new-chapter-btn {
-  min-height: 26px;
-  height: 26px;
+  min-height: 28px;
+  height: 28px;
   padding: 0 8px;
-  font-size: 12px;
+  font-size: var(--type-xs);
   color: var(--ink-3);
   border-color: transparent;
   flex-shrink: 0;
@@ -993,7 +1071,7 @@ button {
   align-items: baseline;
   gap: 4px 12px;
   color: var(--ink-3);
-  font-size: 12px;
+  font-size: var(--type-xs);
   letter-spacing: 0.02em;
 }
 
@@ -1053,8 +1131,9 @@ button {
 
 .chapter-actions .btn-ghost {
   height: 28px;
+  min-height: 28px;
   padding: 0 10px;
-  font-size: 12.5px;
+  font-size: var(--type-xs);
   color: var(--ink-2);
   border: 1px solid var(--line-hair);
 }
@@ -1069,7 +1148,7 @@ button {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 12px;
+  font-size: var(--type-xs);
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
@@ -1094,12 +1173,18 @@ button {
 .chapter-file-details,
 .recovery-compare summary {
   color: var(--ink-3);
-  font-size: 12px;
+  font-size: var(--type-xs);
+}
+
+.chapter-file-details summary,
+.recovery-compare summary {
+  padding-block: 5px;
+  line-height: 1.5;
 }
 
 .chapter-file-details summary {
   width: fit-content;
-  padding: 2px 4px;
+  padding-inline: 4px;
   margin-left: -4px;
   border-radius: 4px;
   color: var(--ink-3);
@@ -1121,7 +1206,7 @@ summary {
 /* 保持 CM6 既有行盒，选区和回到原位都依赖它。 */
 .chapter-writing-sheet {
   padding: 16px 0 32px;
-  color: var(--ink-prose);
+  color: var(--paper-ink);
   font: var(--text-size)/1.9 var(--font-reading);
 }
 
@@ -1183,13 +1268,13 @@ summary {
 }
 
 .comparison-heading h2 {
-  font-size: 16px;
+  font-size: var(--type-lg);
   font-family: var(--font-title);
 }
 
 .comparison-version h3 {
   margin-bottom: 6px;
-  font-size: 13px;
+  font-size: var(--type-sm);
   color: var(--ink-2);
 }
 
@@ -1204,14 +1289,17 @@ summary {
   overflow: auto;
 }
 
-/* 外观与排版弹层 */
+/* 外观与排版弹层（优先在触发键下方偏左安全区展开，运行时按视口与保存状态精确避让） */
 #reading-settings {
   position: fixed;
-  inset: 48px 16px auto auto;
+  top: var(--reading-popover-top, 48px);
+  left: var(--reading-popover-left, auto);
+  right: var(--reading-popover-right, min(280px, max(16px, 24vw)));
+  bottom: auto;
   margin: 0;
-  padding: 16px 18px;
-  width: min(320px, 92vw);
-  max-height: calc(100vh - 64px);
+  padding: 14px 16px;
+  width: min(312px, calc(100vw - 24px));
+  max-height: var(--reading-popover-max-height, calc(100vh - 64px));
   overflow: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--line-bezel) transparent;
@@ -1229,7 +1317,7 @@ summary {
 }
 
 #reading-settings h2 {
-  font: 600 15px/1.3 var(--font-ui);
+  font: 600 var(--type-md)/1.35 var(--font-ui);
   letter-spacing: 0.01em;
   margin: 0;
 }
@@ -1237,17 +1325,19 @@ summary {
 #reading-settings header button {
   width: 28px;
   height: 28px;
+  min-width: 28px;
+  min-height: 28px;
   padding: 0;
 }
 
 #reading-settings fieldset {
   border: none;
   padding: 0;
-  margin: 14px 0;
+  margin: 12px 0;
 }
 
 #reading-settings :is(legend, footer) {
-  font-size: 12px;
+  font-size: var(--type-xs);
   color: var(--ink-3);
 }
 
@@ -1267,8 +1357,10 @@ summary {
 
 #reading-settings fieldset button {
   flex: 1;
-  min-height: 30px;
-  font: 500 12.5px var(--font-ui);
+  min-height: 32px;
+  padding: 0 6px;
+  font: 500 var(--type-sm)/1 var(--font-ui);
+  white-space: nowrap;
   color: var(--ink-2);
   border: 1px solid transparent;
   background: transparent;
@@ -1290,13 +1382,13 @@ summary {
 }
 
 .reading-specimen {
-  margin: 16px 0 12px;
-  padding: 14px 16px;
-  border-radius: 8px;
-  background: var(--bg-stage);
+  margin: 12px 0 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--paper-bg);
   border: 1px solid var(--line-hair);
   font: var(--text-size)/1.85 var(--font-reading);
-  color: var(--ink-prose);
+  color: var(--paper-ink);
   text-align: center;
 }
 
@@ -1307,17 +1399,25 @@ summary {
 
 #reading-settings footer button {
   min-height: 28px;
-  padding: 3px 8px;
+  padding: 4px 8px;
+  font-size: var(--type-xs);
 }
 
 #reading-settings p {
   margin: 10px 0 0;
   color: var(--signal-warn);
-  font-size: 12.5px;
+  font-size: var(--type-xs);
 }
 
 /* 响应式与紧凑窗口（1000×660） */
 @media (max-width: 1080px) {
+  .chrome-bar {
+    padding: 0 12px;
+    gap: 10px;
+  }
+  .chrome-actions .btn {
+    padding: 0 8px;
+  }
   .stage-center {
     padding-inline: 22px;
   }
@@ -1327,6 +1427,10 @@ summary {
 }
 
 @media (max-height: 720px) {
+  .rail-left {
+    padding: 10px 8px 12px;
+    gap: 12px;
+  }
   .stage-center {
     padding-top: 16px;
     padding-bottom: 40px;
@@ -1352,7 +1456,10 @@ button:not(:disabled):active {
   filter: brightness(0.95);
 }
 
-:root[data-changing-paper] .studio-shell * {
+:root[data-changing-paper],
+:root[data-changing-paper] .studio-shell *,
+:root[data-changing-paper] .studio-shell *::before,
+:root[data-changing-paper] .studio-shell *::after {
   transition: none !important;
 }
 

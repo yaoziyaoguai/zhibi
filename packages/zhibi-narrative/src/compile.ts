@@ -1,6 +1,6 @@
 import { compare, sentenceRanges, slice, type ViewLocation } from "./locations.js";
-import { objectIssue, permittedEvidence, quoteIssue, rawSourceIssue } from "./materials.js";
-import { protectedText, visibility } from "./visibility.js";
+import { objectIssue, permittedEvidence, quoteIssue, rawSourceIssue, toolScreen } from "./materials.js";
+import { protectedText, stripPrivateNoteLines, visibility } from "./visibility.js";
 import type {
   ApprovedRequest, ApprovedToolTurn, CompileInput, CompileResult, MaterialEntry, NarrativeDiagnostic,
   NarrativeSource, NarrativeToolCall, QuoteEvidence,
@@ -51,11 +51,13 @@ function materialLocation(source: NarrativeSource) {
 
 type Wire = Pick<ApprovedRequest, "system" | "prompt" | "tools" | "turns">;
 
+const OMITTED_TOOL_NOTICE = "此前有查据未能返回当前可用的前文，请勿重复相同查询，直接依据现有材料作答。";
 function render(
   system: string,
   tools: boolean,
   chosen: readonly Item[],
   turns: readonly (readonly NarrativeToolCall[])[],
+  toolNotice?: string,
 ): Wire {
   const prompt: string[] = [];
   const replies = new Map<NarrativeToolCall, string[]>();
@@ -68,6 +70,9 @@ function render(
       const label = entry.label === undefined ? labels[entry.role] : entry.label;
       prompt.push(`【${label}】\n${text}`);
     }
+  }
+  if (toolNotice !== undefined) {
+    prompt.push(`【查据说明】\n${toolNotice}`);
   }
   const approvedTurns: ApprovedToolTurn[] = turns.map((calls) => ({
     calls,
@@ -114,6 +119,8 @@ export function compile(input: CompileInput): CompileResult {
   const items: Item[] = [];
   const tools = !blind && input.tools === true;
   let blocked = false;
+  let omittedToolQueries = 0;
+  let povViewerName: string | undefined;
 
   function skip(entry: Omit<MaterialEntry, "state">, issue: NarrativeDiagnostic, required: boolean): void {
     manifest.push({ ...entry, state: required ? "blocked" : "omitted", reason: issue.code });
@@ -137,7 +144,10 @@ export function compile(input: CompileInput): CompileResult {
     const text = name === undefined ? input.instruction : `${input.instruction}\n\n【视角人物】\n跟随${name}。`;
     const issue = screenText(text);
     if (issue !== undefined) skip(instruction, issue, true);
-    else items.push({ entry: instruction, text, priority: priorities.instruction, required: true });
+    else {
+      if (name !== undefined && protectedText(view.protection, name) === undefined) povViewerName = name;
+      items.push({ entry: instruction, text, priority: priorities.instruction, required: true });
+    }
   }
 
   function consider(source: NarrativeSource, toolCall?: NarrativeToolCall): void {
@@ -152,7 +162,7 @@ export function compile(input: CompileInput): CompileResult {
     let text: string;
     let issue: NarrativeDiagnostic | undefined;
     if (role === "task-object") {
-      text = source.object.text;
+      text = input.intent === "review" ? stripPrivateNoteLines(source.object.text) : source.object.text;
       issue = objectIssue(input, view, approved, source.object);
     } else if ("evidence" in source) {
       text = source.evidence.ref.quote;
@@ -190,7 +200,12 @@ export function compile(input: CompileInput): CompileResult {
       else items.push({ entry, text: fact.text, priority: priorities.fact, required: false });
     }
     const callIds = new Set<string>();
-    for (const [index, turn] of (input.turns === undefined ? [] : input.turns).entries()) {
+    const rawTurns = input.turns === undefined ? [] : input.turns;
+    const canRepeat = toolScreen(input, view, approved, [
+      ...(povViewerName === undefined ? [] : [povViewerName]),
+      ...items.filter(({ entry }) => entry.role === "fact" || entry.role === "task-object").map(({ text }) => text),
+    ]);
+    for (const [index, turn] of rawTurns.entries()) {
       const calls: NarrativeToolCall[] = [];
       const results = new Map(turn.results.map(({ id, sources }) => [id, sources]));
       if (turn.calls.length === 0 || turn.calls.length !== turn.results.length || results.size !== turn.results.length) {
@@ -205,14 +220,21 @@ export function compile(input: CompileInput): CompileResult {
           continue;
         }
         callIds.add(id);
-        if (screenText(query) !== undefined || screenText(id) !== undefined) {
+        if (!canRepeat(query, id)) {
+          omittedToolQueries += 1;
           skip(entry, { code: "unavailable-tool-query" }, false);
           continue;
         }
         const call = { id, query };
         calls.push(call);
         manifest.push({ ...entry, state: "included", text: query });
-        for (const source of matches) consider(source, call);
+        for (const source of matches) {
+          if (source.role !== "tool-result") {
+            skip({ id: source.id, role: source.role }, { code: "invalid-tool-turn" }, true);
+            continue;
+          }
+          consider(source, call);
+        }
       }
       if (calls.length > 0) turns.push(calls);
     }
@@ -232,6 +254,10 @@ export function compile(input: CompileInput): CompileResult {
       chosen.push(item);
       request = next;
     } else skip(item.entry, { code: "budget" }, false);
+  }
+  if (omittedToolQueries > 0 && protectedText(view.protection, OMITTED_TOOL_NOTICE) === undefined) {
+    const withNotice = render(system, tools, chosen, turns, OMITTED_TOOL_NOTICE);
+    if (fits(withNotice, input.budget)) request = withNotice;
   }
   for (const { entry, text } of chosen) manifest.push({ ...entry, state: "included", text });
   return { kind: "approved", request: request as ApprovedRequest, manifest, diagnostics };

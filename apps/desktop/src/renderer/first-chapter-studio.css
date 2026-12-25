@@ -9,7 +9,7 @@
   border-bottom: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line-hair));
   background: color-mix(in srgb, var(--accent-soft) 44%, var(--surface-subtle));
   color: var(--ink-1);
-  font: 12.5px/1.45 var(--font-ui);
+  font: var(--type-sm)/1.45 var(--font-ui);
   min-width: 0;
 }
 
@@ -41,7 +41,7 @@
   border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
   background: var(--accent-soft);
   color: color-mix(in srgb, var(--accent) 90%, var(--ink-1));
-  font: 580 11.5px/1.35 var(--font-ui);
+  font: 580 var(--type-xs)/1.35 var(--font-ui);
   letter-spacing: 0.03em;
   white-space: nowrap;
 }
@@ -93,10 +93,10 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  min-height: 24px;
+  min-height: 28px;
   padding: 2px 8px;
   border-radius: 5px;
-  font: 520 12px/1.3 var(--font-ui);
+  font: 520 var(--type-xs)/1.3 var(--font-ui);
   white-space: nowrap;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
@@ -150,31 +150,25 @@
   color: var(--accent-ink);
 }
 
-/* 每一步只突出这一次要点的操作。 */
-.zstudio:has(.first-studio[data-stage="start"]) .zstudio-submit:not(:hover) {
-  background: var(--surface-subtle);
-  border-color: var(--line-bezel);
-  color: var(--ink-2);
-  box-shadow: none;
-}
+/* 引导态保留主发送按钮视觉引导力，不弱化一键直发入口。 */
 
 @media (max-height: 720px) {
   .first-studio {
     min-height: 32px;
     padding-block: 4px;
-    font-size: 12px;
+    font-size: var(--type-xs);
   }
 
   .first-studio-badge {
     padding: 1px 7px;
-    font-size: 11px;
+    font-size: var(--type-xxs);
   }
 
   .first-studio-action,
   .first-studio-exit {
-    min-height: 22px;
+    min-height: 28px;
     padding: 1px 7px;
-    font-size: 11.5px;
+    font-size: var(--type-xs);
   }
 }
 
