@@ -4,6 +4,8 @@
  */
 
 import type { BookQuoteRef } from "@zhibi/book/client";
+import { observationRanges } from "@zhibi/narrative";
+import { stripAuthorPrivateNotes } from "./clean-manuscript.js";
 
 export interface StyleSampleInput {
   readonly chapterId?: string;
@@ -50,10 +52,6 @@ function visibleLength(text: string): number {
   return count;
 }
 
-function stripPrivateNotes(body: string): string {
-  return body.replace(/\r\n?/g, "\n").replace(/^[ \t]*%%.*(?:\r?\n|$)/gmu, "");
-}
-
 function extractSentences(text: string): string[] {
   return text
     .split(SENTENCE_SPLIT)
@@ -61,18 +59,32 @@ function extractSentences(text: string): string[] {
     .filter((s) => visibleLength(s) >= 2);
 }
 
+const closingQuotes = new Map([["“", "”"], ["‘", "’"], ["「", "」"], ["『", "』"]]);
+
+function balancedQuotes(text: string): boolean {
+  const stack: string[] = [];
+  for (const mark of text.match(/[“”‘’「」『』]/gu) ?? []) {
+    const close = closingQuotes.get(mark);
+    if (close !== undefined) stack.push(close);
+    else if (stack.pop() !== mark) return false;
+  }
+  return stack.length === 0;
+}
+
 function pickRepresentativeExample(chapterId: string, rawBody: string): BookQuoteRef | null {
-  const body = rawBody.replace(/\r\n?/g, "\n");
+  const body = rawBody.replace(/\r\n|[\r\n\u2028\u2029]/gu, "\n");
   const candidates: { quote: string; from: number; lineStart: number; lineEnd: number; score: number }[] = [];
-  const pattern = /[^。！？!?\n]{12,72}[。！？!?]/gu;
-  for (const match of body.matchAll(pattern)) {
-    const lineStart = body.lastIndexOf("\n", match.index) + 1;
-    const nl = body.indexOf("\n", match.index);
+  // 与编译器共用整句边界，保留引入语、引号内的分句和句末闭合符。
+  for (const { fromU16, toU16 } of observationRanges(body)) {
+    const unit = body.slice(fromU16, toU16);
+    const quote = unit.trim();
+    if (unit.includes("\n") || !/^.{12,72}[。！？!?]+[”’」』）】]*$/u.test(quote) || !balancedQuotes(quote)) continue;
+    const from = fromU16 + unit.indexOf(quote);
+    const lineStart = body.lastIndexOf("\n", from) + 1;
+    const nl = body.indexOf("\n", from);
     const lineEnd = nl === -1 ? body.length : nl;
     // 跳过整行以 %% 开头的私密批注，避免多句批注的后半句被提取进样章例句
-    if (/^[ \t]*%%/u.test(body.slice(lineStart, lineEnd))) continue;
-    const quote = match[0].trim();
-    const from = match.index + match[0].indexOf(quote);
+    if (/^[^\S\r\n\u2028\u2029]*%%/u.test(body.slice(lineStart, lineEnd))) continue;
     // 仅选章内唯一命中的句子，保证写入 styles.yaml 后可精确回溯
     if (body.indexOf(quote) !== body.lastIndexOf(quote)) continue;
     let score = 0;
@@ -88,8 +100,8 @@ function pickRepresentativeExample(chapterId: string, rawBody: string): BookQuot
   // prefix / suffix 严格限制在同一行内，绝不跨换行切入相邻的 %% 私密行
   const prefixStart = Math.max(best.lineStart, best.from - 16);
   const suffixEnd = Math.min(best.lineEnd, best.from + best.quote.length + 16);
-  const prefix = body.slice(prefixStart, best.from);
-  const suffix = body.slice(best.from + best.quote.length, suffixEnd);
+  const prefix = body.slice(prefixStart, best.from).replace(/^[\udc00-\udfff]/u, "");
+  const suffix = body.slice(best.from + best.quote.length, suffixEnd).replace(/[\ud800-\udbff]$/u, "");
   return {
     chapter: chapterId,
     quote: best.quote,
@@ -99,7 +111,7 @@ function pickRepresentativeExample(chapterId: string, rawBody: string): BookQuot
 }
 
 export function analyzeProseStyle(samples: ReadonlyArray<StyleSampleInput>): ExtractedStyleDraft {
-  const cleanedTexts = samples.map((s) => stripPrivateNotes(s.body)).filter((t) => visibleLength(t) > 0);
+  const cleanedTexts = samples.map((s) => stripAuthorPrivateNotes(s.body)).filter((t) => visibleLength(t) > 0);
   const joined = cleanedTexts.join("\n\n");
   const paragraphs = cleanedTexts
     .flatMap((t) => t.split("\n"))

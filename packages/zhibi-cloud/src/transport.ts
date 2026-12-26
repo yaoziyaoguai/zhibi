@@ -125,6 +125,7 @@ export function scopedFetch(
   profile: BoundProfile,
   roundSignal: AbortSignal,
   transport: typeof globalThis.fetch | undefined,
+  beforeSend?: () => void,
 ): typeof globalThis.fetch {
   const { kind, apiKey } = profile;
   let dispatched = false;
@@ -136,7 +137,6 @@ export function scopedFetch(
     }
     dispatched = true;
     const signal = init.signal == null ? roundSignal : AbortSignal.any([roundSignal, init.signal]);
-    signal.throwIfAborted();
     const body = init.body;
     const headers = new Headers({
       accept: SSE_CONTENT_TYPE,
@@ -152,6 +152,9 @@ export function scopedFetch(
       headers.set("authorization", `Bearer ${apiKey}`);
     }
     const send = async () => {
+      // SDK 的异步准备期间授权可能失效，复核到发送之间不能让出执行权。
+      signal.throwIfAborted();
+      beforeSend?.();
       if (transport === undefined) return directRequest(endpoint.url, headers, body, signal);
       const response = await transport(endpoint.url.href, { method: "POST", headers, body, signal, redirect: "error" });
       const stream = response.body;
@@ -169,7 +172,7 @@ export function scopedFetch(
     try {
       stream = await Promise.race([send(), cancelled]);
     } catch {
-      // HTTP 与 Fetch 错误可能回显请求内容、凭据或任意远端文本；不可交给 SDK 日志。
+      // 授权、中止和传输错误都可能包含私有信息，不可交给 SDK 日志。
       throw new Error("Provider transport failed");
     }
     return new Response(stream.pipeThrough(new TransformStream(), { signal }), {

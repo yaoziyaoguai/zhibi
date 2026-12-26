@@ -223,11 +223,13 @@ export function locateTarget(book: BookLocations, target: NarrativeTarget): View
   }
 }
 
+const LINE_BREAK = /[\r\n\u2028\u2029]/u;
+
 export function* sentenceRanges(body: string): Generator<TextRange> {
   let fromU16 = 0;
   // 句末的引号和括号属于本句，避免把右引号当作独立现场材料。
-  for (const match of body.matchAll(/\n|(?:[。！？!?；;]+|\.(?=[\s”’」』）】]|$))[”’」』）】]*/gu)) {
-    const toU16 = match[0] === "\n" ? match.index : match.index + match[0].length;
+  for (const match of body.matchAll(/\r\n|[\r\n\u2028\u2029]|(?:[。！？!?；;]+|\.(?=[\s”’」』）】]|$))[”’」』）】]*/gu)) {
+    const toU16 = LINE_BREAK.test(match[0]) ? match.index : match.index + match[0].length;
     if (fromU16 < toU16) yield { fromU16, toU16 };
     fromU16 = match.index + match[0].length;
   }
@@ -255,7 +257,7 @@ export function* observationRanges(body: string): Generator<TextRange> {
     }
     // 换行不能解除引语的可见性限制。标牌上分号分隔的数值也须连同出处整组核对。
     if (stack.length) continue;
-    if (posted && /[；;]/u.test(body[unit.toU16 - 1]!) && unit.toU16 < body.length && body[unit.toU16] !== "\n") continue;
+    if (posted && /[；;]/u.test(body[unit.toU16 - 1]!) && unit.toU16 < body.length && !LINE_BREAK.test(body[unit.toU16]!)) continue;
     yield { fromU16: start, toU16: unit.toU16 };
     start = undefined;
   }
@@ -264,7 +266,7 @@ export function* observationRanges(body: string): Generator<TextRange> {
 export function isSingleObservation(body: string, range: TextRange): boolean {
   const selected = slice(body, range);
   const text = selected.trim();
-  if (!text || selected.includes("\n")) return false;
+  if (!text || LINE_BREAK.test(selected)) return false;
   const start = range.fromU16 + selected.length - selected.trimStart().length;
   for (const unit of observationRanges(body)) {
     if (unit.toU16 <= start) continue;

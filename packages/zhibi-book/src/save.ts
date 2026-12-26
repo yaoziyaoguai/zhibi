@@ -57,6 +57,8 @@ const SAVE_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 const HASH_PATTERN = /^[0-9a-f]{64}$/;
 const CHECKOUT_TOKEN_PATTERN = /^git:[0-9a-f]{64}$/;
 const GIT_OBJECT_ID_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const PRIVATE_NOTE_LINE = /^[^\S\r\n\u2028\u2029]*%%/mu;
+const LINE_BREAK = /[\r\n\u2028\u2029]/u;
 const NEW_CHAPTER_ORDER_BASE = 100;
 
 const SAVE_STATUSES: ReadonlySet<string> = new Set(["saved", "conflict", "failed", "indeterminate"]);
@@ -1757,9 +1759,9 @@ export function createBookSaveService(env: BookSaveEnvironment): BookSaveService
   }
 
   function styleExampleMatches(example: BookQuoteRef, listing: BookWorkspaceListing): boolean {
-    if (/^[ \t]*%%/mu.test(example.quote) ||
-        (example.prefix !== undefined && /^[ \t]*%%/mu.test(example.prefix)) ||
-        (example.suffix !== undefined && /^[ \t]*%%/mu.test(example.suffix))) {
+    if (PRIVATE_NOTE_LINE.test(example.quote) ||
+        (example.prefix !== undefined && PRIVATE_NOTE_LINE.test(example.prefix)) ||
+        (example.suffix !== undefined && PRIVATE_NOTE_LINE.test(example.suffix))) {
       return false;
     }
     const chapter = listing.chapters.find((item) => item.id === example.chapter);
@@ -1772,10 +1774,12 @@ export function createBookSaveService(env: BookSaveEnvironment): BookSaveService
     if (!parsed.valid || parsed.id !== example.chapter) return false;
     const resolved = resolveBookQuote(parsed.body, example);
     if (resolved === null) return false;
-    const lineStart = parsed.body.lastIndexOf("\n", resolved.fromU16) + 1;
-    const nl = parsed.body.indexOf("\n", resolved.toU16);
-    const lineSlice = parsed.body.slice(lineStart, nl === -1 ? parsed.body.length : nl);
-    return !/^[ \t]*%%/mu.test(lineSlice);
+    // 只展开引文及邻文实际覆盖的行，避免截断的批注漏检，或把末尾换行后的批注算进来。
+    let before = resolved.fromU16 - (example.prefix?.length ?? 0);
+    let after = resolved.toU16 + (example.suffix?.length ?? 0) - 1;
+    while (before >= 0 && !LINE_BREAK.test(parsed.body.charAt(before))) before--;
+    while (after < parsed.body.length && !LINE_BREAK.test(parsed.body.charAt(after))) after++;
+    return !PRIVATE_NOTE_LINE.test(parsed.body.slice(before + 1, after));
   }
 
   function validateStyleProfile(raw: unknown): BookSaveStyleRequest["profile"] {

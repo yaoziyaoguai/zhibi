@@ -15,6 +15,7 @@ export interface LiveRun {
   readonly draftOption?: number;
   readonly handoff?: StudioSource | null;
   readonly usage?: StudioRun["usage"];
+  readonly thinking?: boolean;
 }
 
 export function hasKnownUsage(usage: StudioRun["usage"] | undefined): usage is NonNullable<StudioRun["usage"]> {
@@ -36,6 +37,7 @@ function phaseLabel(run: LiveRun) {
   if (run.phase === "grounding") return "核对取材";
   if (run.phase === "tool") return "查找前文";
   if (run.phase === "finished") return "整理结果";
+  if (run.thinking === true && run.preview === "") return "模型正在思考构思…";
   return run.preview ? "正在写作" : run.lookups > 0 ? "已查前文，等待回复" : "等待模型回复";
 }
 
@@ -68,7 +70,7 @@ export function StreamReader({ run, profile, onSource, onRead }: {
   return <section className="zstudio-stream" data-testid="studio-stream" aria-label="生成中的内容">
     {waiting ? <div className="zstudio-wait">
       <div className="zstudio-wait-mark"><InkIcon name={run.phase === "tool" ? "search" : "edit"} size={23} /></div>
-      <h2>{run.draftOption ? `正按第 ${run.draftOption} 个方向起草` : run.task.allowDraft ? "等待模型核对走向" :
+      <h2>{!run.stopping && run.thinking === true && run.preview === "" ? "模型正在思考构思…" : run.draftOption ? `正按第 ${run.draftOption} 个方向起草` : run.task.allowDraft ? "等待模型核对走向" :
         run.task.audition ? "试写同一场面" : run.task.intent === "draft" ? "等待章稿" :
         run.task.intent === "revise" ? "等待改稿" : run.task.intent === "review" ? "等待审稿意见" : "等待讨论回信"}</h2>
       {handoff && <div className="zstudio-wait-source" data-testid="studio-wait-source">

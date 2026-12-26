@@ -35,6 +35,34 @@ export type StudioIntent = "discuss" | "draft" | "revise" | "review";
 export type ReviewMode = "blind" | "continuity" | "facts";
 export const polishLabels = { dialogue: "对白精修", senses: "五感扩写", plain: "去套话", style: "个人文风" } as const;
 export type Polish = keyof typeof polishLabels;
+export type RaceVariant = "action" | "subtext";
+export type ReaderPersona = "retention" | "deduction" | "character";
+export type ProseIssueKind =
+  | "cliche_phrase"
+  | "structural_template"
+  | "action_repetition"
+  | "explain_over_action"
+  | "tail_moralizing";
+
+export interface ProseIssue {
+  readonly id: string;
+  readonly kind: ProseIssueKind;
+  readonly message: string;
+  readonly suggestion: string;
+  readonly span: ExactSpan;
+}
+
+export interface BlindGuessAlert {
+  readonly level: "safe" | "fair_clue" | "leak_risk";
+  readonly readerGuess: string;
+  readonly matchedHint?: string;
+}
+
+export interface OpenThreadItem {
+  readonly id: string;
+  readonly note: string;
+  readonly hasPublicPlant: boolean;
+}
 
 export interface SceneChoice {
   readonly pov?: BookPovSpec | null;
@@ -244,6 +272,12 @@ export interface StudioTaskInput {
   readonly useCurrent?: true;
   readonly contextId?: string;
   readonly restricted?: true;
+  readonly weaveForeshadowIds?: readonly string[];
+  readonly unstuck?: true;
+  readonly readerJury?: true;
+  readonly raceVariant?: RaceVariant;
+  readonly raceGroupId?: string;
+  readonly microPolish?: true;
 }
 
 export interface StudioTask extends StudioTaskInput {
@@ -282,11 +316,14 @@ export interface StudioOpinion {
   readonly span: ExactSpan;
   readonly evidence: StudioMaterial | null;
   readonly assessment?: "conflict" | "mystery" | "deception" | "uncertain";
+  readonly persona?: ReaderPersona;
+  readonly restrictedLocalOnly?: true;
 }
 
 export interface StudioUsage {
   readonly inputTokens: number;
   readonly outputTokens: number;
+  readonly reasoningTokens?: number;
   readonly cacheReadTokens: number;
   readonly cacheWriteTokens: number;
   readonly totalTokens: number;
@@ -305,6 +342,8 @@ export interface StudioRun {
   readonly materials: readonly StudioMaterial[];
   readonly result: CandidateRef | null;
   readonly opinionIds: readonly string[];
+  readonly blindPrediction?: BlindGuessAlert;
+  readonly warnings?: readonly string[];
   readonly at: number;
 }
 
@@ -354,6 +393,7 @@ export interface StudioPreview {
   readonly localObservations?: readonly { readonly key: string; readonly quote: string }[];
   readonly emptyHandoff?: true;
   readonly openThreads?: readonly string[];
+  readonly openThreadItems?: readonly OpenThreadItem[];
   readonly decisions?: readonly DecisionRef[];
   readonly lenses?: readonly CreativeLens[];
   readonly materials: readonly StudioMaterial[];
@@ -376,6 +416,7 @@ export type StudioResponse =
 
 export type StudioRunNotice =
   | { readonly event: "phase"; readonly phase: StudioRun["phase"]; readonly draftOption?: number }
+  | { readonly event: "thinking" }
   | { readonly event: "delta"; readonly text: string }
   | { readonly event: "usage"; readonly usage: StudioUsage | null }
   | { readonly event: "terminal"; readonly state: RunOutcome; readonly message: string | null; readonly result: CandidateRef | null };

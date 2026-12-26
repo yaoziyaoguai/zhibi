@@ -4,12 +4,12 @@ import {
   sentenceRanges, slice, validRange, within, type ChapterLocation,
 } from "./locations.js";
 import {
-  normalized, overlapBlocked, partitionSelection, protectedFragment, protectedRange, protectedText,
-  stripPrivateNoteLines, toolLiteralBlocked, toolTokens, type visibility,
+  normalized, overlapBlocked, partitionSelection, privateNoteRanges, protectedFragment, protectedRange, protectedText,
+  projectVisibleReviewText, toolLiteralBlocked, toolTokens, type visibility,
 } from "./visibility.js";
 import { hasForeignExclusivePerception, isCardlessContinuableStatement, isObservableAction } from "./observations.js";
 import type {
-  CandidateOrigin, CompileInput, NarrativeDiagnostic, NarrativeQuoteSource, QuoteEvidence, TaskObject, TextRange,
+  CandidateOrigin, CompileInput, NarrativeDiagnostic, NarrativeQuoteSource, QuoteEvidence, TaskObject, TextRange, VisibleTextProjection,
 } from "./types.js";
 
 type View = Extract<ReturnType<typeof visibility>, { kind: "ready" }>;
@@ -138,36 +138,46 @@ function operationIssue(input: CompileInput, view: View, origin: CandidateOrigin
   return protectedRange(view.protection, chapterId, range, { ignorePrivateNotes: allowMaskedNotes });
 }
 
-export function objectIssue(input: CompileInput, view: View, approved: readonly QuoteEvidence[], object: TaskObject): NarrativeDiagnostic | undefined {
-  const { range, text } = object;
+/** 只把实际通过检查的文本交给请求组装，避免组装时回退到带批注的原文。 */
+export function objectIssue(
+  input: CompileInput, view: View, approved: readonly QuoteEvidence[], object: TaskObject,
+): NarrativeDiagnostic | { readonly text: string } {
+  const { range } = object;
   if (object.kind === "chapter") {
-    const issue = operationIssue(input, view, object, text);
+    const issue = operationIssue(input, view, object, object.text);
     if (issue !== undefined) return issue;
-    if (input.intent === "review") {
-      const effectiveText = stripPrivateNoteLines(text);
-      if (effectiveText.trim().length === 0) return { code: "locked-material", chapterId: object.chapterId, range };
-      return protectedFragment(view.protection, effectiveText);
+  } else {
+    if (!validRange(object.body, range) || slice(object.body, range) !== object.text) return { code: "invalid-range", range };
+    if (input.intent !== "review" && privateNoteRanges(object.body).some((note) => overlaps(note, range))) {
+      return { code: "locked-material", range };
     }
-    return protectedFragment(view.protection, text);
+    if (object.origin !== undefined) {
+      const issue = operationIssue(input, view, object.origin);
+      if (issue !== undefined) return issue;
+    }
   }
-  if (!validRange(object.body, range) || slice(object.body, range) !== text) return { code: "invalid-range", range };
-  if (object.origin !== undefined) {
-    const issue = operationIssue(input, view, object.origin);
-    if (issue !== undefined) return issue;
-  }
+  let text = object.text;
+  let projection: VisibleTextProjection | undefined;
   if (input.intent === "review") {
-    const effectiveText = stripPrivateNoteLines(text);
-    if (effectiveText.trim().length === 0) return { code: "locked-material", range };
-    const candidate = effectiveText === text ? object : { ...object, text: effectiveText };
-    return rawSourceIssue(view, approved, effectiveText, candidate);
+    const body = object.kind === "chapter" ? view.book.chapters.get(object.chapterId)!.document.body : object.body;
+    const visible = projectVisibleReviewText(body, range);
+    if (visible === null) return { code: "locked-material", chapterId: object.kind === "chapter" ? object.chapterId : undefined, range };
+    projection = visible;
+    text = visible.visibleText;
   }
-  return rawSourceIssue(view, approved, text, input.intent === "discuss" ? undefined : object);
+  if (object.kind === "chapter") return protectedFragment(view.protection, text, view.knownPublicTerms) ?? { text };
+  const candidate = input.intent === "discuss" ? undefined : { ...object, text, projection };
+  return rawSourceIssue(view, approved, text, candidate) ?? { text };
 }
 
+type CheckedCandidate = Extract<TaskObject, { kind: "candidate" }> & { readonly projection?: VisibleTextProjection };
+
 // 选区可以止于句号之前。每一次命中都须在候选正文的对应位置保留完整原句。
-function stillIntact(candidate: Extract<TaskObject, { kind: "candidate" }>, sentence: string, original: string): boolean {
+function stillIntact(candidate: CheckedCandidate, sentence: string, original: string): boolean {
   for (let at = candidate.text.indexOf(sentence); at >= 0; at = candidate.text.indexOf(sentence, at + 1)) {
-    if (!candidate.body.startsWith(original, candidate.range.fromU16 + at)) return false;
+    const from = candidate.projection === undefined ? candidate.range.fromU16 + at
+      : candidate.projection.toOriginalRange(at, at + sentence.length)?.fromU16;
+    if (from === undefined || !candidate.body.startsWith(original, from)) return false;
   }
   return true;
 }
@@ -177,14 +187,14 @@ export function rawSourceIssue(
   view: View,
   approved: readonly QuoteEvidence[],
   text: string,
-  candidate?: Extract<TaskObject, { kind: "candidate" }>,
+  candidate?: CheckedCandidate,
 ): NarrativeDiagnostic | undefined {
-  return protectedFragment(view.protection, text) ?? quotedSentenceIssue(view, approved, text, candidate);
+  return protectedFragment(view.protection, text, view.knownPublicTerms) ?? quotedSentenceIssue(view, approved, text, candidate);
 }
 
 function quotedSentenceIssue(
   view: View, approved: readonly QuoteEvidence[], text: string,
-  candidate?: Extract<TaskObject, { kind: "candidate" }>,
+  candidate?: CheckedCandidate,
 ): NarrativeDiagnostic | undefined {
   const origin = candidate?.origin;
   for (const chapter of view.book.orderedEntries) {

@@ -232,6 +232,9 @@ export interface BookDiagnosticEntry {
 export interface BookNarrativeDiagnostic extends BookDiagnosticEntry {
   readonly code: BookNarrativeDiagnosticCode;
   readonly field: string;
+  /** 失效伏笔的备注仅供本地隔离，无法可靠提取时须暂停出站。 */
+  readonly protectedNote?: string;
+  readonly hasUnextractableNote?: true;
 }
 
 export interface PausedChapterGroup {

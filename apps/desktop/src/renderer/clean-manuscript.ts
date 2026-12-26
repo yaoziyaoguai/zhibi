@@ -3,7 +3,7 @@
  * 并按起点/番茄/晋江等连载后台习惯输出纯文本段落（不修改底层 Markdown 原件）。
  */
 
-const PRIVATE_NOTE_LINE = /^[ \t]*%%.*(?:\r?\n|$)/gmu;
+const PRIVATE_NOTE_LINE = /^[^\S\r\n\u2028\u2029]*%%[^\r\n\u2028\u2029]*(?:\r\n|[\r\n\u2028\u2029]|$)/gmu;
 
 const PAIRED_MARKS: ReadonlyArray<readonly [string, string, string]> = [
   ["“", "”", "双引号（“”）"],
@@ -30,7 +30,7 @@ export interface CleanManuscriptResult {
 
 /** 仅删除独占一行的 %% 私密批注，正文内的百分号（如 50%）原样保留。 */
 export function stripAuthorPrivateNotes(body: string): string {
-  return body.replace(/\r\n?/g, "\n").replace(PRIVATE_NOTE_LINE, "");
+  return body.replace(/\r\n|[\r\n\u2028\u2029]/gu, "\n").replace(PRIVATE_NOTE_LINE, "");
 }
 
 export function detectPunctuationWarnings(text: string): readonly string[] {

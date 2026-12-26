@@ -42,6 +42,7 @@ import {
   type BookWorkspaceListing,
   type WorkspacePortClient,
 } from "@zhibi/book/client";
+import { privateNoteRanges } from "@zhibi/narrative";
 import {
   WORKSPACE_PORT_WINDOW_MSG_TYPE,
   type DesktopShellState,
@@ -75,12 +76,12 @@ import { OrphanRecovery, readComparison, type Comparison } from "./RecoveryCompa
 import { BookShelf, formatCreateRejection, type ShelfErrorDetail } from "./BookShelf.js";
 import { Brand, InkIcon } from "./InkIcon.js";
 import { SearchPanel, type QuoteJump } from "./SearchPanel.js";
-import { StudioDesk } from "./StudioDesk.js";
+import { StudioDesk, type StudioOpenSource as Source } from "./StudioDesk.js";
 import { StudioImpact } from "./StudioImpact.js";
 import { connectBookAndStudio, type StudioClient } from "./studio-client.js";
 import "./navigation.css";
 import { adoptionCreationId, exactSpan, locateSpan, sameCandidate, type OfficialTarget, type StudioCandidate,
-  type StudioMaterial, type WritingTarget } from "../shared/studio-contract.js";
+  type WritingTarget } from "../shared/studio-contract.js";
 
 interface WorkspaceBinding {
   readonly payload: WorkspacePortDeliveryPayload;
@@ -88,7 +89,6 @@ interface WorkspaceBinding {
   readonly studio: StudioClient;
 }
 
-type Source = NonNullable<StudioMaterial["source"]>;
 type CaptureScope = "append" | "chapter" | "selection" | "cursor";
 
 const LAST_MENTION_INDEX_WAIT_MS = 2_000;
@@ -150,6 +150,27 @@ export function resolveImpactContext(state: {
   const initialQuote =
     state.hasChapter && trimmedQuote.length > 0 ? trimmedQuote : undefined;
   return { initialEntityId, initialQuote };
+}
+
+export function preservesPrivateNoteLines(before: string, range: { readonly from: number; readonly to: number }, replacement: string): boolean {
+  const notes = privateNoteRanges(before);
+  if (!notes.length) return true;
+  const after = before.slice(0, range.from) + replacement + before.slice(range.to);
+  const delta = replacement.length - (range.to - range.from);
+  const lines = new Map(privateNoteRanges(after).map(({ fromU16, toU16 }) =>
+    [fromU16, after.slice(fromU16, toU16).replace(/(?:\r\n|[\r\n\u2028\u2029])$/u, "")]));
+  return notes.every(({ fromU16, toU16 }) => {
+    if (fromU16 < range.to && range.from < toU16) return false;
+    // 两端一起平移，光标在批注换行之后插入时，前一行的终点不动。
+    const shift = fromU16 >= range.to ? delta : 0;
+    const nextFrom = fromU16 + shift;
+    const nextTo = toU16 + shift;
+    const original = before.slice(fromU16, toU16);
+    const atLineStart = nextFrom === 0 || (/[\r\n\u2028\u2029]/u.test(after[nextFrom - 1]!) &&
+      !(after[nextFrom - 1] === "\r" && after[nextFrom] === "\n"));
+    return atLineStart && after.slice(nextFrom, nextTo) === original &&
+      lines.get(nextFrom) === original.replace(/(?:\r\n|[\r\n\u2028\u2029])$/u, "");
+  });
 }
 
 export function App() {
@@ -1128,12 +1149,18 @@ export function App() {
         } else {
           insert = candidateVersion.replacement;
           if (target.span !== null) {
-            const range = locateSpan(disk.body, target.span, unchanged);
-            if (range === null) throw new Error("选区已有改动或位置不唯一。请比较原文并重新圈选。");
+            if (!unchanged) throw new Error("选区对应的正式稿基线已变化，请比较原文并重新圈选。");
+            const range = locateSpan(disk.body, target.span, true);
+            if (range === null || privateNoteRanges(disk.body).some((note) => note.fromU16 < range.to && range.from < note.toU16)) {
+              throw new Error("选区已有改动、落入私密批注或位置不唯一。请比较原文并重新圈选。");
+            }
             ({ from, to } = range);
           } else {
             if (!unchanged || target.cursor === undefined) throw new Error("续写光标已变化，请重新捕获。");
             from = to = target.cursor;
+          }
+          if (!preservesPrivateNoteLines(disk.body, { from, to }, insert)) {
+            throw new Error("替换结果破坏了相邻私密批注的行首边界，请调整选区或保留换行。");
           }
         }
       }
@@ -1175,7 +1202,9 @@ export function App() {
   async function showStudioSource(source: Source, revise?: string) {
     const binding = bindingRef.current;
     closeStudio();
-    const span = { from: 0, to: source.quote.length, quote: source.quote, prefix: source.prefix ?? "", suffix: source.suffix ?? "" };
+    const from = source.from ?? 0;
+    const span = { from, to: source.to ?? from + source.quote.length, quote: source.quote,
+      prefix: source.prefix ?? "", suffix: source.suffix ?? "" };
     if (chapterRef.current?.document.id !== source.chapter) await handleRead({ id: source.chapter }, `id:${source.chapter}`);
     const current = chapterRef.current;
     if (current?.document.id !== source.chapter || bindingRef.current !== binding) return;
@@ -1184,10 +1213,11 @@ export function App() {
     if (revise !== undefined && (current.view.unsaved || current.view.sha !== source.fileHashHex)) {
       throw new Error("正式稿已变化，请保存后重新预演影响。");
     }
-    const notice = access.selectSpan(span);
-    if (notice !== null) setReadError(notice);
-    else if (revise !== undefined) {
-      setReadError(null);
+    const notice = access.selectSpan(span, {
+      fileHashHex: source.fileHashHex, opinionId: source.opinionId, exact: source.from !== undefined,
+    });
+    setReadError(notice);
+    if (notice === null && revise !== undefined) {
       setLaunchRequest({ id: crypto.randomUUID(), instruction: revise, revise: true });
       setStudioOpen(true);
     }

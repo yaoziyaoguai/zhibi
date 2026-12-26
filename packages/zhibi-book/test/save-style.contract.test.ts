@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { createNewBook, mountV1Book } from "../src/index.js";
-import { indexFragments, locateMentions, makeMentionLexicon, maskPrivateNoteLines } from "../src/search-content.js";
+import { indexFragments, locateMentions, makeMentionLexicon, maskPrivateNoteLines, quoteForSpan } from "../src/search-content.js";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const swapHelperPath = path.resolve(testDir, "../dist/native/rename-swap");
@@ -207,13 +207,59 @@ describe("saveStyle 受控原子写入契约", () => {
     expect(fs.readFileSync(secretFile, "utf8")).toBe("SECRET");
   });
 
+  it("saveStyle 拒绝全角缩进及 Unicode 换行后的批注引文与邻文，仍允许相邻正文", () => {
+    const bookDir = makeTempDir("zhibi-style-notes-");
+    expect(createNewBook({ bookDir, title: "批注书" }).ok).toBe(true);
+    const volume = path.join(bookDir, "manuscript", "v_1");
+    fs.mkdirSync(volume, { recursive: true });
+    const body = "灯灭了。\n\u3000%% 备忘。暗号是月亮。\u2028夜色如墨。\n雷响了。\u2028%% 备忘。钥匙在井里。\u2029风停了。";
+    fs.writeFileSync(path.join(volume, "notes.md"), "---\nid: ch_notes\norder: 1\ntitle: 灯\n---\n" + body);
+    const repo = mountV1Book(bookDir, { recoveryRoot: makeTempDir("zhibi-style-rec-"), swapHelperPath });
+    expect(repo.read({ id: "ch_notes" })).toMatchObject({ kind: "chapter", body });
+    const saveExample = (example: { quote: string; prefix?: string; suffix?: string }) => repo.saveStyle({
+      mountId: repo.mountId,
+      profile: {
+        id: "s_notes", name: "短句", directives: [], bannedTerms: [],
+        examples: [{ chapter: "ch_notes", ...example }],
+      },
+    });
+    expect(saveExample({ quote: "暗号是月亮。" }).status).toBe("conflict");
+    expect(saveExample({ quote: "钥匙在井里。" }).status).toBe("conflict");
+    expect(saveExample({ quote: "夜色如墨。", prefix: "\u3000%% 备忘。暗号是月亮。\u2028" }).status).toBe("conflict");
+    expect(saveExample({ quote: "夜色如墨。", prefix: "暗号是月亮。\u2028" }).status).toBe("conflict");
+    expect(saveExample({ quote: "灯灭了。", suffix: "\n\u3000%% 备忘。" }).status).toBe("conflict");
+    expect(fs.existsSync(path.join(bookDir, "styles.yaml"))).toBe(false);
+    expect(saveExample({ quote: "夜色如墨。\n雷响了。", prefix: "\u2028", suffix: "\u2028" }).status).toBe("saved");
+  });
+
+  it.each([
+    ["LF", "\n", "\u3000"], ["CRLF", "\r\n", "\u3000"], ["CR", "\r", "\u3000"],
+    ["LS", "\u2028", ""], ["PS", "\u2029", "\u3000"],
+  ])("%s 批注等长屏蔽，前后引文保留 UTF-16 坐标且不包含换行符", (_, lineBreak, indent) => {
+    const note = indent + "%% 私密批注🌙";
+    const body = ["灯灭了", note, "夜色如墨"].join(lineBreak);
+    const masked = maskPrivateNoteLines(body);
+    expect(masked).toBe(["灯灭了", " ".repeat(note.length), "夜色如墨"].join(lineBreak));
+    expect(masked.indexOf("夜色")).toBe(body.indexOf("夜色"));
+    const source = { id: "ch_notes", title: "灯", fileHashHex: "0".repeat(64), body };
+    expect(quoteForSpan(source, { from: 0, to: 1 })).toMatchObject({ quote: "灯灭了", fromU16: 0, toU16: 3 });
+    const from = body.indexOf("夜色");
+    expect(quoteForSpan(source, { from, to: from + 2 })).toMatchObject({
+      quote: "夜色如墨", fromU16: from, toU16: body.length,
+    });
+    const repeated = body + lineBreak + "灯灭了";
+    expect(quoteForSpan({ ...source, body: repeated }, {
+      from: repeated.lastIndexOf("灯灭了"), to: repeated.length,
+    }).needsContext).toBe(true);
+  });
+
   it("maskPrivateNoteLines 屏蔽 %% 批注不进分词/提及索引且保持后续正文 UTF-16 偏移不变", () => {
     const body = "%% 老崔其实是卧底\n陆沉推开了茶寮的木门。";
     const masked = maskPrivateNoteLines(body);
     expect(masked.length).toBe(body.length);
     const lexicon = makeMentionLexicon([
-      { id: "e_cui", name: "老崔", kind: "character", aliases: [], factCount: 0 },
-      { id: "e_lu", name: "陆沉", kind: "character", aliases: [], factCount: 0 },
+      { id: "e_cui", relPath: "codex/e_cui.yaml", name: "老崔", kind: "character", aliases: [], factCount: 0 },
+      { id: "e_lu", relPath: "codex/e_lu.yaml", name: "陆沉", kind: "character", aliases: [], factCount: 0 },
     ]);
     const mentions = locateMentions(body, lexicon);
     expect(mentions.map((m) => body.slice(m.from, m.to))).toEqual(["陆沉"]);

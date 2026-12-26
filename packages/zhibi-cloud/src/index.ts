@@ -1,10 +1,17 @@
 import type { ApprovedRequest } from "@zhibi/narrative";
-import type { AssistantMessage, Message, Model, StreamOptions, Tool, Usage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message, Model, StreamOptions as ProviderStreamOptions, Tool, Usage } from "@earendil-works/pi-ai";
 import { stream as anthropic } from "@earendil-works/pi-ai/api/anthropic-messages";
 import { stream as completions } from "@earendil-works/pi-ai/api/openai-completions";
 import { stream as responses } from "@earendil-works/pi-ai/api/openai-responses";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
+import {
+  defaultStreamTimeoutMs, resolveReasoningDispatch, type ReasoningDispatch, type ReasoningEffort,
+} from "./provider-capabilities.js";
 import { resolveEndpoint, scopedFetch } from "./transport.js";
+
+export {
+  computeApprovedPrefixHash, defaultStreamTimeoutMs, resolveReasoningDispatch, type ReasoningEffort,
+} from "./provider-capabilities.js";
 
 export type CloudProfileKind = "openai" | "anthropic" | "compatible";
 
@@ -16,18 +23,25 @@ export interface BoundProfile {
   apiKey: string;
   contextWindow: number;
   maxOutputTokens: number;
-  reasoningEffort?: "max";
+  reasoningEffort?: ReasoningEffort;
 }
 
-export interface CloudStreamOptions {
+export interface StreamOptions {
+  /** 在实际发送前同步复核授权，抛出异常即阻止本轮出站。 */
+  readonly beforeSend?: () => void;
+  /** 模型输出思考增量时回调，用于刷新等待态心跳，不产出额外 CloudEvent。 */
+  readonly onThinking?: () => void;
   fetch?: typeof globalThis.fetch;
   ttftTimeoutMs?: number;
   idleChunkTimeoutMs?: number;
 }
 
+export type CloudStreamOptions = StreamOptions;
+
 export interface CloudUsage {
   inputTokens: number;
   outputTokens: number;
+  reasoningTokens?: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
   totalTokens: number;
@@ -57,21 +71,25 @@ const FIND_SOURCE: Tool = {
 
 type ProviderModel = Model<"anthropic-messages"> | Model<"openai-completions"> | Model<"openai-responses">;
 
-function makeModel(profile: BoundProfile, { baseUrl, api }: NonNullable<ReturnType<typeof resolveEndpoint>>): ProviderModel {
+function makeModel(
+  profile: BoundProfile,
+  { baseUrl, api }: NonNullable<ReturnType<typeof resolveEndpoint>>,
+  dispatch: ReasoningDispatch,
+): ProviderModel {
   const common = {
     id: profile.model,
     name: profile.model,
     provider: profile.kind,
     baseUrl,
     input: ["text" as const],
-    reasoning: profile.reasoningEffort !== undefined,
+    reasoning: dispatch.enabled,
     contextWindow: profile.contextWindow,
     maxTokens: profile.maxOutputTokens,
     // 自定义模型没有已核实的价格，费用不属于本模块的返回契约。
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   };
   if (api === "anthropic-messages") {
-    return { ...common, api, compat: { supportsMessageThreads: false } };
+    return { ...common, api, compat: { supportsMessageThreads: false, forceAdaptiveThinking: dispatch.forceAdaptiveThinking } };
   }
   if (api === "openai-responses") {
     return { ...common, api, compat: { promptCacheKeyMode: "disabled", supportsMaxOutputTokens: true } };
@@ -82,6 +100,9 @@ function makeModel(profile: BoundProfile, { baseUrl, api }: NonNullable<ReturnTy
     api: "openai-completions",
     compat: {
       supportsStore: official,
+      // 兼容网关统一透传 reasoning_effort，避免 SDK 按域名省略或改写该字段。
+      supportsReasoningEffort: true,
+      thinkingFormat: "openai",
       maxTokensField: official ? "max_completion_tokens" : "max_tokens",
       supportsUsageInStreaming: true,
       supportsFinishReason: true,
@@ -90,6 +111,9 @@ function makeModel(profile: BoundProfile, { baseUrl, api }: NonNullable<ReturnTy
     },
   };
 }
+
+// DeepSeek 混合/默认思考模型在未启用推理或工具续轮时需显式关闭思考，避免配额饥饿与工具续轮缺少 reasoning_content 报 400。
+const DEEPSEEK_DEFAULT_THINKING_MODEL = /^(?:[^/]+\/)?deepseek-(?:flash|v4|reasoner)(?:$|-)/iu;
 
 function approvedContext(request: ApprovedRequest, model: ProviderModel) {
   const timestamp = Date.now();
@@ -112,7 +136,11 @@ function approvedContext(request: ApprovedRequest, model: ProviderModel) {
       });
     }
   }
-  return normalizeContext({ systemPrompt: request.system, messages, tools: request.tools ? [FIND_SOURCE] : [] });
+  return normalizeContext({
+    systemPrompt: request.system,
+    messages,
+    tools: request.tools || (request.turns.length > 0 && model.api === "openai-completions") ? [FIND_SOURCE] : [],
+  });
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -168,6 +196,7 @@ class ProviderReport {
     if (!this.reported) return null;
     const result = {
       inputTokens: usage.input, outputTokens: usage.output,
+      ...(count(usage.reasoning) && usage.reasoning > 0 ? { reasoningTokens: usage.reasoning } : {}),
       cacheReadTokens: usage.cacheRead, cacheWriteTokens: usage.cacheWrite,
       totalTokens: this.total === undefined ? usage.totalTokens : this.total,
     };
@@ -200,29 +229,35 @@ function toolQuery(raw: string): string | null {
 export async function* stream(
   request: ApprovedRequest,
   profile: BoundProfile,
-  signal: AbortSignal,
-  { fetch, ttftTimeoutMs, idleChunkTimeoutMs }: CloudStreamOptions = {},
+  signal?: AbortSignal,
+  options?: StreamOptions,
 ): AsyncIterable<CloudEvent> {
   const round: Round = { type: "round", reason: "error", calls: [], usage: null };
-  if (signal.aborted) {
+  if (signal?.aborted) {
     yield { ...round, reason: "aborted" };
     return;
   }
   const endpoint = resolveEndpoint(profile);
   if (endpoint === null || typeof profile.apiKey !== "string" || !/^[!-~]+$/u.test(profile.apiKey)
     || (endpoint.api === "openai-responses" && !profile.apiKey.startsWith("sk-"))
-    || profile.model.trim() === "" || (profile.reasoningEffort !== undefined && profile.kind !== "openai")
+    || profile.model.trim() === ""
     || (profile.kind === "anthropic" && profile.apiKey.includes("sk-ant-oat"))) {
     yield round;
     return;
   }
-  const model = makeModel(profile, endpoint);
+  const dispatch = resolveReasoningDispatch(profile, endpoint.api, request);
+  if (dispatch === null) {
+    yield round;
+    return;
+  }
+  const model = makeModel(profile, endpoint, dispatch);
   const context = approvedContext(request, model);
+  const { fetch: transport, ttftTimeoutMs, idleChunkTimeoutMs } = options ?? {};
   const controller = new AbortController();
   const cancel = () => controller.abort();
-  signal.addEventListener("abort", cancel, { once: true });
+  signal?.addEventListener("abort", cancel, { once: true });
   // MAX 实测在收到 HTTP 200 后，6,144 个推理 token 用了约 105 秒，之后才可能出现正文。
-  const defaultTimeoutMs = profile.reasoningEffort === "max" ? 600_000 : 60_000;
+  const defaultTimeoutMs = defaultStreamTimeoutMs(dispatch.reasoningEffort);
   let timedOut = false;
   const timeout = () => {
     timedOut = true;
@@ -230,20 +265,38 @@ export async function* stream(
   };
   let timer = setTimeout(timeout, ttftTimeoutMs ?? defaultTimeoutMs);
   const report = new ProviderReport();
-  const options: StreamOptions = {
+  const providerOptions: ProviderStreamOptions = {
     apiKey: profile.apiKey,
     maxTokens: profile.maxOutputTokens,
     maxRetries: 0,
     cacheRetention: "none",
     disableContinuation: true,
     signal: controller.signal,
-    fetch: scopedFetch(endpoint, profile, controller.signal, fetch),
+    fetch: scopedFetch(endpoint, profile, controller.signal, transport, options?.beforeSend),
     onProviderStreamEvent: (data) => report.observe(data, model.api),
   };
   try {
-    const openAiOptions = { ...options, reasoningEffort: profile.reasoningEffort };
-    const events = model.api === "anthropic-messages" ? anthropic(model, context, options)
-      : model.api === "openai-responses" ? responses(model, context, openAiOptions) : completions(model, context, openAiOptions);
+    const openAiOptions = { ...providerOptions, reasoningEffort: dispatch.reasoningEffort };
+    const completionsOptions = {
+      ...openAiOptions,
+      onPayload: (payload: unknown) => {
+        if (!record(payload)) return undefined;
+        let next: Record<string, unknown> | undefined;
+        if (!request.tools && request.turns.length > 0) {
+          next = { ...payload, tool_choice: "none" };
+        }
+        if (
+          profile.kind === "compatible"
+          && !dispatch.enabled
+          && DEEPSEEK_DEFAULT_THINKING_MODEL.test(profile.model.trim())
+        ) {
+          next = { ...(next ?? payload), thinking: { type: "disabled" } };
+        }
+        return next;
+      },
+    };
+    const events = model.api === "anthropic-messages" ? anthropic(model, context, { ...providerOptions, ...dispatch.anthropicOptions })
+      : model.api === "openai-responses" ? responses(model, context, openAiOptions) : completions(model, context, completionsOptions);
     const calls: { id: string; query: string }[] = [];
     const usedIds = new Set(request.turns.flatMap((turn) => turn.calls.map(({ id }) => id)));
     const argumentsByIndex = new Map<number, string>();
@@ -257,6 +310,9 @@ export async function* stream(
         if (typeof event.delta !== "string") break;
         clearTimeout(timer);
         timer = setTimeout(timeout, idleChunkTimeoutMs ?? defaultTimeoutMs);
+        if (event.type === "thinking_delta") {
+          options?.onThinking?.();
+        }
       }
       if (event.type === "text_delta") {
         yield { type: "delta", text: event.delta };
@@ -292,7 +348,7 @@ export async function* stream(
     if (controller.signal.aborted) round.reason = timedOut ? "timeout" : "aborted";
   } finally {
     clearTimeout(timer);
-    signal.removeEventListener("abort", cancel);
+    signal?.removeEventListener("abort", cancel);
     controller.abort();
   }
   yield round;

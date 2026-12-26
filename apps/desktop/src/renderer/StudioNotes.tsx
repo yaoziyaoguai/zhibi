@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import {
   sameCandidate, sameChapter, sameRefs, targetLabel, type DecisionDestination, type DecisionRef, type StudioCandidate,
   type BriefRevision, type ChapterBrief, type DirectionOption, type PlotChapter, type ReviewMode, type StudioDecision, type StudioMaterial, type StudioMessage, type StudioOpinion,
-  type StudioTopic,
+  type BlindGuessAlert, type ReaderPersona, type StudioTopic,
 } from "../shared/studio-contract.js";
 import { candidateLabel } from "./StudioManuscript.js";
 import { StudioExpertise } from "./StudioLenses.js";
@@ -14,6 +14,12 @@ export type StudioSource = NonNullable<StudioMaterial["source"]>;
 export const reviewLabels: Record<ReviewMode, string> = { blind: "盲读", continuity: "连续性审校", facts: "事实提议" };
 const assessments: Record<NonNullable<StudioOpinion["assessment"]>, string> = {
   conflict: "规则冲突", mystery: "叙事留谜", deception: "人物声称或误导", uncertain: "证据不足",
+};
+const personaLabels: Record<ReaderPersona, string> = {
+  retention: "追更体感", deduction: "推理预期", character: "人物逻辑",
+};
+const predictionLabels: Record<BlindGuessAlert["level"], string> = {
+  leak_risk: "疑似过早漏底", fair_clue: "线索可回看", safe: "未命中已登记底牌",
 };
 
 export function MaterialList({ materials, omitted, onOmit, onSource, pickup, onPickup }: {
@@ -349,8 +355,15 @@ export function StudioOpinions({ topic, busy, onLocate, onRevise, onRecord, onSo
       return <section key={run.id}>
         <header className="zstudio-inline zstudio-spread"><h3>{mode === undefined ? "审稿" : reviewLabels[mode]}</h3>
           <span className="zstudio-muted">{ref === undefined ? targetLabel(run.task.target) : `稿版 ${candidateLabel(ref, topic.candidates)}`}</span></header>
+        {run.blindPrediction && <div className="zstudio-prediction" data-testid="studio-blind-prediction">
+          <span className="zstudio-badge" data-level={run.blindPrediction.level}>{predictionLabels[run.blindPrediction.level]}</span>
+          <p>推理读者猜测「{run.blindPrediction.readerGuess}」</p>
+          <small>本机比对，未将底牌发往云端</small>
+        </div>}
         {result.length === 0 && <p className="zstudio-muted" data-testid="studio-review-empty">这次没有给出意见。</p>}
         {result.map((opinion) => <article key={opinion.id} className="zstudio-opinion" data-testid="studio-opinion" data-opinion-id={opinion.id}>
+          {opinion.persona && <span className="zstudio-badge" data-persona={opinion.persona}>{personaLabels[opinion.persona]}</span>}
+          {opinion.restrictedLocalOnly && <span className="zstudio-badge">触及本机底牌 · 仅本地参考</span>}
           {opinion.assessment !== undefined && <span className="zstudio-assessment" data-testid="studio-assessment" data-assessment={opinion.assessment}>{assessments[opinion.assessment]}</span>}
           <p>{opinion.text}</p>
           <blockquote>{opinion.span.quote}</blockquote>
@@ -358,7 +371,9 @@ export function StudioOpinions({ topic, busy, onLocate, onRevise, onRecord, onSo
           <div className="zstudio-inline">
             <button className="zstudio-link" type="button" data-testid="studio-opinion-jump" onClick={() => onLocate(opinion)}>定位所指原句</button>
             {opinion.kind === "facts" ? <button className="btn" type="button" data-testid="studio-fact-from-opinion" disabled={busy}
-              onClick={() => onRecord(opinion)}>核对这条事实</button> : <button className="btn" type="button" data-testid="studio-opinion-revise" disabled={busy}
+              onClick={() => onRecord(opinion)}>核对这条事实</button> : <button className="btn" type="button" data-testid="studio-opinion-revise"
+              disabled={busy || opinion.restrictedLocalOnly === true}
+              title={opinion.restrictedLocalOnly ? "这条意见仅供本地参考，请直接输入不泄底的修改要求。" : undefined}
               onClick={() => onRevise(opinion)}>按这条返修</button>}
           </div>
         </article>)}

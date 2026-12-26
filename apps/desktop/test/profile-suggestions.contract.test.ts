@@ -358,9 +358,16 @@ describe("模型 ID 候选目录与默认值契约", () => {
       maxOutputTokens: 8192,
       source: "preset",
     });
+    expect(findModelSuggestion("compatible", "deepseek-flash")).toMatchObject({
+      baseUrl: "https://api.deepseek.com/v1",
+      contextWindow: 128_000,
+      maxOutputTokens: 32_768,
+      source: "preset",
+    });
     expect(findModelSuggestion("compatible", "deepseek-reasoner")).toMatchObject({
+      baseUrl: "https://api.deepseek.com/v1",
       contextWindow: 64_000,
-      maxOutputTokens: 8192,
+      maxOutputTokens: 32_768,
       source: "preset",
     });
     expect(findModelSuggestion("openai", "")).toBeNull();
@@ -455,7 +462,7 @@ describe("模型 ID 候选目录与默认值契约", () => {
     expect(ctrl.getState().form.baseUrl).toBe(SYNTHETIC_GATEWAY);
     expect(ctrl.getState().form.hasApiKey).toBe(true);
     expect(ctrl.getState().form.contextWindow).toBe(64_000);
-    expect(ctrl.getState().form.maxOutputTokens).toBe(8192);
+    expect(ctrl.getState().form.maxOutputTokens).toBe(32_768);
 
     // 6. 自由输入任意自定义模型 ID 回落默认 128000，再手动覆写为 96000 并保存
     ctrl.setModel("my-gateway/novel-free-id");
@@ -493,6 +500,49 @@ describe("模型 ID 候选目录与默认值契约", () => {
       contextWindow: 96_000,
       maxOutputTokens: 6000,
     });
+  });
+
+  it("兼容网关空白端点点选 deepseek-flash 自动填入官方地址与 128000 / 32768，手工填写网关后点芯片不覆盖", async () => {
+    const userData = makeUserData();
+    const storage = createFakeStorage();
+    const store = new ProfileStore(userData, storage, "darwin");
+    const ctrl = createProfileWindowController({
+      bridge: bridgeFromStore(store),
+      closeWindow: vi.fn(),
+    });
+    await ctrl.load();
+
+    // 1. 切到 compatible（此时端点为空）-> 点选 deepseek-flash 自动填入官方地址、origin 与令牌上限
+    ctrl.setKind("compatible");
+    expect(ctrl.getState().form.baseUrl).toBe("");
+    expect(ctrl.getState().form.originValid).toBe(false);
+
+    ctrl.selectModelSuggestion("deepseek-flash");
+    expect(ctrl.getState().form.baseUrl).toBe("https://api.deepseek.com/v1");
+    expect(ctrl.getState().form.originText).toBe("目标来源：https://api.deepseek.com");
+    expect(ctrl.getState().form.originValid).toBe(true);
+    expect(ctrl.getState().form.contextWindow).toBe(128_000);
+    expect(ctrl.getState().form.maxOutputTokens).toBe(32_768);
+
+    // 2. 端点仍来自建议芯片时，切换点选另一预设芯片会同步切换对应官方端点，并避免跨端点串投密钥
+    ctrl.setApiKey(SYNTHETIC_KEY_A);
+    expect(ctrl.getState().form.hasApiKey).toBe(true);
+    ctrl.selectModelSuggestion("deepseek-ai/DeepSeek-V3");
+    expect(ctrl.getState().form.baseUrl).toBe("https://api.siliconflow.cn/v1");
+    expect(ctrl.getState().form.originText).toBe("目标来源：https://api.siliconflow.cn");
+    expect(ctrl.getState().form.originValid).toBe(true);
+    expect(ctrl.getState().form.hasApiKey).toBe(false);
+
+    // 3. 手工填写自建中转网关后再点选芯片：绝不覆盖手工地址，也不清空密钥
+    ctrl.setEndpoint(SYNTHETIC_GATEWAY);
+    ctrl.setApiKey(SYNTHETIC_KEY_B);
+    ctrl.selectModelSuggestion("deepseek-flash");
+    expect(ctrl.getState().form.baseUrl).toBe(SYNTHETIC_GATEWAY);
+    expect(ctrl.getState().form.originText).toBe("目标来源：https://compat-suggest.example.test");
+    expect(ctrl.getState().form.originValid).toBe(true);
+    expect(ctrl.getState().form.contextWindow).toBe(128_000);
+    expect(ctrl.getState().form.maxOutputTokens).toBe(32_768);
+    expect(ctrl.getState().form.hasApiKey).toBe(true);
   });
 });
 

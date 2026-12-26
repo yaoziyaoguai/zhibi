@@ -11,6 +11,7 @@ import {
   type DecisionRef,
   type ExactSpan,
   type Polish,
+  type RaceVariant,
   type ReviewMode,
   type SceneChoice,
   type StudioCandidate,
@@ -36,6 +37,11 @@ export interface TaskAssemblyInput {
   readonly continuing: boolean;
   readonly allowDraft: boolean;
   readonly matrix: boolean;
+  readonly weaveForeshadowIds?: readonly string[];
+  readonly readerJury?: boolean;
+  readonly unstuck?: boolean;
+  readonly raceVariant?: RaceVariant;
+  readonly raceGroupId?: string;
   readonly restricted: boolean;
   readonly polish: Polish | undefined;
   readonly useCurrent: boolean;
@@ -45,6 +51,7 @@ export interface TaskAssemblyInput {
     readonly candidate?: StudioCandidate;
     readonly parents?: readonly StudioCandidate[];
     readonly span?: ExactSpan;
+    readonly microPolish?: true;
     readonly opinion?: StudioOpinion;
     readonly reviewMode?: ReviewMode;
   } | null;
@@ -172,6 +179,11 @@ export function assembleStudioTask(input: TaskAssemblyInput): StudioTaskInput {
     continuing,
     allowDraft,
     matrix,
+    weaveForeshadowIds,
+    readerJury,
+    unstuck,
+    raceVariant,
+    raceGroupId,
     restricted,
     polish,
     useCurrent,
@@ -208,8 +220,16 @@ export function assembleStudioTask(input: TaskAssemblyInput): StudioTaskInput {
     decisions,
     ...(useCurrent && changedDirection ? { useCurrent: true } : {}),
     ...(intent === "revise" && polish !== undefined ? { polish } : {}),
+    ...(intent === "revise" && taskFocus?.microPolish === true &&
+      (selection !== undefined || target?.kind === "chapter" && target.span !== null) ? { microPolish: true } : {}),
     ...(restricted ? { restricted: true } : {}),
     ...(matrix && intent === "discuss" ? { matrix: true } : {}),
+    ...(weaveForeshadowIds?.length && (intent !== "review" || taskFocus?.reviewMode === "continuity")
+      ? { weaveForeshadowIds } : {}),
+    ...(readerJury && intent === "review" && taskFocus?.reviewMode === "blind" ? { readerJury: true } : {}),
+    ...(unstuck && intent === "discuss" && !matrix && !audition && !allowDraft ? { unstuck: true } : {}),
+    ...(intent === "draft" && raceVariant !== undefined
+      ? { raceVariant, ...(raceGroupId === undefined ? {} : { raceGroupId }) } : {}),
     ...(includeContextId ? { contextId: reply.id } : {}),
     ...(taskFocus?.candidate === undefined ? {} : { candidate: taskFocus.candidate.ref }),
     ...(taskFocus?.parents === undefined ? {} : { parents: taskFocus.parents.map((parent) => parent.ref) }),
@@ -247,7 +267,8 @@ export function isEmptyContinuationPreview(
   if (!task.continuation) return false;
   if (hasEmptyContinuationNotice(preview.notices)) return true;
   if (task.target?.kind === "append" && task.target.previous !== null) {
-    return !preview.materials.some((item) => item.handoff === "tail");
+    const previousId = task.target.previous.chapterId;
+    return !preview.materials.some((item) => item.handoff === "tail" || item.source?.chapter === previousId);
   }
   return false;
 }
@@ -272,6 +293,7 @@ export interface PreviewSnapshot {
 
 export type ReviewRequiredReason =
   | "explicit-preview"
+  | "race-dual-send"
   | "first-guide"
   | "blocked"
   | "segments"
@@ -388,8 +410,9 @@ export function evaluateSendReadiness(input: {
 
   const checkedKeys = computeCheckedMaterialKeys(freshPreview.materials, activeOmitted);
 
-  // 无任何带入材料、无专业辅助、无提示、无移除项且非空接续时，可直接发送（与旧空首章/纯讨论直发行为一致）。
+  // 赛马会发送两次，即使零材料也要让作者先确认。
   if (
+    freshTask.raceVariant === undefined &&
     checkedKeys.length === 0 &&
     activeOmitted.length === 0 &&
     (freshPreview.lenses === undefined || freshPreview.lenses.length === 0) &&
@@ -414,9 +437,14 @@ export function evaluateSendReadiness(input: {
   if (
     summary.task.intent !== freshTask.intent ||
     Boolean(summary.task.audition) !== Boolean(freshTask.audition) ||
+    summary.task.raceVariant !== freshTask.raceVariant ||
+    Boolean(summary.task.unstuck) !== Boolean(freshTask.unstuck) ||
+    Boolean(summary.task.microPolish) !== Boolean(freshTask.microPolish) ||
     Boolean(summary.task.allowDraft) !== Boolean(freshTask.allowDraft) ||
     Boolean(summary.task.continuation) !== Boolean(freshTask.continuation) ||
     Boolean(summary.task.matrix) !== Boolean(freshTask.matrix) ||
+    summary.task.readerJury !== freshTask.readerJury ||
+    !sameStringSet(summary.task.weaveForeshadowIds, freshTask.weaveForeshadowIds) ||
     Boolean(summary.task.restricted) !== Boolean(freshTask.restricted) ||
     summary.task.polish !== freshTask.polish ||
     summary.task.reviewMode !== freshTask.reviewMode ||
@@ -446,6 +474,7 @@ export function evaluateSendReadiness(input: {
     return { kind: "review", reason: "notices-changed" };
   }
 
+  if (freshTask.raceVariant !== undefined) return { kind: "review", reason: "race-dual-send" };
   return { kind: "send", checkedKeys, omitted: activeOmitted };
 }
 
@@ -615,6 +644,8 @@ export function buildLivePreviewFingerprint(input: {
   readonly lenses: readonly CreativeLens[] | undefined;
   readonly sourcesCount: number;
   readonly sourcesHash: string;
+  readonly weaveForeshadowIds?: readonly string[];
+  readonly readerJury?: boolean;
   readonly decisionsKey: string;
   readonly briefVersion: BriefRevision["version"] | undefined;
   readonly pickup: string | undefined;

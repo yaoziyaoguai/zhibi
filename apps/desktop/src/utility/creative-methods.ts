@@ -1,7 +1,21 @@
 import { isObservableAction } from "@zhibi/narrative";
 import type { CreativeLens, DiscussionExpertise } from "../shared/creative-lenses.js";
-import type { DirectionOption, StudioIntent, StudioMessage, StudioTaskInput } from "../shared/studio-contract.js";
+import type { DirectionOption, RaceVariant, StudioIntent, StudioMessage, StudioTaskInput } from "../shared/studio-contract.js";
 import { items, nonempty, record, StudioError } from "./studio-input.js";
+
+const camera: Record<RaceVariant, string> = {
+  action: "镜头偏向：外部动作博弈、干脆短句与强节奏冲突推进。",
+  subtext: "镜头偏向：人物潜台词试探、器物五感特写与克制留白的心理张力。",
+};
+
+export function sceneDirection(variant?: RaceVariant): string {
+  return "让具体器物和环境细节影响人物选择，随行动发生变化，避免真空对话。" +
+    "用动作、停顿和对白里的潜台词传达态度，动作已说清时，省去心理解释。" +
+    "让场内主动权推进或翻转，高潮落在人物的取舍与不可逆代价上，避免空喊口号。" +
+    "对手按已知信息、伤势与剩余资源作出最合理的反应，不得为让主角顺利而强行降智。" +
+    "优先回应前文已埋下的公开期待或约定，再从本场的新后果自然牵出下一章的悬念。" +
+    (variant === undefined ? "" : camera[variant]);
+}
 
 const methods: Record<CreativeLens, Record<StudioIntent, string>> = {
   science: {
@@ -91,6 +105,8 @@ const outputCountedFormat = /^(?:请)?(?:先|再|各|只|仅|多|分别|帮我|�
 const outputWordCountLimit = /^(?:请)?(?:(?:(?:字数|篇幅)?(?:控制在|约|大约|大概|不超过|不要超过|别超过|少于|限于|写到|写))[零一二三四五六七八九十百千万两\d]+(?:[—\-~至到][零一二三四五六七八九十百千万两\d]+)?(?:字|个字)(?:左右|以内|以下|上下|即可|就行)?|[零一二三四五六七八九十百千万两\d]+(?:[—\-~至到][零一二三四五六七八九十百千万两\d]+)?(?:字|个字)(?:左右|以内|以下|上下|即可|就行))$/u;
 const spoilerGuardDirective = /^(?:请)?(?:先|暂|暂时)?(?:不(?:要|能|许|可)?|别|勿|避免|不得|暂缓)(?:提前|直接|现在|在本章)?(?:剧透|揭底|说破|点破|泄底)$/u;
 const withheldLead = /^(?:请)?(?:先|暂|暂时)?(?:不(?:要|能|可|得)|别|勿)(?:再)?(?:直接|提前)?(?:写|提(?!前)|说|透露|公开|剧透|揭露|告诉)/u;
+const openTaskDesign = /^(?:请)?(?:帮我|给我|先|再|试着)?(?:(?:围绕|针对|就|关于|为).{1,24})?(?:设计|构思|策划|规划|安排|讨论|聊聊?|想想|推演|给|给出|列出?|提供|提出).{0,24}(?:走向|方案|剧情|方向|思路|悬念|谜题|选项)$/u;
+const openTaskClueRequirement = /^(?:请)?(?:要求|需要|希望|确保|保证|必须|务必|要有|带上|带有|包含|留出|留下|埋下).{0,16}(?:公平线索|可核查线索|公开线索|线索|悬念|反转|误导|推理空间|不同动机|不同后果)$/u;
 
 function isSingleFormatMetaDirective(plain: string): boolean {
   return outputNoProse.test(plain) || outputDiscussOnly.test(plain) || outputStyleCraft.test(plain) ||
@@ -105,6 +121,14 @@ export function isFormatMetaDirective(text: string): boolean {
   if (isSingleFormatMetaDirective(plain)) return true;
   const parts = plain.split(/、/u).map((part) => part.trim());
   return parts.length > 1 && parts.every((part) => part !== "" && isSingleFormatMetaDirective(part));
+}
+
+/** 识别不含秘密词与禁写载荷的开放讨论请求框架，避免将“密室盗画案”“公平线索”等题材框架误推入 withheld 自锁。 */
+export function isOpenTaskFrameDirective(text: string): boolean {
+  if (!visibleCondition(text)) return false;
+  const plain = text.trim().replace(/[。！？!?；;，,\s]+$/u, "");
+  if (plain === "" || withheldLead.test(plain)) return false;
+  return openTaskDesign.test(plain) || openTaskClueRequirement.test(plain);
 }
 
 // 受限时，未分级的旧作者消息只继承有公开依据的事件、规则和写法。其余仍可在原主题查看。
@@ -133,8 +157,8 @@ export function projectPremise(text: string, hidden: readonly string[]) {
       if (clause === "") return false;
       if (usable(clause)) return true;
       const plain = clause.replace(/[。！？!?；;\s]+$/u, "");
-      // 纯写法/输出形式或防剧透元指令既不降级真秘密，也不推入 withheld 造成后续轮次误拦。
-      if ((isFormatMetaDirective(clause) || spoilerGuardDirective.test(plain)) && !hidden.some((item) => clause.includes(item))) {
+      // 纯写法/输出形式、防剧透或开放讨论请求框架元指令既不降级真秘密，也不推入 withheld 造成后续轮次误拦。
+      if ((isFormatMetaDirective(clause) || spoilerGuardDirective.test(plain) || isOpenTaskFrameDirective(clause)) && !hidden.some((item) => clause.includes(item))) {
         return false;
       }
       withheld.push(clause);
@@ -161,12 +185,17 @@ function allowedScenes(option: DirectionOption, restricted: boolean) {
 
 type IsCurrent = (text: string) => boolean;
 
+function formatScenes(scenes: readonly string[]): string {
+  return scenes.map((scene, index) => `场景${index + 1}：${scene}`).join("\n");
+}
+
 export function directionBrief(option: DirectionOption, restricted = false, current: IsCurrent = () => true): string {
-  const scenes = allowedScenes(option, restricted).filter(current).join("\n");
+  const scenes = allowedScenes(option, restricted).filter(current);
   return formatDirection(option, restricted, current, scenes);
 }
 
-function formatDirection(option: DirectionOption, restricted: boolean, current: IsCurrent, scenes: string): string {
+function formatDirection(option: DirectionOption, restricted: boolean, current: IsCurrent, sceneList: readonly string[]): string {
+  const scenes = formatScenes(sceneList);
   if (option.secret !== undefined || option.clue !== undefined) {
     if (option.clue === undefined || !visibleCondition(option.clue) || !current(option.clue)) throw new StudioError("NEEDS_REVIEW", "缺少可用的公开线索，请先在主题里补充。");
     return `当前可见线索：${option.clue}\n${scenes}`;
@@ -189,9 +218,14 @@ function formatDirection(option: DirectionOption, restricted: boolean, current: 
   if (option.plot !== undefined) {
     const { lines, meeting, seed } = option.plot;
     return [option.title, ...lines.map((line) => `${line.name} · ${line.relation}：${line.choice} → ${line.consequence}`),
-      `交会点：${meeting}`, `伏笔：${seed}`, `场景顺序：\n${scenes}`].filter(current).join("\n");
+      `交会点：${meeting}`, `伏笔：${seed}`, ...(scenes === "" ? [] : [`场景顺序：\n${scenes}`])].filter(current).join("\n");
   }
-  return [option.title, option.consequence, scenes].filter(current).join("\n");
+  // 标题与后果先按原值过 current 校验（兼容 usable 对失效走向标题/后果的精确剔除），再显式标出“后果：”避免与场景混数。
+  const parts: string[] = [];
+  if (current(option.title)) parts.push(option.title);
+  if (current(option.consequence)) parts.push(`后果：${option.consequence}`);
+  if (scenes !== "" && current(scenes)) parts.push(scenes);
+  return parts.join("\n");
 }
 
 export type SceneChoices = readonly (readonly string[] | null)[];
@@ -209,7 +243,7 @@ export function discussionExcerpt(message: StudioMessage, restricted = false, cu
       choices.push(null);
       return `${index + 1}. 此走向缺少有效依据，请勿据此起草`;
     }
-    const brief = restricted && option.clue === undefined ? visible : formatDirection(option, restricted, current, visible);
+    const brief = restricted && option.clue === undefined ? formatScenes(scenes) : formatDirection(option, restricted, current, scenes);
     choices.push(brief === "" ? null : scenes);
     return `${index + 1}. ${brief === "" ? "走向留在本机，尚缺可见场景" : brief}`;
   });

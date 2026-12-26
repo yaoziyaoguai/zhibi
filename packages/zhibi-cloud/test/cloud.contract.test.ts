@@ -196,6 +196,41 @@ describe("商业云和兼容网关出站", () => {
       expect(sent.headers.get("authorization")).toBe(`Bearer ${profile.apiKey}`);
     }
   });
+
+  it("openai-completions 在 tools: false 且带工具续轮时保留 tools schema 并发送 tool_choice: none", async () => {
+    const transport = controlled(
+      sse(chunk({ content: "最终正文。" }, "stop") + done),
+      sse(chunk({ content: "网关最终正文。" }, "stop") + done),
+    );
+    expect(await run(openai, transport, approved({ tools: false, turns: [toolTurn] }))).toEqual([
+      { type: "delta", text: "最终正文。" },
+      { ...errorRound, reason: "stop" },
+    ]);
+    expect(await run(gateway, transport, approved({ tools: false, turns: [toolTurn] }))).toEqual([
+      { type: "delta", text: "网关最终正文。" },
+      { ...errorRound, reason: "stop" },
+    ]);
+    expect(transport.sent).toHaveLength(2);
+    for (const sent of transport.sent) {
+      expect(sent.body.tools).toMatchObject([{ type: "function", function: { name: "find_source" } }]);
+      expect(sent.body.tool_choice).toBe("none");
+    }
+  });
+
+  it("thinking_delta 触发 onThinking 回调且不改变产出的 CloudEvent 序列", async () => {
+    const transport = controlled(
+      sse(chunk({ reasoning_content: "第一段推演" })
+        + chunk({ reasoning_content: "第二段推演" })
+        + chunk({ content: "正式内容" }, "stop") + done),
+    );
+    const onThinking = vi.fn();
+    const events = await run(gateway, { ...transport, onThinking });
+    expect(onThinking).toHaveBeenCalledTimes(2);
+    expect(events).toEqual([
+      { type: "delta", text: "正式内容" },
+      { ...errorRound, reason: "stop" },
+    ]);
+  });
 });
 
 function anthropicFrame(type: string, data: object = {}): string {

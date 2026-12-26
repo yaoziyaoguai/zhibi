@@ -1,6 +1,6 @@
 import { compare, sentenceRanges, slice, type ViewLocation } from "./locations.js";
 import { objectIssue, permittedEvidence, quoteIssue, rawSourceIssue, toolScreen } from "./materials.js";
-import { protectedText, stripPrivateNoteLines, visibility } from "./visibility.js";
+import { protectedText, visibilityWithCandidateNotes } from "./visibility.js";
 import type {
   ApprovedRequest, ApprovedToolTurn, CompileInput, CompileResult, MaterialEntry, NarrativeDiagnostic,
   NarrativeSource, NarrativeToolCall, QuoteEvidence,
@@ -18,12 +18,15 @@ const labels = {
   search: "前文原句",
   "tool-result": "查据原句",
   "style-example": "文风例句",
+  "voice-example": "角色原声例句",
+  "state-evidence": "前文状态与待兑现线索",
   style: "文风",
 };
 
 const priorities: Record<keyof typeof labels, number> = {
   instruction: 100, decision: 90, premise: 85, "task-object": 90, review: 80, context: 70,
-  fact: 60, "tool-result": 50, style: 40, history: 30, "style-example": 20, search: 10,
+  fact: 60, "tool-result": 50, style: 40, "state-evidence": 35, history: 30,
+  "voice-example": 25, "style-example": 20, search: 10,
 };
 
 interface Item {
@@ -108,7 +111,9 @@ function sceneInstruction({ pov, reading, world }: ViewLocation) {
 }
 
 export function compile(input: CompileInput): CompileResult {
-  const result = visibility(input.snapshot, input.target);
+  const candidateBodies = input.sources.flatMap((source) =>
+    source.role === "task-object" && source.object.kind === "candidate" ? [source.object.body] : []);
+  const result = visibilityWithCandidateNotes(input.snapshot, input.target, candidateBodies);
   if (result.kind === "blocked") return { kind: "blocked", diagnostics: result.diagnostics, manifest: [] };
   const view = result;
   const diagnostics: NarrativeDiagnostic[] = [...view.diagnostics];
@@ -162,8 +167,9 @@ export function compile(input: CompileInput): CompileResult {
     let text: string;
     let issue: NarrativeDiagnostic | undefined;
     if (role === "task-object") {
-      text = input.intent === "review" ? stripPrivateNoteLines(source.object.text) : source.object.text;
-      issue = objectIssue(input, view, approved, source.object);
+      const checked = objectIssue(input, view, approved, source.object);
+      if ("code" in checked) return skip(entry, checked, required);
+      text = checked.text;
     } else if ("evidence" in source) {
       text = source.evidence.ref.quote;
       issue = quoteIssue(view, approved, source);

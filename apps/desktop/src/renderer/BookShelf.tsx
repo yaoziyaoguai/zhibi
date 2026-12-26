@@ -723,12 +723,12 @@ export function BookShelf({
                       {onImportManuscript && (
                         <button
                           type="button"
-                          className="btn btn-ghost"
+                          className="btn shelf-import-btn"
                           data-testid="import-manuscript-btn"
                           disabled={busy}
                           onClick={onImportManuscript}
                         >
-                          导入已有书稿
+                          <InkIcon name="folder" size={14} />导入已有书稿
                         </button>
                       )}
                       <button
@@ -900,12 +900,12 @@ export function BookShelf({
                       {onImportManuscript && (
                         <button
                           type="button"
-                          className="btn btn-ghost"
+                          className="btn shelf-import-btn"
                           data-testid="import-manuscript-btn"
                           disabled={busy}
                           onClick={onImportManuscript}
                         >
-                          导入旧稿
+                          <InkIcon name="folder" size={14} />导入旧稿
                         </button>
                       )}
                     </div>

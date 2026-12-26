@@ -359,6 +359,8 @@
   overflow-y: auto;
 }
 .zstudio-runs .zstudio-inline { flex: auto; justify-content: space-between; flex-wrap: nowrap; }
+.zstudio-runs:has([data-variant]) { max-height: 148px; }
+.zstudio-runs .zstudio-inline[data-variant] { flex-basis: 100%; }
 .zstudio-runs .zstudio-link {
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -983,6 +985,32 @@
 .zstudio-composer-foot .zstudio-link { display: inline-flex; align-items: center; gap: 5px; }
 .zstudio-composer-foot .zstudio-muted { font-size: var(--type-xs); }
 .zstudio-composer-meta { min-width: 0; max-width: 100%; }
+.zstudio-chip {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 3px 10px;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-pill);
+  color: var(--ink-2);
+  background: var(--surface-subtle);
+  font: 500 var(--type-xs)/1.4 var(--font-ui);
+}
+.zstudio-chip:hover:not(:disabled), .zstudio-chip[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.zstudio-chip[aria-pressed="true"]::before { content: "✓ "; }
+.zstudio-chip:disabled { cursor: not-allowed; opacity: .55; }
+.zstudio-weave { gap: 4px; color: var(--ink-2); font-size: var(--type-xs); }
+.zstudio-weave .zstudio-chip {
+  max-width: min(100%, 12em);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.zstudio .studio-mention-item > span:first-child { overflow-wrap: anywhere; }
 
 /* 未配置模型档案早示提示条 */
 .zstudio-profile-notice {
@@ -1123,6 +1151,27 @@
 .zstudio-secret[open] p { padding: 5px 10px; border-left: 1px solid var(--line-bezel); color: var(--ink-2); }
 .zstudio-assessment { display: inline-block; color: var(--accent); font-size: var(--type-xs); margin-bottom: 4px; }
 .zstudio-assessment[data-assessment="conflict"] { color: var(--signal-conflict); }
+.zstudio-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  margin: 0 6px 4px 0;
+  border-radius: var(--radius-pill);
+  font-size: var(--type-xs);
+  font-weight: 550;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.zstudio-badge[data-level="leak_risk"] { color: var(--signal-conflict); background: var(--signal-conflict-soft); }
+.zstudio-badge[data-level="safe"] { color: var(--signal-ok); background: var(--signal-ok-soft); }
+.zstudio-prediction {
+  margin: 8px 0;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  color: var(--ink-2);
+}
+.zstudio-prediction p { margin-bottom: 4px; }
+.zstudio-prediction small { font-size: var(--type-xs); }
 
 .zstudio-directions { margin-top: 16px; }
 .zstudio-direction {
@@ -1220,13 +1269,14 @@
   flex: 1 0 min-content;
   --folio-width: min(100%, max(640px, calc(37 * var(--text-size))));
   --compare-width: min(100%, 76em);
-  padding-bottom: 8px;
+  padding-bottom: 36px;
 }
 .zstudio-manuscript[data-compare="false"] > :is(
   .zstudio-manuscript-head,
   .zstudio-versionbar,
   .zstudio-manuscript-toolbar,
   .zstudio-opening,
+  .zstudio-quality,
   .zstudio-change
 ) {
   width: var(--folio-width);
@@ -1237,6 +1287,7 @@
   .zstudio-manuscript-toolbar,
   .zstudio-compare-controls,
   .zstudio-readers,
+  .zstudio-quality,
   .zstudio-change
 ) {
   width: var(--compare-width);
@@ -1486,6 +1537,18 @@
   white-space: nowrap;
 }
 .zstudio-count { color: var(--ink-3); font: var(--type-xs) var(--font-ui); font-variant-numeric: tabular-nums; }
+.zstudio-usage-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line-hair);
+  color: var(--ink-2);
+  font: var(--type-xs)/1.45 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .zstudio-opening {
   display: flex;
   gap: 12px;
@@ -1500,6 +1563,31 @@
 }
 .zstudio-opening span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .zstudio-opening button { flex: none; margin-left: auto; }
+
+.zstudio-quality {
+  flex: none;
+  min-width: 0;
+  padding-block: 3px;
+  border-top: 1px solid var(--line-hair);
+}
+.zstudio-quality > .zstudio-inline { flex-wrap: nowrap; gap: 4px; }
+.zstudio-quality .zstudio-link { font-size: var(--type-xs); color: var(--accent); }
+.zstudio-quality .zstudio-quality-summary {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink-2);
+}
+.zstudio-quality-list {
+  max-height: min(22vh, 180px);
+  padding: 4px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  font-size: var(--type-sm);
+}
+.zstudio-quality-list .zstudio-segment { margin-bottom: 4px; }
 
 /* 赛马双稿比较区：单行双列合并身份切换、选版与操作，与下方双栏中缝对齐 */
 .zstudio-compare-controls {
@@ -1591,7 +1679,7 @@
   background: transparent;
   border: 0;
   caret-color: var(--accent);
-  padding: 14px 12px 24px 0;
+  padding: 14px 12px 48px 0;
   scrollbar-gutter: stable;
   transition: color 120ms ease, opacity 120ms ease;
 }
@@ -1601,13 +1689,13 @@
   border: 1px solid var(--line-focus);
   border-radius: 8px;
   background: var(--bg-stage);
-  padding: 14px 14px 24px;
+  padding: 14px 14px 48px;
 }
 .zstudio-readers[data-compare="true"] .zstudio-prose {
   width: min(100%, 35em);
   font-size: min(var(--type-xl), var(--text-size));
   line-height: 1.85;
-  padding: 10px 10px 22px 0;
+  padding: 10px 10px 36px 0;
 }
 .zstudio-reader[data-active="true"] .zstudio-prose { color: var(--ink-prose); opacity: 1; }
 .zstudio-reader[data-active="false"] .zstudio-prose { color: var(--ink-2); opacity: .84; }
@@ -1815,10 +1903,11 @@
   .zstudio-intro .shelf-landscape { max-height: 80px; opacity: .56; }
   .zstudio-manuscript-head { padding-block: 6px 3px; gap: 2px; }
   .zstudio-manuscript-head h2 { font-size: var(--type-xl); }
-  .zstudio-manuscript { padding-bottom: 4px; }
+  .zstudio-manuscript { padding-bottom: 16px; }
+  .zstudio-manuscript[data-compare="true"] { padding-bottom: 4px; }
   .zstudio .zstudio-versionbar .btn { min-height: 28px; padding: 3px 8px 4px; }
   .zstudio-manuscript-toolbar { padding: 3px 0 4px; }
-  .zstudio .zstudio-prose { padding: 10px 12px 20px 0; }
+  .zstudio .zstudio-prose { padding: 10px 12px 36px 0; }
   .zstudio-change { padding: 4px 10px; margin-top: 4px; font-size: var(--type-xs); }
   .zstudio-change-lines { max-height: min(10vh, 60px); }
   .zstudio-change-actions { margin-top: 3px; padding-top: 3px; }
@@ -1933,3 +2022,27 @@
 }
 .zstudio-witness .zstudio-link span { overflow-wrap: anywhere; color: var(--ink-prose); }
 .zstudio-witness .zstudio-link strong { flex-shrink: 0; font-weight: 500; }
+
+/* 正式稿正文容器安全底部留白，避免最底行贴边或被悬浮操作遮挡 */
+.formal-stage .chapter-writing-sheet {
+  padding-bottom: 72px;
+}
+.formal-stage .chapter-writing-sheet .cm-content {
+  padding-bottom: 40px;
+}
+
+/* 首屏「导入旧稿」次级描边按钮，保持与主按钮的层级区分并清晰可识别 */
+.book-shelf .btn.shelf-import-btn {
+  background: var(--surface-subtle);
+  border: 1px solid var(--line-bezel);
+  color: var(--ink-1);
+}
+.book-shelf .btn.shelf-import-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line-bezel));
+  color: var(--ink-1);
+}
+.book-shelf .btn.shelf-import-btn:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}

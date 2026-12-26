@@ -26,6 +26,7 @@ export interface ModelSuggestion {
   readonly id: string;
   readonly label: string;
   readonly note?: string;
+  readonly baseUrl?: string;
   readonly contextWindow?: number;
   readonly maxOutputTokens?: number;
   readonly source: "preset" | "example";
@@ -185,11 +186,13 @@ function buildModelSuggestionCatalog(): Readonly<Record<ModelProfileKind, Readon
     seen[targetKind].add(modelId);
     const contextWindow = spec.capabilities.contextWindow;
     const maxOutputTokens = spec.capabilities.maxOutputTokens;
+    const baseUrl = targetKind === "compatible" && spec.baseUrl.trim().length > 0 ? spec.baseUrl.trim() : undefined;
     buckets[targetKind].push({
       kind: targetKind,
       id: modelId,
       label: modelId,
       note: formatContextBadge(contextWindow),
+      ...(baseUrl === undefined ? {} : { baseUrl }),
       contextWindow,
       maxOutputTokens,
       source: "preset",
@@ -396,6 +399,7 @@ export function createProfileWindowController(
   // 密钥只保留在控制器私有闭包中，绝不写入公开 state、DOM 文本或错误消息。
   let pendingApiKey = "";
   let compatibleEndpoint = "";
+  let endpointFromSuggestion = false;
   let snapshotEpoch = 0;
 
   let loading = true;
@@ -553,6 +557,7 @@ export function createProfileWindowController(
     }
     kind = nextKind;
     baseUrl = nextKind === "compatible" ? compatibleEndpoint : OFFICIAL_PROFILE_URLS[nextKind];
+    endpointFromSuggestion = false;
     activeSuggestionIndex = -1;
     // 若当前模型 ID 是从上一个服务商的候选芯片点选填入的，切换到另一官方服务商时清空，避免带入跨服务无效 ID；
     // 手工输入的模型 ID（或切往兼容网关）完整保留，避免误清作者输入。
@@ -576,6 +581,7 @@ export function createProfileWindowController(
     if (kind !== "compatible") return;
     baseUrl = value;
     compatibleEndpoint = value;
+    endpointFromSuggestion = false;
     // 换地址后立即清空尚未提交的密钥，避免串投。
     clearPendingApiKey();
     notify();
@@ -593,6 +599,21 @@ export function createProfileWindowController(
     model = modelId;
     activeSuggestionIndex = -1;
     lastSelectedSuggestion = { kind, id: modelId };
+    const matched = findModelSuggestion(kind, modelId);
+    if (
+      kind === "compatible" &&
+      matched?.baseUrl !== undefined &&
+      (baseUrl.trim() === "" || endpointFromSuggestion)
+    ) {
+      const prevEndpoint = baseUrl.trim();
+      baseUrl = matched.baseUrl;
+      compatibleEndpoint = matched.baseUrl;
+      endpointFromSuggestion = true;
+      // 仅当由另一预设端点切换至不同预设端点时清空密钥，避免跨服务商串投。
+      if (prevEndpoint !== "" && prevEndpoint !== matched.baseUrl && pendingApiKey.length > 0) {
+        clearPendingApiKey();
+      }
+    }
     syncModelDerivedState();
     notify();
   }

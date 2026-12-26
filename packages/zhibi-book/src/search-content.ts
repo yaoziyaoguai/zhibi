@@ -2,8 +2,9 @@ import { sha256Hex } from "./parse.js";
 import type { BookEntitySummary, BookQuoteHit } from "./types.js";
 
 const words = new Intl.Segmenter("zh-Hans", { granularity: "word" });
-const SENTENCE_BOUNDARY = /[\n。！？!?；;]/u;
-const PRIVATE_NOTE_LINE_MASK = /^[ \t]*%%[^\r\n]*/gmu;
+const SENTENCE_BOUNDARY = /[\r\n\u2028\u2029。！？!?；;]/u;
+const LINE_BREAK = /[\r\n\u2028\u2029]/u;
+const PRIVATE_NOTE_LINE_MASK = /^[^\S\r\n\u2028\u2029]*%%[^\r\n\u2028\u2029]*/gmu;
 const CONTEXT_U16 = 24;
 const FRAGMENT_U16 = 1024;
 export const MAX_BOOK_TEXT_QUERY_U16 = 1024;
@@ -146,13 +147,13 @@ export function quoteForSpan(
   const { body } = source;
   let { from, to } = span;
   while (from > 0 && !SENTENCE_BOUNDARY.test(body.charAt(from - 1))) from--;
-  while (to < body.length && !SENTENCE_BOUNDARY.test(body.charAt(to - 1)) && body.charAt(to) !== "\n") to++;
+  while (to < body.length && !SENTENCE_BOUNDARY.test(body.charAt(to - 1)) && !LINE_BREAK.test(body.charAt(to))) to++;
   const quote = body.slice(from, to);
   let needsContext = false;
   for (let other = body.indexOf(quote); other !== -1; other = body.indexOf(quote, other + 1)) {
     const end = other + quote.length;
     if (other === from || (other > 0 && !SENTENCE_BOUNDARY.test(body.charAt(other - 1)))) continue;
-    if (end < body.length && body.charAt(end) !== "\n" && !SENTENCE_BOUNDARY.test(body.charAt(end - 1))) continue;
+    if (end < body.length && !LINE_BREAK.test(body.charAt(end)) && !SENTENCE_BOUNDARY.test(body.charAt(end - 1))) continue;
     needsContext = true;
     break;
   }

@@ -3,7 +3,8 @@ import { EventEmitter } from "node:events";
 import type { RequestOptions } from "node:https";
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
-import type { BoundProfile } from "../src/index.js";
+import type { ApprovedRequest } from "@zhibi/narrative";
+import { stream, type BoundProfile, type CloudEvent } from "../src/index.js";
 import { resolveEndpoint, scopedFetch } from "../src/transport.js";
 
 const socket = vi.hoisted(() => ({ lookup: vi.fn(), request: vi.fn() }));
@@ -16,6 +17,72 @@ const gateway: BoundProfile = {
 };
 const endpoint = resolveEndpoint(gateway)!;
 const post = { method: "POST", body: '{"model":"model"}' };
+
+// 只隔离上游审批，保留锁版 SDK 的实际请求时序。
+const payload: Pick<ApprovedRequest, "system" | "prompt" | "tools" | "turns"> = {
+  system: "只据本轮材料。", prompt: "写折纸动作。", tools: false, turns: [],
+};
+const approved = payload as ApprovedRequest;
+
+async function collect(events: AsyncIterable<CloudEvent>): Promise<CloudEvent[]> {
+  const result: CloudEvent[] = [];
+  for await (const event of events) result.push(event);
+  return result;
+}
+
+describe("最终传输前的同步授权", () => {
+  it("Anthropic SDK 等待期间授权失效，零请求并只返回错误终态", async () => {
+    const anthropic: BoundProfile = {
+      ...gateway, kind: "anthropic", baseUrl: "https://api.anthropic.com", model: "claude-sonnet-4-6",
+    };
+    let authorized = true;
+    const beforeSend = vi.fn(() => {
+      if (!authorized) throw new Error("不可外传的撤销原因");
+    });
+    const transport = vi.fn(async () => new Response(null, { status: 403 }));
+    // 先启动迭代，让 SDK 进入异步准备阶段，再模拟另一主题登记新秘密。
+    const pending = collect(stream(approved, anthropic, new AbortController().signal, { fetch: transport, beforeSend }));
+    queueMicrotask(() => { authorized = false; });
+
+    const events = await pending;
+    expect(transport).toHaveBeenCalledTimes(0);
+    expect(beforeSend).toHaveBeenCalledTimes(1);
+    expect(events).toEqual([{ type: "round", reason: "error", calls: [], usage: null }]);
+  });
+
+  it("授权通过后在同一微任务内发送一次并正常收流", async () => {
+    const order: string[] = [];
+    const events = await collect(stream(approved, gateway, undefined, {
+      beforeSend() {
+        order.push("授权");
+        queueMicrotask(() => order.push("下一微任务"));
+      },
+      async fetch() {
+        order.push("发送");
+        const chunk = { choices: [{ index: 0, delta: { content: "折好。" }, finish_reason: "stop" }] };
+        return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+          headers: { "content-type": "text/event-stream" },
+        });
+      },
+    }));
+    expect(order).toEqual(["授权", "发送", "下一微任务"]);
+    expect(events).toEqual([
+      { type: "delta", text: "折好。" },
+      { type: "round", reason: "stop", calls: [], usage: null },
+    ]);
+  });
+
+  it("授权异常或请求已中止时不启动原生 HTTPS，SDK 只收到通用错误", async () => {
+    socket.request.mockClear();
+    const beforeSend = vi.fn(() => { throw new Error("不可外传的撤销原因"); });
+    for (const signal of [new AbortController().signal, AbortSignal.abort(new Error("不可外传的中止原因"))]) {
+      const send = scopedFetch(endpoint, gateway, signal, undefined, beforeSend);
+      await expect(send(endpoint.url.href, post)).rejects.toThrow(/^Provider transport failed$/);
+    }
+    expect(beforeSend).toHaveBeenCalledTimes(1);
+    expect(socket.request).not.toHaveBeenCalled();
+  });
+});
 
 describe("模型连接与档案同源", () => {
   it("商业服务拒绝近似域名、非标准端口和错误的基础路径", () => {

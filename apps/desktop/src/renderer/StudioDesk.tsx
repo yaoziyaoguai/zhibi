@@ -43,6 +43,11 @@ type Scope = "append" | "chapter" | "selection" | "cursor";
 type Entrance = "draft" | "discuss";
 type Panel = "passages" | "materials" | "opinions" | "directions" | "settings" | "history" | "official" | "reference";
 type SelectedSource = OfficialTarget & { readonly span: ExactSpan };
+export type StudioOpenSource = StudioSource & {
+  readonly opinionId?: string;
+  readonly from?: number;
+  readonly to?: number;
+};
 type TaskFocus = {
   readonly companion?: true;
   readonly intent: StudioIntent;
@@ -52,7 +57,22 @@ type TaskFocus = {
   readonly span?: ExactSpan;
   readonly opinion?: StudioOpinion;
   readonly reviewMode?: ReviewMode;
+  readonly readerJury?: true;
+  readonly microPolish?: true;
+  readonly priorInstruction?: string;
 };
+
+type MentionItem = { readonly id: string; readonly label: string } & (
+  | { readonly kind: "设定" | "章节"; readonly insert: string }
+  | { readonly kind: "伏笔"; readonly threadId: string }
+);
+
+interface DraftRace {
+  readonly topicId: string;
+  readonly ticket: number;
+  readonly actionId: string;
+  readonly subtextId?: string;
+}
 
 interface Props {
   readonly client: StudioClient;
@@ -74,7 +94,7 @@ interface Props {
   readonly onAdopt: (topicId: string, candidate: StudioCandidate) => Promise<string>;
   readonly onReadChapter: (chapterId: string) => void;
   readonly onFocusBody: () => void;
-  readonly onOpenSource: (source: StudioSource) => void;
+  readonly onOpenSource: (source: StudioOpenSource) => void;
   readonly onConfigure: () => Promise<void>;
   readonly factClient: WorkspacePortClient;
   readonly onFactSaved: () => void;
@@ -89,11 +109,13 @@ interface Props {
   readonly onExitFirstChapter?: () => void;
 }
 
-interface PendingPreview {
-  readonly task: StudioTaskInput;
-  readonly data: StudioPreview;
-  readonly removed?: StudioPreview["materials"];
-  readonly omitted: readonly string[];
+interface PendingPreview extends PreviewSnapshot {
+  readonly syncLivePreview: boolean;
+}
+interface ManualPreviewRequest {
+  readonly task: StudioTaskInput | (() => Promise<StudioTaskInput | null>);
+  readonly removed?: readonly StudioMaterial[];
+  readonly syncLivePreview: boolean;
 }
 interface EditBuffer {
   readonly candidate: StudioCandidate;
@@ -103,6 +125,27 @@ interface EditBuffer {
 
 const intents = { draft: "写成整章", discuss: "剧情讨论", revise: "返修选区", review: "审稿" };
 const outcomes = { running: "进行中", failed: "未完成", cancelled: "已停止", completed: "已完成" };
+const raceLabels = { action: "动作博弈", subtext: "潜台词感官" };
+const unstuckPrompt = "结合当前进度，给我三个反套路的下一步走向";
+const weaveHint = "只能织入已埋下并对当前视角公开的伏笔，备注会留在本机。";
+
+function unavailableThreads(task: StudioTaskInput, preview: StudioPreview) {
+  return task.weaveForeshadowIds?.filter((id) =>
+    !preview.openThreadItems?.some((item) => item.id === id && item.hasPublicPlant)) ?? [];
+}
+
+// 按钮改写指令不会触发表单的 onChangeCapture。
+export function applyQuickDirective(
+  taste: string,
+  invalidate: () => void,
+  setInstruction: (next: SetStateAction<string>) => void,
+) {
+  invalidate();
+  setInstruction((current) => {
+    if (current.includes(taste)) return current;
+    return current.trim() ? `${current.trim()}；保持${taste}` : `请注重${taste}`;
+  });
+}
 
 export function matchMentionAtCursor(
   value: string,
@@ -130,6 +173,37 @@ function mergeRemovedMaterials(
     }
   }
   return [...byKey.values()];
+}
+
+// 取目标也可能等待正式稿保存。只有最后一次未失效的请求能打开确认面板或继续发送。
+export async function requestManualPreview(
+  previewRequestSeqRef: { current: number },
+  client: Pick<StudioClient, "preview">,
+  topicId: string | null,
+  request: ManualPreviewRequest,
+  onReady: (next: PendingPreview) => void | Promise<void>,
+) {
+  const requestSeq = ++previewRequestSeqRef.current;
+  let task: StudioTaskInput | null;
+  let data: StudioPreview;
+  try {
+    task = typeof request.task === "function" ? await request.task() : request.task;
+    if (previewRequestSeqRef.current !== requestSeq || task === null) return;
+    data = await client.preview(topicId, task);
+  } catch (cause) {
+    // 迟到的错误也可能携带旧主题快照，不能交给当前主题的报错处理。
+    if (previewRequestSeqRef.current !== requestSeq) return;
+    throw cause;
+  }
+  if (previewRequestSeqRef.current !== requestSeq) return;
+  const omitted = task.omitted ?? [];
+  await onReady({
+    topicId, task, data, omitted,
+    removed: mergeRemovedMaterials(omitted, request.removed, data.materials),
+    checkedKeys: computeCheckedMaterialKeys(data.materials, omitted),
+    syncLivePreview: request.syncLivePreview && !task.audition && !task.unstuck &&
+      task.raceVariant === undefined && !task.microPolish && !task.readerJury,
+  });
 }
 
 function sameDestination(a: WritingTarget, b: WritingTarget): boolean {
@@ -178,6 +252,14 @@ function sourceOf(target: SelectedSource): StudioSource {
   return { chapter: target.chapterId, fileHashHex: target.fileHashHex, quote, prefix, suffix };
 }
 
+function officialOpinionTarget(opinion: StudioOpinion, runs: readonly StudioRun[]): OfficialTarget | null {
+  if (opinion.candidate !== null) return null;
+  const parentRun = runs.find((run) => run.opinionIds.includes(opinion.id));
+  if (parentRun?.task.target?.kind !== "chapter" || parentRun.task.candidate) return null;
+  if (opinion.target?.kind !== "chapter") return parentRun.task.target;
+  return opinion.target.chapterId === parentRun.task.target.chapterId ? opinion.target : null;
+}
+
 function resolveCandidate(topic: StudioTopic, ref: CandidateRef): StudioCandidate {
   const candidate = topic.candidates.find((item) => sameCandidate(item.ref, ref));
   if (candidate === undefined) throw new Error("找不到该主题内指定的稿版，请重开主题核对。");
@@ -216,6 +298,9 @@ function compactInstruction(text: string, maxChars = 22): { readonly snippet: st
 }
 
 function runActionLabel(task: StudioTaskInput): string {
+  if (task.raceVariant) return raceLabels[task.raceVariant];
+  if (task.unstuck) return "反套路三选一";
+  if (task.readerJury) return "三人读者团盲测";
   if (task.matrix) return "大纲矩阵";
   if (task.audition) return "试两种写法";
   if (task.parents?.length === 2) return "合写新稿";
@@ -449,6 +534,54 @@ export function describeEmptyPreview(
   };
 }
 
+export function resolveTopicOpening(topic: StudioTopic, live: readonly Pick<LiveRun, "topicId" | "runId" | "task">[], focusRunId?: string) {
+  const version = topic.candidates.at(-1)?.ref ?? null;
+  const defaults = { version, entrance: version ? "draft" : "discuss", panel: null } as const;
+  if (focusRunId !== undefined) {
+    const run = topic.runs.find((item) => item.id === focusRunId);
+    if (run?.state === "completed") {
+      const review = run.result === null && run.task.intent === "review";
+      const result = run.result ?? (review ? run.task.candidate : undefined) ?? null;
+      return { view: result ? "reading" : "discussion", version: result, entrance: result ? "draft" : "discuss",
+        panel: review ? "opinions" : null, streamId: undefined, followId: undefined, target: run.task.target } as const;
+    }
+    // 同主题刚登记时运行条可能先于主题快照到达。已有运行记录时只认记录的状态。
+    const pending = run ?? live.find((item) => item.topicId === topic.id && item.runId === focusRunId);
+    if (pending) {
+      return { ...defaults, view: "stream", streamId: focusRunId, target: pending.task.target,
+        followId: run === undefined || run.state === "running" ? focusRunId : undefined } as const;
+    }
+  }
+  const latest = topic.runs.at(-1);
+  return { ...defaults, view: version ? "reading" : latest && latest.state !== "completed" ? "stream" : "discussion",
+    streamId: undefined, target: latest?.task.target, followId: latest?.state === "running" ? latest.id : undefined } as const;
+}
+
+export function followTopicOpening(
+  follow: Map<string, number | "race">,
+  race: DraftRace | null,
+  { topicId, ticket, focusRunId, followId }: {
+    topicId: string; ticket: number; focusRunId?: string; followId?: string;
+  },
+): DraftRace | null {
+  // 只给普通运行分配单路序号。重返赛马时，两路仍由同一次汇合处理终态。
+  const raceLeg = race?.topicId === topicId && followId !== undefined &&
+    (followId === race.actionId || followId === race.subtextId);
+  if (followId && !raceLeg) follow.set(followId, ticket);
+  if (race?.topicId !== topicId || (focusRunId !== undefined && !raceLeg)) return null;
+  return { ...race, ticket };
+}
+
+export function registerRaceSubtext(race: DraftRace | null, actionId: string, subtextId: string): DraftRace | null {
+  return race?.actionId === actionId ? { ...race, subtextId } : null;
+}
+
+export function canJoinDraftRace({ actionId, subtextId }: DraftRace, live: readonly Pick<LiveRun, "runId">[]) {
+  // 第一路可能在第二路登记前就已结束，此时运行条也会暂时为空。
+  if (!subtextId) return false;
+  return !live.some((run) => run.runId === actionId || run.runId === subtextId);
+}
+
 export type MatrixNavigationEntry = "toolbar" | "sidebar";
 
 export interface MatrixNavigationInput {
@@ -503,6 +636,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   const [world, setWorld] = useState("");
   const [styleId, setStyleId] = useState("");
   const [sources, setSources] = useState<readonly StudioSource[]>([]);
+  const [weaveForeshadowIds, setWeaveForeshadowIds] = useState<readonly string[]>([]);
   const [allowDraft, setAllowDraft] = useState(false);
   const [lensChoice, setLensChoice] = useState<readonly CreativeLens[]>();
   const [reference, setReference] = useState<string>();
@@ -533,6 +667,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   const [previewPickup, setPreviewPickup] = useState<string | undefined>(undefined);
   const [panel, setPanel] = useState<Panel | null>(null);
   const [pending, setPending] = useState<PendingPreview | null>(null);
+  const previewRequestSeqRef = useRef(0);
   const draftMenuRef = useRef<HTMLDivElement>(null);
   const draftMenuToggleRef = useRef<HTMLButtonElement>(null);
   const selectionBarRef = useRef<HTMLDivElement>(null);
@@ -567,6 +702,9 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     return session?.subscribe(sync);
   }, [session]);
   const [live, setLive] = useState<readonly LiveRun[]>([]);
+  const [draftRace, setDraftRaceState] = useState<DraftRace | null>(null);
+  const draftRaceRef = useRef<DraftRace | null>(null);
+  const [streamId, setStreamId] = useState<string>();
   const [status, setStatus] = useState<string | null>(null);
   const [taskError, setError] = useState<string | null>(null);
   const [routingPref, setRoutingPref] = useState<ModelRoutingPreference>(() => loadModelRouting());
@@ -583,20 +721,27 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   const input = useRef<HTMLTextAreaElement>(null);
   const editPromise = useRef<Promise<StudioCandidate> | null>(null);
   const positions = useRef(new Map<string, ReaderPosition>());
-  const follow = useRef(new Map<string, number>());
+  const follow = useRef(new Map<string, number | "race">());
   const generation = useRef(0);
   const launchId = useRef<string | undefined>(undefined);
   const onboardingEntryId = useRef<string | undefined>(undefined);
   const firstChapterAppliedRef = useRef(false);
   const firstChapterPendingFocusRef = useRef(false);
   const candidate = topic === null || version === null ? null : resolveCandidate(topic, version);
+  const candidateRun = candidate === null ? undefined : topic?.runs.find((run) => run.id === candidate.runId);
   const adoptedChapter = candidate === null ? undefined :
     topic?.adoptions.findLast((record) => sameCandidate(record.candidate, candidate.ref))?.chapterId;
   const officialChapter = candidate?.target.kind === "chapter" ? candidate.target.chapterId : adoptedChapter;
   const compareOptions = candidate === null || topic === null ? [] : topic.candidates.filter((item) => sameDestination(item.target, candidate.target));
+  const raceNames = useMemo(() => new Map(topic?.runs.flatMap(({ id, task }) =>
+    task.raceVariant ? [[id, raceLabels[task.raceVariant]] as const] : [])), [topic?.runs]);
   const inTopic = live.filter((run) => run.topicId === topic?.id);
-  const stream = inTopic.at(-1);
-  const latestRun = topic?.runs.at(-1);
+  const focusedRun = view === "stream" && streamId ? topic?.runs.find((run) => run.id === streamId) : undefined;
+  const selectedStream = !focusedRun || focusedRun.state === "running" ? inTopic.find((run) => run.runId === streamId) : undefined;
+  // 只有尚未指定运行，或正在等双稿汇合时，才允许接着显示另一条流。
+  const waitingForRace = draftRace && draftRace.topicId === topic?.id && draftRace.ticket === generation.current;
+  const stream = selectedStream ?? (view === "stream" && (streamId === undefined || waitingForRace) ? inTopic.at(-1) : undefined);
+  const latestRun = focusedRun && focusedRun.state !== "completed" ? focusedRun : topic?.runs.at(-1);
   const intent = taskFocus === null ? entrance === "draft" && scope === "selection" ? "revise" : entrance : taskFocus.intent;
   const configured = profiles.filter((profile) => profile.configured && !profilesCorrupt);
   const profileHint = (id: string) => {
@@ -635,9 +780,9 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     }
     const anchors: ChapterCritiqueAnchor[] = [];
     for (const op of topic.opinions) {
-      const parentRun = topic.runs.find((r) => r.opinionIds.includes(op.id));
-      if (parentRun?.task.target?.kind === "chapter" && parentRun.task.target.chapterId === chapterId && !parentRun.task.candidate) {
-        anchors.push({ opinionId: op.id, span: op.span, text: op.text });
+      const target = officialOpinionTarget(op, topic.runs);
+      if (target?.chapterId === chapterId) {
+        anchors.push({ opinionId: op.id, fileHashHex: target.fileHashHex, span: op.span, text: op.text });
       }
     }
     onCritiqueAnchorsChange(anchors);
@@ -652,9 +797,9 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   }, [focusOpinionRequest, onShow]);
 
   const mentionItems = useMemo(() => {
-    if (!mentionQuery) return [] as { id: string; kind: string; label: string; insert: string }[];
+    const list: MentionItem[] = [];
+    if (!mentionQuery) return list;
     const q = mentionQuery.query.trim().toLowerCase();
-    const list: { id: string; kind: string; label: string; insert: string }[] = [];
     for (const entity of listing.entities) {
       if (!q || entity.name.toLowerCase().includes(q) || entity.aliases.some((a) => a.toLowerCase().includes(q))) {
         list.push({ id: `ent:${entity.id}`, kind: "设定", label: entity.name, insert: `「${entity.name}」` });
@@ -668,11 +813,11 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     for (const line of listing.book.foreshadows) {
       if (line.resolvedAt !== undefined) continue;
       if (!q || line.note.toLowerCase().includes(q)) {
-        const snippet = line.note.slice(0, 18);
-        list.push({ id: `fs:${line.id}`, kind: "伏笔", label: snippet, insert: `伏笔「${snippet}」` });
+        list.push({ id: `fs:${line.id}`, kind: "伏笔", label: line.note.slice(0, 18), threadId: line.id });
       }
     }
-    return list.slice(0, 8);
+    const firstThread = list.findIndex((item) => item.kind === "伏笔");
+    return firstThread >= 8 ? [...list.slice(0, 7), list[firstThread]!] : list.slice(0, 8);
   }, [mentionQuery, listing.entities, listing.chapters, listing.book.foreshadows]);
 
   function syncMentionTrigger(value: string, cursor: number, isComposing: boolean) {
@@ -686,8 +831,24 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     setMentionActiveIdx(0);
   }
 
-  function applyMentionInsert(insert: string) {
+  function selectThread(id: string) {
+    if (weaveForeshadowIds.includes(id)) return;
+    if (!canWeave || (activeSummary && !publicThreads.some((item) => item.id === id))) {
+      setStatus(taskFocus === null && scope === "none" ? "先选一个章节目标，再织入已公开的伏笔。" : weaveHint);
+      return;
+    }
+    if (weaveForeshadowIds.length >= 8) {
+      setStatus("一次最多织入 8 条伏笔，可以先取消一条。");
+      return;
+    }
+    setWeaveForeshadowIds((ids) => [...ids, id]);
+  }
+
+  function applyMentionInsert(item: MentionItem) {
     if (!mentionQuery) return;
+    invalidate();
+    if (item.kind === "伏笔") selectThread(item.threadId);
+    const insert = item.kind === "伏笔" ? "" : item.insert;
     const before = instruction.slice(0, mentionQuery.start);
     const after = instruction.slice(mentionQuery.end);
     const next = `${before}${insert}${after}`;
@@ -701,6 +862,9 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   }
   const selectedVersion = selectedProfile && profileStates?.[selectedProfile.id]?.stateVersion;
   const currentChoice = useRef({ id: selectedProfile?.id, version: selectedVersion });
+  useLayoutEffect(() => () => {
+    previewRequestSeqRef.current += 1;
+  }, [client, listing.mountId, chapterId, selectedProfile?.id, selectedVersion, profilesCorrupt]);
   useLayoutEffect(() => {
     currentChoice.current = { id: selectedProfile?.id, version: selectedVersion };
     const lost = !!profileChoice && !selectedProfile;
@@ -708,10 +872,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       pending.task.profileVersion !== selectedVersion);
     if (!lost && !stale && !profilesCorrupt) return;
     if (lost) setProfileChoice("");
-    if (pending) {
-      setPending(null);
-      setPanel((open) => open === "materials" ? null : open);
-    }
+    if (pending) resetPending();
     setError(profilesCorrupt ? null :
       lost ? "档案" + profileHint(profileChoice) + "。输入已保留，请重新选择。" :
       "档案已变化，原确认已失效。请重新核对参考。");
@@ -733,6 +894,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   const premiseText = new Map(premiseLine?.filter((p) => p.topicId === topic?.id).map((p) => [p.messageId, p.text]));
   const hasDraftChoice = intent === "discuss" && !reply?.samples && !matrix && optionReply !== undefined && optionReply.outline === undefined && scope !== "selection";
   const canUseLenses = intent !== "review" || taskFocus?.reviewMode === "continuity";
+  const canWeave = (taskFocus !== null || scope !== "none") && (intent !== "review" || taskFocus?.reviewMode === "continuity");
   const destination: DecisionDestination | null = taskFocus !== null ? taskFocus.target : scope === "append" ?
     { kind: "append", volumeId, previous: preceding === undefined ? null : { chapterId: preceding.id } } :
     scope === "none" || chapter === undefined ? null : { kind: "chapter", chapterId: chapter.id };
@@ -822,6 +984,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
           taskFocus.parents?.map((item) => item.ref),
           taskFocus.span?.from,
           taskFocus.span?.to,
+          taskFocus.microPolish,
           taskFocus.opinion?.id,
           taskFocus.reviewMode,
         ]);
@@ -840,6 +1003,11 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     });
   }, [topic?.id, topic?.revision, intent, scope, volumeId, chapterId, continuing, matrix, allowDraft, taskFocus, maintenanceEpoch]);
   const prevPreviewScopeRef = useRef(previewScopeKey);
+  useLayoutEffect(() => {
+    setWeaveForeshadowIds([]);
+    setMentionQuery(null);
+    if (pending?.task.weaveForeshadowIds) resetPending();
+  }, [listing.mountId, chapterId, volumeId, scope, maintenanceEpoch, topic?.id, intent, taskFocus?.reviewMode]);
   useEffect(() => {
     if (prevPreviewScopeRef.current === previewScopeKey) return;
     prevPreviewScopeRef.current = previewScopeKey;
@@ -852,6 +1020,8 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       buildLivePreviewFingerprint({
         scopeKey: previewScopeKey,
         instruction,
+        weaveForeshadowIds,
+        readerJury: taskFocus?.readerJury,
         title,
         profileId: selectedProfile?.id ?? "preview",
         profileVersion: selectedVersion,
@@ -876,6 +1046,8 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     [
       previewScopeKey,
       instruction,
+      weaveForeshadowIds,
+      taskFocus?.readerJury,
       title,
       selectedProfile?.id,
       selectedVersion,
@@ -941,6 +1113,8 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         audition: false,
         continuing,
         allowDraft,
+        weaveForeshadowIds,
+        readerJury: taskFocus?.readerJury,
         matrix,
         restricted,
         polish,
@@ -968,16 +1142,22 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       };
     },
   });
-  const activeSummary: PreviewSnapshot | null = pending !== null
-    ? {
-        topicId: topic?.id ?? null,
-        task: pending.task,
-        data: pending.data,
-        omitted: pending.omitted,
-        removed: pending.removed ?? [],
-        checkedKeys: computeCheckedMaterialKeys(pending.data.materials, pending.omitted),
-      }
-    : livePreview.summary;
+  const activeSummary = pending ?? livePreview.summary;
+  const publicThreads = activeSummary?.data.openThreadItems?.filter((item) => item.hasPublicPlant === true) ?? [];
+  // 常用胶囊保持原位，只有 @ 选到前三条之外的伏笔才腾出位置。
+  const visibleIds = publicThreads.slice(0, 3).map((item) => item.id);
+  const threadIds = weaveForeshadowIds.every((id) => visibleIds.includes(id))
+    ? visibleIds : [...new Set([...weaveForeshadowIds, ...visibleIds])].slice(0, 3);
+  useEffect(() => {
+    const checked = pending ?? livePreview.summary;
+    if (!checked?.task.weaveForeshadowIds) return;
+    const invalid = unavailableThreads(checked.task, checked.data);
+    if (invalid.some((id) => weaveForeshadowIds.includes(id))) {
+      setWeaveForeshadowIds((ids) => ids.filter((id) => !invalid.includes(id)));
+      invalidate();
+      setStatus(weaveHint);
+    }
+  }, [livePreview.summary, pending, weaveForeshadowIds]);
   const previewMaterials = pending === null ? null :
     pending.data.materials.filter((item) => !pending.omitted.includes(item.key));
   const companionPreviewMaterials = activeSummary === null ? null :
@@ -1031,14 +1211,12 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   }, [draftMenuOpen, visible]);
 
   useLayoutEffect(() => {
-    if (!pending && !livePreview.summary) return;
     if (!companionTarget) return;
     const sync = () => {
       if (session?.view.composing || matchesSnapshot(session, companionTarget)) return;
+      resetPending();
       livePreview.clearSummary();
       if (pending) {
-        setPending(null);
-        setPanel((open) => open === "materials" ? null : open);
         setError("正式稿已变化，预览已失效。请核对原文并更新本次选区或章节。");
       }
     };
@@ -1048,7 +1226,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
 
   useLayoutEffect(() => {
     if (!maintenanceEpoch) return;
-    setPending(null);
+    resetPending();
     setPreviewOmitted([]);
     setPreviewRemoved([]);
     setPreviewPickup(undefined);
@@ -1065,8 +1243,15 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   }, [profilesCorrupt, profileChoice, selectedProfile, livePreview.clearSummary]);
 
   function setActive(next: StudioTopic | null) {
+    if (topicRef.current?.id !== next?.id || topicRef.current?.revision !== next?.revision) resetPending();
     topicRef.current = next;
     setTopic(next);
+  }
+
+  // 回切主题与第二路登记可以按任意顺序返回，两边都要立即读到对方的更新。
+  function setDraftRace(next: DraftRace | null) {
+    draftRaceRef.current = next;
+    setDraftRaceState(next);
   }
 
   function update(next: StudioTopic) {
@@ -1090,9 +1275,14 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     void action().catch(report).finally(() => setBusy(false));
   }
 
-  function invalidate() {
+  function resetPending() {
+    previewRequestSeqRef.current += 1;
     setPending(null);
     setPanel((open) => open === "materials" ? null : open);
+  }
+
+  function invalidate() {
+    resetPending();
     setError(null);
     setStatus(null);
   }
@@ -1197,6 +1387,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   }
 
   function startNew(next: Entrance, reset = true) {
+    // 即使原主题也为空，切换入口仍会作废预览和发送序号，保留后台赛马供运行条回切。
     switchEntrance(next);
     setActive(null);
     setExtraTopic(null);
@@ -1254,6 +1445,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     if (launchRequest === undefined || launchId.current === launchRequest.id) return;
     launchId.current = launchRequest.id;
     if (launchRequest.inlineMode) {
+      invalidate();
       onShow();
       if (launchRequest.inlineMode === "selection" && chapter !== undefined) {
         work(async () => {
@@ -1310,6 +1502,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     firstChapterAppliedRef.current = true;
     if (listing.chapters.length !== 0 || topicRef.current !== null || continuing) return;
     const nextEntrance = firstChapterIntent ?? "draft";
+    invalidate();
     setEntrance(nextEntrance);
     setScope(nextEntrance === "discuss" ? "none" : "append");
     setView(nextEntrance === "discuss" ? "discussion" : "reading");
@@ -1347,29 +1540,44 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         setLive((runs) => runs.map((run) => {
           if (run.runId !== event.runId || run.topicId !== event.topicId) return run;
           if (event.event === "usage") return { ...run, usage: event.usage };
-          if (event.event === "delta") return { ...run, preview: run.preview + event.text };
-          if (event.draftOption !== undefined) {
-            return { ...run, phase: event.phase, draftOption: event.draftOption, preview: "", lookups: 0 };
+          if (event.event === "delta") {
+            return {
+              ...run,
+              preview: run.preview + event.text,
+              ...(event.text.length > 0 ? { thinking: false } : {}),
+            };
           }
-          if (event.phase === "tool") return { ...run, phase: event.phase, preview: "", lookups: run.lookups + 1 };
-          return { ...run, phase: event.phase };
+          if (event.event === "phase") {
+            if (event.draftOption !== undefined) {
+              return { ...run, phase: event.phase, draftOption: event.draftOption, preview: "", lookups: 0, thinking: false };
+            }
+            if (event.phase === "tool") return { ...run, phase: event.phase, preview: "", lookups: run.lookups + 1, thinking: false };
+            return { ...run, phase: event.phase };
+          }
+          // 兼容推理模型先发 thinking 信号再输出正文流的事件流。
+          if ((event as { readonly event: string }).event === "thinking") {
+            return { ...run, thinking: true };
+          }
+          return run;
         }));
         return;
       }
-      const ticket = follow.current.get(event.runId);
-      follow.current.delete(event.runId);
       void client.readTopic(event.topicId).then((fresh) => {
         if (!open) return;
         update(fresh);
         if (event.topicId !== topicRef.current?.id) return;
         const result = fresh.runs.find((run) => run.id === event.runId);
         if (result === undefined) throw new Error("运行已经结束，但主题中找不到对应记录。");
+        const ticket = follow.current.get(event.runId);
+        // 赛马由两路共同决定最终阅读对象，单路终态只更新主题和自己的进度条。
+        if (ticket === "race") return;
         if (ticket !== generation.current) {
           setStatus(event.result === null ? "原任务已结束，可在运行记录中查看。" : `新稿 ${candidateLabel(event.result, fresh.candidates)} 已留下，当前所读稿件未切换。`);
           return;
         }
         if (event.state !== "completed") {
           if (event.state === "failed") setInstruction((value) => value || result.task.instruction);
+          setStreamId(result.id);
           setView("stream");
           if (event.message !== null) setError(event.message);
           return;
@@ -1380,7 +1588,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         setMatrix(false);
         setPolish(undefined);
         setAllowDraft(false);
-        setPending(null);
+        resetPending();
         if (event.result !== null) {
           setExpanded(false);
           const completed = resolveCandidate(fresh, event.result);
@@ -1394,6 +1602,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
           setCompare(null);
           setPanel(null);
         } else if (result.task.intent === "review") {
+          setVersion(result.task.candidate ?? null);
           setView(result.task.candidate === undefined ? "discussion" : "reading");
           setPanel("opinions");
         } else {
@@ -1402,6 +1611,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
           setReference(activeReference(fresh));
         }
       }).catch(report).finally(() => {
+        follow.current.delete(event.runId);
         if (open) setLive((runs) => runs.filter((run) => run.runId !== event.runId));
       });
       void refresh().catch(report);
@@ -1409,23 +1619,72 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     return () => { open = false; off(); };
   }, [client]);
 
-  async function openTopic(id: string) {
+  useLayoutEffect(() => {
+    if (!draftRace || busy || !canJoinDraftRace(draftRace, live)) return;
+    const { topicId, ticket, actionId, subtextId } = draftRace;
+    setDraftRace(null);
+    if (topic?.id !== topicId || ticket !== generation.current) return;
+    const action = topic.runs.find((run) => run.id === actionId);
+    const subtext = topic.runs.find((run) => run.id === subtextId);
+    const a = action?.state === "completed" && action.result ? resolveCandidate(topic, action.result) : null;
+    const b = subtext?.state === "completed" && subtext.result ? resolveCandidate(topic, subtext.result) : null;
+    const completed = a ?? b;
+    if (Boolean(a) !== Boolean(b)) {
+      const missing = !a ? action : subtext;
+      if (missing?.state === "cancelled") {
+        setError((previous) => previous === missing.message ? null : previous);
+        setStatus("另一路已停止，已打开完成的稿件。");
+      } else setError((previous) => previous ?? missing?.message ?? "有一路未生成可用稿件，请查看生成记录。");
+    }
+    if (!completed) {
+      const primary = action?.state === "failed" ? action : subtext?.state === "failed" ? subtext : (action ?? subtext);
+      if (primary) setStreamId(primary.id);
+      if (primary?.state === "failed") {
+        setInstruction((value) => value || primary.task.instruction);
+        setError((previous) => previous ?? primary.message ?? "两路均未生成可用稿件，请查看生成记录。");
+      }
+      setView("stream");
+      return;
+    }
+    resetPending();
+    setContinuing(false);
+    setTaskFocus(null);
+    setUseCurrent(false);
+    setExpanded(false);
+    setJump(null);
+    setVersion(completed.ref);
+    setView("reading");
+    setEntrance("draft");
+    setCompare(a && b ? [a, b] : null);
+    setPanel(null);
+  }, [draftRace, busy, live, topic]);
+
+  async function openTopic(id: string, focusRunId?: string) {
+    resetPending();
     if (edit !== null) await saveEdit();
     setCompanion(null);
     if (!visible) setWide(false);
     const previous = topicRef.current?.id;
-    const next = await client.readTopic(id);
-    const latest = next.runs.at(-1);
-    const last = next.candidates.at(-1);
-    const target = latest?.task.target;
+    const local = focusRunId !== undefined && previous === id ? topicRef.current : null;
+    const next = local ?? await client.readTopic(id);
+    const { view, streamId, target, followId, version, entrance, panel } = resolveTopicOpening(next, local ? live : [], focusRunId);
+    // 同主题内回看正在等待的赛马，保留两路共用的跟进序号，避免打断第二路登记。
+    if (local && followId && waitingForRace && follow.current.get(followId) === "race") {
+      setStreamId(followId);
+      setView("stream");
+      onShow();
+      return;
+    }
     const ticket = ++generation.current;
-    if (latest?.state === "running") follow.current.set(latest.id, ticket);
+    const resumed = followTopicOpening(follow.current, draftRaceRef.current, { topicId: id, ticket, focusRunId, followId });
+    if (resumed) setDraftRace(resumed);
     setActive(next);
     setContinuing(false);
     setExpanded(false);
-    setVersion(last === undefined ? null : last.ref);
-    setView(last !== undefined ? "reading" : latest !== undefined && latest.state !== "completed" ? "stream" : "discussion");
-    setEntrance(last === undefined ? "discuss" : "draft");
+    setVersion(version);
+    setStreamId(streamId);
+    setView(view);
+    setEntrance(entrance);
     setReference(activeReference(next));
     setScope(target === null || target === undefined ? "none" : target.kind === "append" ? "append" : "chapter");
     if (target?.kind === "append") {
@@ -1445,9 +1704,8 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     setSources([]);
     setAllowDraft(false);
     setTaskFocus(null);
-    setPending(null);
     setHistoryOpen(false);
-    setPanel(null);
+    setPanel(panel);
     setCompare(null);
     setJump(null);
     setExtraTopic(null);
@@ -1609,6 +1867,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   }
 
   function captureFact(extract: boolean) {
+    invalidate();
     setCompanion(null);
     work(async () => {
       const selected = await captureSelection();
@@ -1636,15 +1895,32 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     return { ...scene, pov: { mode: povMode, entity: entityId } };
   }
 
-  function submit(showOnly: boolean, withDraft = allowDraft, mode?: "audition" | "write") {
+  function previewTask(request: ManualPreviewRequest, onReady: (next: PendingPreview) => void | Promise<void>) {
+    work(() => requestManualPreview(previewRequestSeqRef, client, topic?.id ?? null, request, onReady));
+  }
+
+  function showPreview(next: PendingPreview, fingerprint?: string) {
+    setPending(next);
+    if (next.syncLivePreview) livePreview.applyManualSnapshot(next, fingerprint);
+  }
+
+  function submit(showOnly: boolean, withDraft = allowDraft, mode?: "audition" | "write" | "unstuck" | "race") {
     if (companion && !companionTarget) setCompanion(null);
     const audition = mode === "audition";
+    const unstuck = mode === "unstuck";
+    const requestText = unstuck && !instruction.trim() ? unstuckPrompt : instruction;
+    if (unstuck) {
+      setAllowDraft(false);
+      setInstruction(requestText);
+    }
     const requested = audition ? "discuss" : mode === "write" ? "draft" : intent;
     if (
       showOnly &&
       pending !== null &&
       pending.task.intent === requested &&
       !!pending.task.audition === audition &&
+      !!pending.task.unstuck === unstuck &&
+      pending.task.raceVariant === (mode === "race" ? "action" : undefined) &&
       (pending.task.allowDraft === true) === withDraft
     ) {
       setPanel("materials");
@@ -1653,17 +1929,20 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     const requestScope = (withDraft || audition) && scope === "none" ? "append" : scope;
     if (audition) setScope(requestScope);
     if (withDraft) { setAllowDraft(true); setScope(requestScope); }
+    const primary = mode === undefined && withDraft === allowDraft;
+    // 赛马和破局沿用作者剔除的材料，但不把特殊任务的预览写回主摘要。
+    const inheritMaterials = primary || mode === "race" || unstuck;
     setPending(null);
-    work(async () => {
+    async function prepareTask(): Promise<StudioTaskInput | null> {
       if (selectedProfile === undefined && !showOnly) {
         if (configured.length > 0) throw new Error("上次选择的档案已不可用，请明确选择另一个模型档案。");
         await onConfigure();
         if (!profilesCorrupt) setStatus("指令已保留。选好模型档案后，再点发送。");
-        return;
+        return null;
       }
       checkCompanion();
       const text = resolveStudioInstruction({
-        instruction,
+        instruction: requestText,
         intent: requested,
         audition,
         continuing,
@@ -1675,14 +1954,10 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       const target = await getTarget(requestScope);
       if (target === null && requested !== "discuss") throw new Error("请先选定写作目标。");
       if (withDraft && (target === null || optionReply === undefined)) throw new Error("请为起草选定走向的原答复与章节目标。");
-      const isPrimaryFlow = !audition && mode === undefined && withDraft === allowDraft;
-      const activeOmitted = isPrimaryFlow ? previewOmitted : [];
-      const activeRemoved = isPrimaryFlow ? previewRemoved : [];
-      const activePickup = isPrimaryFlow ? previewPickup : undefined;
       const scene = candidateAction === undefined
         ? sceneChoice()
         : { ...candidateAction.scene, ...(polish === "style" && styleId !== "" ? { styleId } : {}) };
-      const task = assembleStudioTask({
+      return assembleStudioTask({
         topic,
         intent: requested,
         instruction: text,
@@ -1692,6 +1967,10 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         audition,
         continuing,
         allowDraft: withDraft,
+        weaveForeshadowIds,
+        readerJury: taskFocus?.readerJury,
+        unstuck,
+        raceVariant: mode === "race" ? "action" : undefined,
         matrix,
         restricted,
         polish,
@@ -1705,31 +1984,31 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         lensChoice,
         sources,
         scene,
-        pickup: activePickup,
-        omitted: activeOmitted,
+        pickup: inheritMaterials ? previewPickup : undefined,
+        omitted: inheritMaterials ? previewOmitted : [],
       });
-      const data = await client.preview(topic === null ? null : topic.id, task);
-      const removed = mergeRemovedMaterials(activeOmitted, activeRemoved, data.materials);
-      const snapshot: PreviewSnapshot = {
-        topicId: topic === null ? null : topic.id,
-        task,
-        data,
-        omitted: activeOmitted,
-        removed,
-        checkedKeys: computeCheckedMaterialKeys(data.materials, activeOmitted),
-      };
+    }
+    previewTask({
+      task: prepareTask, syncLivePreview: primary, removed: inheritMaterials ? previewRemoved : [],
+    }, async (next) => {
+      const { task, data, omitted } = next;
+      const invalid = unavailableThreads(task, data);
+      if (invalid.length) {
+        setWeaveForeshadowIds((ids) => ids.filter((id) => !invalid.includes(id)));
+        setStatus(weaveHint);
+        return;
+      }
       const readiness = evaluateSendReadiness({
         showOnly,
         firstGuideActive,
-        topicId: topic === null ? null : topic.id,
+        topicId: next.topicId,
         freshTask: task,
         freshPreview: data,
-        activeOmitted,
+        activeOmitted: omitted,
         summary: livePreview.summary,
       });
       if (readiness.kind === "review") {
-        setPending({ task, data, omitted: activeOmitted, removed });
-        if (isPrimaryFlow) livePreview.applyManualSnapshot(snapshot, previewFingerprint);
+        showPreview(next, previewFingerprint);
         setPanel("materials");
         return;
       }
@@ -1743,12 +2022,14 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     omitted: readonly string[],
     explicitCheckedKeys?: readonly string[],
   ) {
+    const sendPreviewSeq = previewRequestSeqRef.current;
+    const sendTicket = generation.current;
     checkCompanion();
     if (preview.blocked) throw new Error("本次带入的参考待核对，请调整后再发送。");
     if (task.instruction.trim() === "") throw new Error("请先写下这次想说的话。");
     const verifyProfile = () => {
       if (currentChoice.current.id !== task.profileId || currentChoice.current.version !== task.profileVersion) {
-        setPending(null);
+        resetPending();
         livePreview.clearSummary();
         throw new Error("模型档案已变更，请重新核对参考。");
       }
@@ -1756,10 +2037,15 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     verifyProfile();
     let current = topicRef.current;
     if (current === null) {
-      current = await client.editTopic({ kind: "create", title: Array.from(task.instruction.trim().split("\n")[0]!).slice(0, 60).join("") });
-      setActive(current);
+      const created = await client.editTopic({ kind: "create", title: Array.from(task.instruction.trim().split("\n")[0]!).slice(0, 60).join("") });
+      if (previewRequestSeqRef.current !== sendPreviewSeq || generation.current !== sendTicket || topicRef.current !== null) {
+        void client.listTopics().then(setTopics).catch(report);
+        return;
+      }
+      current = created;
+      setActive(created);
     } else if (current.revision !== task.expectedRevision) {
-      setPending(null);
+      resetPending();
       livePreview.clearSummary();
       throw new Error("主题已有新内容，请核对版本后重新查看参考。");
     }
@@ -1767,9 +2053,11 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     const materials = preview.materials.filter((item) => !omittedSet.has(item.key));
     const checkedKeys = (explicitCheckedKeys ?? computeCheckedMaterialKeys(preview.materials, omitted))
       .filter((key) => !omittedSet.has(key));
+    const baseRevision = current.revision;
     const approved: StudioTaskInput = {
       ...task,
-      expectedRevision: current.revision,
+      expectedRevision: baseRevision,
+      ...(task.raceVariant === "action" ? { raceGroupId: crypto.randomUUID() } : {}),
       omitted,
       reviewedMaterials: checkedKeys,
     };
@@ -1777,24 +2065,60 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     verifyProfile();
     const { runId } = await client.run(current.id, approved);
     const ticket = ++generation.current;
-    follow.current.set(runId, ticket);
+    const race = approved.raceVariant === "action" ? { topicId: current.id, ticket, actionId: runId } : null;
+    if (race) setDraftRace(race);
     const quotes = task.continuation ? handoffQuotes(materials) : [];
     const start = task.pickup ? quotes.find((item) => item.key === task.pickup) : quotes[0];
-    setLive((runs) => [...runs, { topicId: current.id, runId, task, phase: "grounding", preview: "", stopping: false,
-      startedAt: Date.now(), lookups: 0, handoff: start?.source }]);
-    if (candidate === null || view === "discussion") setView("stream");
+    const track = (id: string, input: StudioTaskInput) => {
+      follow.current.set(id, draftRaceRef.current?.actionId === runId ? "race" : ticket);
+      setLive((runs) => [...runs, { topicId: current.id, runId: id, task: input, phase: "grounding", preview: "", stopping: false,
+        startedAt: Date.now(), lookups: 0, handoff: start?.source }]);
+    };
+    track(runId, approved);
+    setStreamId(runId);
+    if (race || candidate === null || view === "discussion") setView("stream");
     setLensChoice(undefined);
     setAllowDraft(false);
     setSources([]);
-    setPending(null);
+    setWeaveForeshadowIds([]);
+    setMentionQuery(null);
+    resetPending();
     setPreviewOmitted([]);
     setPreviewRemoved([]);
     setPreviewPickup(undefined);
     livePreview.clearSummary();
     setPanel(null);
-    setInstruction((value) => value === instruction ? "" : value);
-    const fresh = await client.readTopic(current.id);
-    update(fresh);
+    setInstruction((value) => value === (task.unstuck ? task.instruction : instruction) ? "" : value);
+    if (race) {
+      const followActionAlone = () => {
+        const active = draftRaceRef.current;
+        if (active?.actionId !== runId) return;
+        setDraftRace(null);
+        if (follow.current.get(runId) === "race") follow.current.set(runId, active.ticket);
+        return active.ticket;
+      };
+      try {
+        update(await client.readTopic(current.id));
+        const active = draftRaceRef.current;
+        if (active?.actionId !== runId || active.ticket !== generation.current || topicRef.current?.id !== current.id) {
+          followActionAlone();
+          return;
+        }
+        verifyProfile();
+        const second: StudioTaskInput = { ...approved, raceVariant: "subtext" };
+        const { runId: subtextId } = await client.run(current.id, second);
+        const merged = registerRaceSubtext(draftRaceRef.current, runId, subtextId);
+        if (merged) setDraftRace(merged);
+        track(subtextId, second);
+      } catch (error) {
+        const activeTicket = followActionAlone();
+        // 第一路可能已在等待第二路时结束，未结束的由原终态监听接着跟进。
+        const first = topicRef.current?.candidates.find((item) => item.runId === runId);
+        if (first && generation.current === activeTicket) pick(first);
+        throw error;
+      }
+    }
+    update(await client.readTopic(current.id));
     setTopics(await client.listTopics());
   }
 
@@ -1806,69 +2130,35 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   }
 
   function refreshMaterials(from: PendingPreview, task: StudioTaskInput, omitted = from.omitted, removed = from.removed) {
-    work(async () => {
-      const nextTask: StudioTaskInput = { ...task, ...(omitted.length > 0 ? { omitted } : { omitted: undefined }) };
-      const data = await client.preview(topic?.id ?? null, nextTask);
-      const mergedRemoved = mergeRemovedMaterials(omitted, removed, data.materials);
-      setPreviewOmitted(omitted);
-      setPreviewRemoved(mergedRemoved);
-      setPreviewPickup(nextTask.pickup);
-      setPending((current) => current === from ? { task: nextTask, data, omitted, removed: mergedRemoved } : current);
-      livePreview.applyManualSnapshot({
-        topicId: topic?.id ?? null,
-        task: nextTask,
-        data,
-        omitted,
-        removed: mergedRemoved,
-        checkedKeys: computeCheckedMaterialKeys(data.materials, omitted),
-      });
+    const nextTask = { ...task, omitted: omitted.length > 0 ? omitted : undefined };
+    previewTask({ task: nextTask, removed, syncLivePreview: from.syncLivePreview }, (next) => {
+      setPreviewOmitted(next.omitted);
+      setPreviewRemoved(next.removed);
+      setPreviewPickup(next.task.pickup);
+      showPreview(next);
     });
   }
 
   function updatePreviewLenses(lenses: readonly CreativeLens[], from: PendingPreview) {
-    const task = { ...from.task, lenses };
-    const omitted = from.omitted;
-    const removed = from.removed ?? [];
     setLensChoice(lenses);
     setPending(null);
-    work(async () => {
-      const data = await client.preview(topic?.id ?? null, { ...task, omitted });
-      const mergedRemoved = mergeRemovedMaterials(omitted, removed, data.materials);
-      setPreviewOmitted(omitted);
-      setPreviewRemoved(mergedRemoved);
-      setPending({ task, data, omitted, removed: mergedRemoved });
-      livePreview.applyManualSnapshot({
-        topicId: topic?.id ?? null,
-        task,
-        data,
-        omitted,
-        removed: mergedRemoved,
-        checkedKeys: computeCheckedMaterialKeys(data.materials, omitted),
-      });
-    });
+    refreshMaterials(from, { ...from.task, lenses });
   }
 
   function chooseSegment(span: ExactSpan) {
     if (pending === null || pending.task.target?.kind !== "chapter") throw new Error("没有可分段的正式原文。");
     const target = { ...pending.task.target, span };
-    const task: StudioTaskInput = { ...pending.task, target, intent: pending.task.intent === "draft" ? "revise" : pending.task.intent };
-    work(async () => {
-      const data = await client.preview(topic === null ? null : topic.id, task);
+    // 分段后变为局部任务，整章赛马和原视角的伏笔选择不跟随。
+    const task: StudioTaskInput = { ...pending.task, target, intent: pending.task.intent === "draft" ? "revise" : pending.task.intent,
+      raceVariant: undefined, raceGroupId: undefined, weaveForeshadowIds: undefined };
+    previewTask({ task, removed: pending.removed, syncLivePreview: pending.syncLivePreview }, (next) => {
       setTaskFocus({ ...taskFocus, intent: task.intent, target });
       if (companion) setCompanion({ ...companion, snapshot: target });
       setScope("selection");
       setPreviewOmitted([]);
       setPreviewRemoved([]);
       setPreviewPickup(undefined);
-      setPending({ task, data, omitted: [] });
-      livePreview.applyManualSnapshot({
-        topicId: topic === null ? null : topic.id,
-        task,
-        data,
-        omitted: [],
-        removed: [],
-        checkedKeys: computeCheckedMaterialKeys(data.materials, []),
-      });
+      showPreview(next);
       setStatus(`已限定为《${target.title}》中的一段 · ${intents[task.intent]}`);
     });
   }
@@ -1905,7 +2195,6 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         if (bookmark !== undefined) positions.current.set(candidateKey(changed.ref), bookmark);
         setVersion(changed.ref);
         setCompare(null);
-        setPending(null);
         setTaskFocus(null);
         setEdit(null);
         setJump(null);
@@ -1927,6 +2216,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
 
   function pick(item: StudioCandidate, keepCompare = false) {
     generation.current += 1;
+    invalidate();
     setCompanion(null);
     setVersion(item.ref);
     if (!keepCompare) setCompare(null);
@@ -1934,14 +2224,12 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     setMatrixJump(0);
     setTaskFocus(null);
     setJump(null);
-    setPending(null);
     setPanel(null);
-    setError(null);
-    setStatus(null);
   }
 
   function showComparison(item: StudioCandidate) {
     generation.current += 1;
+    resetPending();
     setExpanded(false);
     if (compare !== null) { setCompare(null); return; }
     const other = compareOptions.findLast((option) => !sameCandidate(option.ref, item.ref));
@@ -2017,20 +2305,21 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       [...topic.selectedDecisions.filter((ref) => ref.topicId !== item.ref.topicId || ref.id !== item.ref.id), item.ref];
     work(async () => {
       update(await client.editTopic({ kind: "selectDecisions", topicId: topic.id, expectedRevision: topic.revision, decisions }));
-      setPending(null);
     });
   }
 
   function locateOpinion(opinion: StudioOpinion, revise: boolean) {
     if (topic === null) return;
     if (opinion.candidate === null) {
-      if (opinion.target?.kind !== "chapter") throw new Error("这条意见没有对应的正式章节。");
-      const source = { ...opinion.target, span: opinion.span };
+      const target = revise ? opinion.target : officialOpinionTarget(opinion, topic.runs);
+      if (target?.kind !== "chapter") throw new Error("这条意见没有对应的正式章节。");
+      const source = { ...target, span: opinion.span };
       if (revise) {
         changeTask({ intent: "revise", opinion, target: source, ...(companion && { companion: true as const }) });
         if (companion) setCompanion({ action: "revise", snapshot: source });
+      } else {
+        onOpenSource({ ...sourceOf(source), opinionId: opinion.id, from: opinion.span.from, to: opinion.span.to });
       }
-      else onOpenSource(sourceOf(source));
       return;
     }
     const item = resolveCandidate(topic, opinion.candidate);
@@ -2080,7 +2369,6 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     if (topic === null) return;
     work(async () => {
       update(await client.editTopic({ kind: "setPremise", topicId: topic.id, expectedRevision: topic.revision, messageId: message.id, text }));
-      setPending(null);
       setStatus(text === null ? "前提已撤回，历史记录保留。" : "已更新前提，既有稿版未改动。");
     });
   }
@@ -2092,7 +2380,6 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       setActive(current);
       update(await client.editTopic({ kind: "privateNote", topicId: current.id, expectedRevision: current.revision, text }));
       setTopics(await client.listTopics());
-      setPending(null);
       setStatus(text === "" ? "私密便签已清空。" : "私密便签已保存在本机。");
     });
   }
@@ -2107,7 +2394,6 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         target, contextId: reference, brief: { change, cost, visible, preference, keep, sample } });
       update(fresh);
       if (scope === "none") setScope("append");
-      setPending(null);
       setStatus(`本章约定 v${fresh.briefs!.length} 已保存 · ${targetLabel(target)}`);
     });
   }
@@ -2304,10 +2590,12 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   }
 
   const runBar = live.length === 0 ? null : <div className="zstudio-runs" aria-label="正在运行的任务">
-    {live.map((run) => <div className="zstudio-inline" key={run.runId} data-testid="studio-running" data-run-id={run.runId}>
+    {live.map((run) => <div className="zstudio-inline" key={run.runId} data-testid="studio-running" data-run-id={run.runId} data-variant={run.task.raceVariant}>
       <button className="zstudio-link" type="button" data-testid="studio-show-run" onClick={() => {
-        if (run.topicId === topic?.id) { setView("stream"); onShow(); } else work(async () => openTopic(run.topicId));
-      }}>{run.draftOption ? `第 ${run.draftOption} 个方向 · 起草` : run.task.allowDraft ? "讨论并起草" :
+        const show = () => openTopic(run.topicId, run.runId);
+        if (run.topicId === topic?.id && !edit) void show().catch(report);
+        else work(show);
+      }}>{run.task.raceVariant ? raceLabels[run.task.raceVariant] : run.draftOption ? `第 ${run.draftOption} 个方向 · 起草` : run.task.allowDraft ? "讨论并起草" :
         run.task.audition ? "试两种写法" : intents[run.task.intent]} · {targetLabel(run.task.target)}</button>
       <RunProgress run={run} />
       <button className="btn btn-ghost" type="button" data-testid="studio-stop" disabled={run.stopping} onClick={() => cancel(run)}><InkIcon name="stop" size={14} />{run.stopping ? "停止中…" : "停止"}</button>
@@ -2338,6 +2626,9 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       }</span>
     </div>
     {pending.task.audition && <h3>同场试写 · 一次生成两段</h3>}
+    {pending.task.raceVariant && <h3>双写法赛马 · 同一份参考，发送两次</h3>}
+    {pending.task.unstuck && <h3>反套路三选一</h3>}
+    {pending.task.readerJury && <h3>三人读者团盲测</h3>}
     {pending.data.decisions !== undefined && pending.data.decisions.length > 0 && <p data-testid="studio-preview-versions">
       {useCurrent ? "已改用最新方向" : candidateAction !== undefined ? "沿用原稿方向" : "所选方向"} · {pending.data.decisions.map((ref) => `v${ref.version}`).join("、")}
     </p>}
@@ -2379,7 +2670,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       </details>}
     {pending.data.segments?.map((span) => <button className="zstudio-segment" type="button" key={span.from} data-testid="studio-segment" disabled={busy}
       onClick={() => chooseSegment(span)}><span>选这一段</span>{span.quote}</button>)}
-    {pending.task.continuation ? <Handoff materials={[...pending.data.materials, ...(pending.removed ?? [])]} omitted={pending.omitted}
+    {pending.task.continuation ? <Handoff materials={[...pending.data.materials, ...pending.removed]} omitted={pending.omitted}
       openThreads={pending.data.openThreads} pickup={pending.task.pickup} onSource={onOpenSource}
       onPickup={(pickup) => { if (!busy) refreshMaterials(pending, { ...pending.task, pickup }); }}
       onOmit={(key) => { if (!busy) toggleMaterial(pending, key); }} /> : <>
@@ -2394,14 +2685,14 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
           <button type="button" className="zstudio-link" onClick={() => { setPanel(null); focusInput(); }}>修改指令</button>
         </div>}
       </div>}
-      <MaterialList materials={[...pending.data.materials, ...(pending.removed ?? [])]} omitted={pending.omitted}
+      <MaterialList materials={[...pending.data.materials, ...pending.removed]} omitted={pending.omitted}
         onSource={onOpenSource} onOmit={(key) => { if (!busy) toggleMaterial(pending, key); }} />
     </>}
     <div className="zstudio-confirm"><button className="btn btn-primary" type="button" data-testid="studio-confirm-send" disabled={pending.data.blocked || busy || selectedProfile === undefined || pending.task.instruction.trim() === ""}
-      onClick={() => work(() => send(pending.task, pending.data, pending.omitted, computeCheckedMaterialKeys(pending.data.materials, pending.omitted)))}>
+      onClick={() => work(() => send(pending.task, pending.data, pending.omitted, pending.checkedKeys))}>
         {pending.data.blocked ? "请先调整参考" : pending.task.instruction.trim() === "" ? "请先写下指令" : firstGuideActive && !selectedProfile
           ? configured.length ? "请先选择模型档案" : "请先配置模型档案"
-          : pendingEmptyContinuation ? "已知晓，继续发送" : "确认以上材料并发送"}
+          : pending.task.raceVariant ? "确认参考并发送两次" : pendingEmptyContinuation ? "已知晓，继续发送" : "确认以上材料并发送"}
       </button></div>
   </>;
 
@@ -2449,7 +2740,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         {chapter !== undefined && intent !== "review" && <button className="btn" type="button" disabled={busy} data-testid="studio-add-source" onClick={() => work(async () => {
           const source = sourceOf(await captureSelection());
           setSources((items) => [...items, source]);
-          setPending(null);
+          resetPending();
         })}>带入正式稿圈选原句</button>}
         {sources.map((source, index) => <div className="zstudio-quote" key={index}><blockquote>{source.quote}</blockquote>
           <button type="button" className="zstudio-link" onClick={() => { setSources(sources.filter((_, i) => i !== index)); invalidate(); }}>不再引用</button></div>)}
@@ -2477,6 +2768,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         onLocate={(opinion) => work(async () => locateOpinion(opinion, false))} onRevise={(opinion) => work(async () => locateOpinion(opinion, true))}
         onRecord={(opinion) => {
           if (opinion.target?.kind !== "chapter") { setError("请从正式选区提取事实。"); return; }
+          invalidate();
           setFact({ source: { ...opinion.target, span: opinion.span }, suggestion: opinion.text });
           setPanel(null);
         }} />}
@@ -2526,6 +2818,10 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     intent === "discuss" && topic !== null ? "继续讨论" : intents[intent];
 
   const checking = pending !== null && panel === "materials" && selectedProfile !== undefined;
+  const hasDraftTarget = taskFocus ? !focusedSpan : scope === "append" ? volume !== undefined :
+    (scope === "chapter" || scope === "cursor") && chapter !== undefined;
+  const canRace = intent === "draft" && hasDraftTarget && selectedProfile !== undefined &&
+    !busy && !draftRace && live.length === 0 && !edit && !checking && !matrix && !pending?.task.audition;
   const dirtyForPreview = !sessionSnapshot.clean && session !== null && (
     (scope === "chapter" && taskFocus === null) ||
     (scope === "append" && taskFocus === null && preceding?.id === sessionSnapshot.chapterId)
@@ -2579,10 +2875,19 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         <strong>{taskLabel}</strong><span className="zstudio-muted" data-testid="studio-target-label">{targetName}
           {candidateAction !== undefined && topic !== null && ` · 稿版 ${candidateLabel(candidateAction.ref, topic.candidates)}`}</span>
         {taskFocus.intent === "review" && taskFocus.reviewMode !== "facts" && <select aria-label="审稿方式" data-testid="studio-review-mode" value={taskFocus.reviewMode}
-          onChange={(event) => setTaskFocus({ ...taskFocus, reviewMode: event.target.value as ReviewMode })}><option value="blind">盲读</option><option value="continuity">连续性审校</option></select>}
+          onChange={(event) => setTaskFocus({ ...taskFocus, readerJury: undefined, reviewMode: event.target.value as ReviewMode })}><option value="blind">盲读</option><option value="continuity">连续性审校</option></select>}
+        {intent === "review" && taskFocus.reviewMode === "blind" && <button type="button" className="zstudio-chip"
+          data-testid="studio-reader-jury-toggle" aria-pressed={!!taskFocus.readerJury} disabled={busy || !!stream}
+          onClick={() => {
+            invalidate();
+            setTaskFocus({ ...taskFocus, readerJury: taskFocus.readerJury ? undefined : true });
+          }}>三人读者团盲测</button>}
         {focusedSpan != null && <span className="zstudio-picked" data-testid="studio-selected-span" title={focusedSpan.quote}>{focusedSpan.quote}</span>}
         {taskFocus.opinion !== undefined && <span className="zstudio-picked" title={taskFocus.opinion.text}>按意见 · {taskFocus.opinion.text}</span>}
-        {!companionSide && <button type="button" className="zstudio-link" data-testid="studio-unfocus" onClick={() => changeTask(null)}>取消本次操作</button>}
+        {!companionSide && <button type="button" className="zstudio-link" data-testid="studio-unfocus" onClick={() => {
+          if (taskFocus.priorInstruction !== undefined) setInstruction(taskFocus.priorInstruction);
+          changeTask(null);
+        }}>取消本次操作</button>}
       </>}
       {changedDirection && <label className="zstudio-check"><input type="checkbox" data-testid="studio-use-current" checked={useCurrent}
         onChange={(event) => setUseCurrent(event.target.checked)} />改用最新方向{currentDecisions.map((ref) => ` v${ref.version}`).join("、")}</label>}
@@ -2622,6 +2927,23 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
           onShow();
         })}>提取本章新设定</button>}
     </div>
+    {canWeave && threadIds.length > 0 && <div className="zstudio-inline zstudio-weave" role="group" aria-label="织入伏笔">
+      <span>织入伏笔</span>
+      {threadIds.map((id) => {
+        const selected = weaveForeshadowIds.includes(id);
+        const thread = publicThreads.find((item) => item.id === id) ?? listing.book.foreshadows.find((item) => item.id === id);
+        if (!thread) return null;
+        return <button key={id} type="button" className="zstudio-chip" data-testid="studio-weave-thread" data-thread-id={id}
+          disabled={busy || !!stream} aria-pressed={selected} title="只带入公开铺垫原句，绝不泄露伏笔备注"
+          onClick={() => {
+            invalidate();
+            if (selected) setWeaveForeshadowIds((ids) => ids.filter((value) => value !== id));
+            else selectThread(id);
+          }}>{thread.note}</button>;
+      })}
+      {weaveForeshadowIds.length > 3 && <button className="zstudio-link" type="button" disabled={busy || !!stream}
+        onClick={() => { invalidate(); setWeaveForeshadowIds([]); }}>取消全部 {weaveForeshadowIds.length} 条</button>}
+    </div>}
     {mentionQuery && mentionItems.length > 0 && (
       <div className="studio-mention-menu" role="listbox" aria-label="引用人物、章节或伏笔" data-testid="studio-mention-menu">
         {mentionItems.map((item, idx) => (
@@ -2632,10 +2954,8 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
             aria-selected={idx === mentionActiveIdx}
             data-active={idx === mentionActiveIdx || undefined}
             className="studio-mention-item"
-            onMouseDown={(event) => {
-              event.preventDefault();
-              applyMentionInsert(item.insert);
-            }}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => applyMentionInsert(item)}
           >
             <span>{item.label}</span>
             <span className="studio-mention-kind">{item.kind}</span>
@@ -2655,7 +2975,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         if (mentionQuery && mentionItems.length > 0 && !event.nativeEvent.isComposing && !instructionComposing) {
           if (event.key === "ArrowDown") { event.preventDefault(); setMentionActiveIdx((i) => (i + 1) % mentionItems.length); return; }
           if (event.key === "ArrowUp") { event.preventDefault(); setMentionActiveIdx((i) => (i - 1 + mentionItems.length) % mentionItems.length); return; }
-          if (event.key === "Enter" || event.key === "Tab") { event.preventDefault(); applyMentionInsert(mentionItems[mentionActiveIdx]!.insert); return; }
+          if (event.key === "Enter" || event.key === "Tab") { event.preventDefault(); applyMentionInsert(mentionItems[mentionActiveIdx]!); return; }
           if (event.key === "Escape") { event.preventDefault(); setMentionQuery(null); return; }
         }
         if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing && !instructionComposing && !event.repeat && !busy && !stream && !edit) {
@@ -2671,7 +2991,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
             type="button"
             className="zstudio-taste-chip"
             onClick={() => {
-              setInstruction((cur) => cur.includes(taste) ? cur : (cur.trim() ? `${cur.trim()}；保持${taste}` : `请注重${taste}`));
+              applyQuickDirective(taste, invalidate, setInstruction);
               focusInput();
             }}
           >
@@ -2723,6 +3043,13 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         </button>
       </div>
       <div className="zstudio-inline zstudio-send-actions">
+        {intent === "discuss" && !matrix && !readingTrials && !pending?.task.audition && !checking &&
+          <button type="button" className="zstudio-chip" data-testid="studio-unstuck-btn"
+            disabled={busy || !!stream || !!edit || instructionComposing}
+            title="发送当前问题，只讨论三个不同走向" onClick={() => submit(false, false, "unstuck")}>反套路三选一</button>}
+        {canRace && <button type="button" className="zstudio-chip" data-testid="studio-race-btn"
+          title="用当前模型发送两次，对比动作博弈和潜台词感官两种写法" disabled={instructionComposing}
+          onClick={() => submit(false, false, "race")}>双写法赛马</button>}
         {hasDraftChoice && !allowDraft && !checking && <button className="btn btn-ghost zstudio-discuss-draft" type="button" data-testid="studio-discuss-draft"
           disabled={busy || edit !== null} onClick={() => submit(false, true)}>
           讨论并起草{scope === "none" && volume !== undefined ? ` · ${volumeEnd(volume.title)}` : ""}
@@ -2818,7 +3145,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
           {onSourceChapter && wide && !edit && !compare && <button className="zstudio-link" type="button" data-testid="companion-collapse"
             onClick={() => setWide(false)}><InkIcon name="compare" size={14} />回到伴写</button>}
           {canCollapseToDeskSplit && <button className="zstudio-link zstudio-wide-toggle" type="button" data-testid="studio-collapse-split"
-            onClick={() => { setMatrix(false); setWide(false); }}><InkIcon name="compare" size={14} />分屏</button>}
+            onClick={() => { if (matrix) invalidate(); setMatrix(false); setWide(false); }}><InkIcon name="compare" size={14} />分屏</button>}
           <button className="btn btn-ghost zstudio-bar-close" type="button" data-testid="studio-close" title="收起 AI 助手 (Esc)" onClick={closeDesk}><InkIcon name="close" size={14} /><span>回书稿</span></button>
         </div>
       </header>}
@@ -2856,10 +3183,11 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         <div className="zstudio-work" data-new={isNew || !!sidePrompt}>
           {fact !== null ? <StudioFactForm key={`${fact.source.chapterId}:${fact.source.span.from}:${fact.source.span.to}`} listing={listing} client={factClient} source={fact.source}
             suggestion={fact.suggestion} onOpenSource={onOpenSource} onClose={() => setFact(null)} onSaved={() => {
-              setFact(null); setStatus("事实已由作者确认并保存。"); setPending(null); onFactSaved();
+              setFact(null); setStatus("事实已由作者确认并保存。"); resetPending(); onFactSaved();
             }} /> : <>
             {companionSide && candidate && view === "reading" ?
               <Replacement candidate={candidate} busy={busy} onAdopt={adopt} onClose={closeCompanion} onEdit={() => {
+                invalidate();
                 setWide(true); setExpanded(true); setEdit({ candidate, text: candidate.text, saving: false });
               }} /> : sidePrompt ? <div className="companion-welcome">
                 <h3>{intent === "revise" ? "想怎么改这段？" : intent === "review" ? "想听哪种意见？" : "从这里聊起"}</h3>
@@ -2887,7 +3215,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
                 <div className="zstudio-quick-prompts" aria-label="快捷指令建议">
                   {(continuing
                     ? ["顺着上一章结尾的悬念继续往下写", "切换到一个更有压迫感的新场景"]
-                    : ["帮我构思 3 个反套路的情节走向", "梳理当前人物之间的核心冲突与伏笔"]
+                    : ["梳理当前人物之间的核心冲突与伏笔"]
                   ).map((promptText) => (
                     <button
                       key={promptText}
@@ -2930,8 +3258,19 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
                   }}>清空示例</button>}
               </p>}
             </div> : topic !== null && view === "reading" && candidate !== null ?
-              <StudioManuscript candidate={candidate} versions={topic.candidates} compare={compare} compareOptions={compareOptions}
-                materials={topic.runs.find((run) => run.id === candidate.runId)?.materials ?? []}
+              <StudioManuscript candidate={candidate} versions={topic.candidates} compare={compare} compareOptions={compareOptions} raceNames={raceNames}
+                materials={candidateRun?.materials ?? []} warnings={candidateRun?.warnings} usage={candidateRun?.usage ?? null}
+                onLocateIssue={(span) => setJump({ ref: candidate.ref, span })}
+                onPolishIssue={({ span, kind, suggestion }) => {
+                  changeTask({ intent: "revise", candidate, target: candidate.target, span, microPolish: true,
+                    priorInstruction: taskFocus?.priorInstruction ?? instruction });
+                  setMentionQuery(null);
+                  setJump({ ref: candidate.ref, span });
+                  setPolish("plain");
+                  const advice = kind === "explain_over_action" ? "用一个动作或停顿代替解释。" : suggestion;
+                  setInstruction(`只精修选中的这一处，保留原意和人物口吻，给读者留白。${advice}不要补写解释。`);
+                  requestAnimationFrame(() => input.current?.closest("form")?.scrollIntoView({ block: "nearest", inline: "nearest" }));
+                }}
                 onSwap={() => { if (compare !== null) { changeTask(null); setCompare([compare[1], compare[0]]); } }}
                 onDiscard={onClose} onContinueRevision={(span) => {
                   changeTask({ intent: "revise", candidate, target: candidate.target, span });

@@ -38,6 +38,12 @@ export function identifier(value: unknown, label: string): string {
   return result;
 }
 
+export function narrativeId(value: unknown, label: string): string {
+  const result = nonempty(value, label, MAX_STUDIO_TEXT);
+  if (result !== result.trim() || /[\u0000-\u001f\u007f]/u.test(result)) invalid(label);
+  return result;
+}
+
 export function sequence(value: unknown, label: string, minimum = 0): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < minimum) invalid(label);
   return value;
@@ -119,6 +125,7 @@ export function parsePlot(raw: unknown): PlotChapter {
 function task(raw: unknown): StudioTaskInput {
   const p = record(raw, "创作任务");
   if (p.intent !== "draft" && p.intent !== "discuss" && p.intent !== "revise" && p.intent !== "review") invalid("创作意图");
+  if (p.candidate !== undefined && p.intent !== "revise" && p.intent !== "review") invalid("候选稿操作对象");
   const reviewMode = p.reviewMode;
   if (reviewMode !== undefined && reviewMode !== "blind" && reviewMode !== "continuity" && reviewMode !== "facts") invalid("审稿方式");
   if (p.allowDraft !== undefined && typeof p.allowDraft !== "boolean") invalid("讨论的起草权限");
@@ -126,11 +133,37 @@ function task(raw: unknown): StudioTaskInput {
   if (polish !== undefined && (p.intent !== "revise" || (polish !== "dialogue" && polish !== "senses" && polish !== "plain" && polish !== "style"))) invalid("精修方式");
   if (p.audition !== undefined && (p.audition !== true || p.intent !== "discuss" || p.matrix || p.allowDraft || p.target === null)) invalid("试写任务");
   if (p.continuation !== undefined && (p.continuation !== true || p.intent !== "draft" || writingTarget(p.target).kind !== "append" ||
-      p.parents !== undefined || p.contextId !== undefined || p.candidate !== undefined || !Array.isArray(p.decisions) || p.decisions.length > 0)) invalid("正式稿接续");
+      p.parents !== undefined || p.contextId !== undefined || !Array.isArray(p.decisions) || p.decisions.length > 0)) invalid("正式稿接续");
   if (p.pickup !== undefined && (!p.continuation || typeof p.pickup !== "string" || !/^source:[0-9a-f]{64}$/u.test(p.pickup))) invalid("接续起点");
   if (p.matrix !== undefined && (p.matrix !== true || p.intent !== "discuss" || p.allowDraft === true)) invalid("卷纲任务");
   if (p.useCurrent !== undefined && p.useCurrent !== true) invalid("决定版本");
   if (p.restricted !== undefined && p.restricted !== true) invalid("保密要求");
+  if (p.unstuck !== undefined && (p.unstuck !== true || p.intent !== "discuss" || p.matrix || p.audition || p.allowDraft === true)) {
+    invalid("反套路破局任务");
+  }
+  if (p.readerJury !== undefined && (p.readerJury !== true || p.intent !== "review" || (reviewMode !== undefined && reviewMode !== "blind"))) {
+    invalid("读者团盲测任务");
+  }
+  const raceVariant = p.raceVariant;
+  if (raceVariant !== undefined && (p.intent !== "draft" || (raceVariant !== "action" && raceVariant !== "subtext"))) {
+    invalid("赛马镜头");
+  }
+  if (p.raceGroupId !== undefined && (p.intent !== "draft" || raceVariant === undefined)) {
+    invalid("赛马组标识");
+  }
+  const raceGroupId = p.raceGroupId === undefined ? undefined : identifier(p.raceGroupId, "赛马组标识");
+  const parsedTarget = p.target === null ? null : writingTarget(p.target);
+  const parsedSpan = p.span === undefined ? undefined : span(p.span);
+  if (p.microPolish !== undefined && (p.microPolish !== true || p.intent !== "revise" ||
+      (parsedSpan === undefined && (parsedTarget?.kind !== "chapter" || parsedTarget.span === null)))) {
+    invalid("微创润色任务");
+  }
+  const weaveForeshadowIds = p.weaveForeshadowIds === undefined
+    ? undefined
+    : items(p.weaveForeshadowIds, "推进伏笔", 8, (item) => narrativeId(item, "伏笔 ID"));
+  if (weaveForeshadowIds !== undefined && new Set(weaveForeshadowIds).size !== weaveForeshadowIds.length) {
+    invalid("重复的推进伏笔");
+  }
   const keys = (value: unknown) => items(value, "参考项", 128, (item) => nonempty(item, "参考项", 512));
   const lenses = p.lenses === undefined ? undefined : items<CreativeLens>(p.lenses, "专业辅助", creativeLensIds.length, (value) => {
     const id = creativeLensIds.find((lens) => lens === value);
@@ -140,12 +173,12 @@ function task(raw: unknown): StudioTaskInput {
   if (lenses !== undefined && new Set(lenses).size !== lenses.length) invalid("重复的专业辅助");
   return {
     intent: p.intent, expectedRevision: sequence(p.expectedRevision, "主题版本"), instruction: nonempty(p.instruction, "创作指令", 24_000),
-    target: p.target === null ? null : writingTarget(p.target), profileId: identifier(p.profileId, "模型档案"),
+    target: parsedTarget, profileId: identifier(p.profileId, "模型档案"),
     ...(p.profileVersion === undefined ? {} : { profileVersion: sequence(p.profileVersion, "档案状态版本") }),
     decisions: items(p.decisions, "创作决定", 24, decisionRef),
     ...(p.candidate === undefined ? {} : { candidate: candidateRef(p.candidate) }),
     ...(p.parents === undefined ? {} : { parents: items(p.parents, "父稿版", 2, candidateRef) }),
-    ...(p.span === undefined ? {} : { span: span(p.span) }),
+    ...(parsedSpan === undefined ? {} : { span: parsedSpan }),
     ...(p.opinionId === undefined ? {} : { opinionId: identifier(p.opinionId, "审稿意见") }),
     ...(reviewMode === undefined ? {} : { reviewMode }),
     ...(p.messageId === undefined ? {} : { messageId: identifier(p.messageId, "讨论消息") }),
@@ -170,6 +203,12 @@ function task(raw: unknown): StudioTaskInput {
     ...(p.pickup === undefined ? {} : { pickup: p.pickup }),
     ...(p.matrix === true ? { matrix: true } : {}),
     ...(p.restricted === true ? { restricted: true } : {}),
+    ...(p.unstuck === true ? { unstuck: true } : {}),
+    ...(p.readerJury === true ? { readerJury: true } : {}),
+    ...(raceVariant === undefined ? {} : { raceVariant }),
+    ...(raceGroupId === undefined ? {} : { raceGroupId }),
+    ...(p.microPolish === true ? { microPolish: true } : {}),
+    ...(weaveForeshadowIds === undefined || weaveForeshadowIds.length === 0 ? {} : { weaveForeshadowIds }),
     ...(p.contextId === undefined ? {} : { contextId: identifier(p.contextId, "前提来源") }),
   };
 }

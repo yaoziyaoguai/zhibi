@@ -129,8 +129,11 @@ function isNonblankText(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0 && !/[\0\ud800-\udfff]/u.test(value);
 }
 
+const MAX_NARRATIVE_ID_LENGTH = 160_000;
+
 function isNarrativeId(value: unknown): value is string {
-  return isNonblankText(value) && value === value.trim() && !/[\u0000-\u001f\u007f]/.test(value);
+  return isNonblankText(value) && value.length <= MAX_NARRATIVE_ID_LENGTH &&
+    value === value.trim() && !/[\u0000-\u001f\u007f]/.test(value);
 }
 
 function isPovMode(value: unknown): value is BookPovMode {

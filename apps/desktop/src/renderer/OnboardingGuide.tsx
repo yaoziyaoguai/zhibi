@@ -103,7 +103,7 @@ export function ShelfOnboarding({
       <div className="shelf-onboarding-bar">
         <span className="shelf-onboarding-status">
           {!hasConfiguredProfile
-            ? "自己写不用配模型，需要 AI 一起写时可在顶部「模型档案」设置。"
+            ? "自己写不用配模型，需要 AI 一起写时可在顶部「AI 模型」设置。"
             : "正式稿保存在本机文件夹，随时可自己写或让 AI 帮忙。"}
         </span>
 

@@ -1,12 +1,13 @@
 import type { BookFact, BookPoint, BookQuoteRef } from "@zhibi/book";
 import {
-  compare, literalRanges, locateBook, locateTarget, orderedChapter, overlaps, pointAt, quoteAt,
-  scenesAt, sentenceRanges, slice, uniqueRange, validRange,
+  compare, literalRanges, locateBook, locateTarget, observationRanges, onChapter, orderedChapter, overlaps, pointAt, quoteAt,
+  sameKnownViewer, sceneAt, scenesAt, sentenceRanges, slice, uniqueRange, validRange,
   type BookLocations, type ChapterLocation, type ViewLocation,
 } from "./locations.js";
+import { hasForeignExclusivePerception, isObservableAction } from "./observations.js";
 import type {
-  NarrativeDiagnostic, NarrativePosition, NarrativeSnapshot, NarrativeTarget, QuoteEvidence, SelectionResult,
-  TextRange, ViewResult, VisibleFact,
+  CompileInput, NarrativeDiagnostic, NarrativePosition, NarrativeSnapshot, NarrativeTarget, QuoteEvidence, SelectionResult,
+  TextRange, ViewResult, VisibleFact, VisibleSpanSegment, VisibleTextProjection,
 } from "./types.js";
 
 interface Protection {
@@ -14,21 +15,52 @@ interface Protection {
   readonly ranges: Map<string, { readonly range: TextRange; readonly diagnostic: NarrativeDiagnostic; readonly privateNote?: true }[]>;
 }
 
-const PRIVATE_NOTE_LINE_RE = /^[ \t]*%%[^\r\n]*/gmu;
-const PRIVATE_NOTE_LINE_STRIP_RE = /^[ \t]*%%[^\r\n]*(?:\r?\n|$)/gmu;
+const PRIVATE_NOTE_LINE_RE = /^[^\S\r\n\u2028\u2029]*%%[^\r\n\u2028\u2029]*(?:\r\n|[\r\n\u2028\u2029]|$)/gmu;
+const SECRET_CLAUSE_SPLIT = /[，,。！？!?；;、：:\r\n\u2028\u2029]+/u;
 
 export function privateNoteRanges(body: string): readonly TextRange[] {
   const ranges: TextRange[] = [];
   for (const match of body.matchAll(PRIVATE_NOTE_LINE_RE)) {
-    if (match[0].length > 0) {
-      ranges.push({ fromU16: match.index, toU16: match.index + match[0].length });
-    }
+    ranges.push({ fromU16: match.index, toU16: match.index + match[0].length });
   }
   return ranges;
 }
 
 export function stripPrivateNoteLines(text: string): string {
-  return text.replace(PRIVATE_NOTE_LINE_STRIP_RE, "");
+  return text.replace(PRIVATE_NOTE_LINE_RE, "");
+}
+
+/** 在完整正文上识别批注。只有完整覆盖一行（含换行）才允许将其剔除。 */
+export function projectVisibleReviewText(fullBody: string, range: TextRange): VisibleTextProjection | null {
+  if (!validRange(fullBody, range)) return null;
+  const segments: VisibleSpanSegment[] = [];
+  let visibleText = "";
+  let cursor = range.fromU16;
+  function append(end: number) {
+    if (cursor >= end) return;
+    const visibleFrom = visibleText.length;
+    visibleText += fullBody.slice(cursor, end);
+    segments.push({ visibleFrom, visibleTo: visibleText.length, originalFrom: cursor, originalTo: end });
+  }
+  for (const note of privateNoteRanges(fullBody)) {
+    if (note.toU16 <= range.fromU16) continue;
+    if (note.fromU16 >= range.toU16) break;
+    if (note.fromU16 < range.fromU16 || note.toU16 > range.toU16) return null;
+    append(note.fromU16);
+    cursor = note.toU16;
+  }
+  append(range.toU16);
+  if (!visibleText.trim()) return null;
+  return {
+    visibleText, segments,
+    toOriginalRange(visibleFrom, visibleTo) {
+      if (!validRange(visibleText, { fromU16: visibleFrom, toU16: visibleTo })) return null;
+      const segment = segments.find((s) => s.visibleFrom <= visibleFrom && visibleTo <= s.visibleTo);
+      if (!segment) return null;
+      const offset = segment.originalFrom - segment.visibleFrom;
+      return { fromU16: visibleFrom + offset, toU16: visibleTo + offset };
+    },
+  };
 }
 
 type Visibility = { readonly kind: "blocked"; readonly diagnostics: readonly NarrativeDiagnostic[] } | {
@@ -37,6 +69,7 @@ type Visibility = { readonly kind: "blocked"; readonly diagnostics: readonly Nar
   readonly location: ViewLocation;
   readonly facts: readonly VisibleFact[];
   readonly protection: Protection;
+  readonly knownPublicTerms: ReadonlySet<string>;
   readonly diagnostics: readonly NarrativeDiagnostic[];
 };
 
@@ -54,13 +87,16 @@ export function protectedText(protection: Protection, text: string): NarrativeDi
   }
 }
 
-export function protectedFragment(protection: Protection, text: string): NarrativeDiagnostic | undefined {
+export function protectedFragment(
+  protection: Protection, text: string, knownPublicTerms?: ReadonlySet<string>,
+): NarrativeDiagnostic | undefined {
   const complete = protectedText(protection, text);
   if (complete !== undefined) return complete;
   // 逐条核对被直接引用的短语，避免工具只回显一截受限原句。
-  for (const value of text.split(/[“”‘’「」《》：:"\n。！？；]/u)) {
+  for (const value of text.split(/[“”‘’「」《》：:"\r\n\u2028\u2029。！？；]/u)) {
     const fragment = normalized(value);
     if (fragment.length < 2) continue;
+    if (knownPublicTerms?.has(fragment)) continue;
     for (const [literal, diagnostic] of protection.literals) {
       if (literal.includes(fragment)) return diagnostic;
     }
@@ -262,74 +298,182 @@ function invalidFactDiagnostics(book: BookLocations) {
   return book.diagnostics.filter((entry) => entry.code === "INVALID_FACT");
 }
 
-function protectNotes(notes: readonly string[]): Protection {
-  const protection: Protection = { literals: new Map(), ranges: new Map() };
-  for (const text of notes) protectLiteral(protection, text, { code: "locked-material" });
-  return protection;
+function* rawSnapshotNotes(snapshot: NarrativeSnapshot): Generator<string> {
+  yield* snapshot.privateNotes ?? [];
+  for (const entry of snapshot.diagnostics) {
+    if (entry.code === "INVALID_FORESHADOW" && "protectedNote" in entry && typeof entry.protectedNote === "string") {
+      yield entry.protectedNote;
+    }
+  }
+}
+
+// 查据预检先取全部重名项，再按当前视图核对公开专名。
+function* snapshotPrivateNotes(snapshot: NarrativeSnapshot): Generator<string> {
+  for (const text of rawSnapshotNotes(snapshot)) {
+    yield text;
+    yield* secretClauses(text);
+  }
 }
 
 /** 组装讨论摘录前逐项筛查，整条请求仍须独立通过编译。 */
-export function privateFragmentCheck(notes: readonly string[]): (text: string) => boolean {
-  const protection = protectNotes(notes);
-  return (text) => protectedFragment(protection, text) !== undefined;
+export function privateFragmentCheck(notes: readonly string[], knownPublicTerms?: ReadonlySet<string>): (text: string) => boolean {
+  const protection: Protection = { literals: new Map(), ranges: new Map() };
+  for (const text of notes) protectLiteral(protection, text, { code: "locked-material" });
+  return (text) => protectedFragment(protection, text, knownPublicTerms) !== undefined;
 }
+
+function* secretClauses(text: string, knownPublicTerms?: ReadonlySet<string>): Generator<string> {
+  for (const clause of text.split(SECRET_CLAUSE_SPLIT)) {
+    const key = normalized(clause);
+    if (key.length >= 4 && !knownPublicTerms?.has(key)) yield clause;
+  }
+}
+
+function* noteLiterals(body: string, range: TextRange, knownPublicTerms: ReadonlySet<string>): Generator<string> {
+  const payload = slice(body, range).replace(/^[^\S\r\n\u2028\u2029]*%%[^\S\r\n\u2028\u2029]*/u, "").trim();
+  // 单字标记和公开专名只隔离所在行。保留原文交给出站检查，避免重复归一化改变组合字符。
+  const payloadKey = normalized(payload);
+  if (payloadKey.length >= 2 && !knownPublicTerms.has(payloadKey)) yield payload;
+  yield* secretClauses(payload, knownPublicTerms);
+}
+
+export function protectPrivateNoteBodyLiterals(
+  protection: Protection, knownPublicTerms: ReadonlySet<string>, body: string, chapterId?: string,
+  notes = privateNoteRanges(body),
+): void {
+  for (const range of notes) {
+    const diagnostic: NarrativeDiagnostic = { code: "locked-material", chapterId, range };
+    for (const text of noteLiterals(body, range, knownPublicTerms)) protectLiteral(protection, text, diagnostic);
+  }
+}
+
+function publicTerms(
+  snapshot: NarrativeSnapshot, book: BookLocations,
+  view?: { target: NarrativeTarget; location: ViewLocation; facts: readonly VisibleFact[]; protection: Protection },
+): ReadonlySet<string> {
+  const terms = new Set<string>();
+  const pending = new Set<string>();
+  const visibleEntities = new Set(view?.facts.map(({ entityId }) => entityId));
+  const invalidEntities = new Set(invalidFactDiagnostics(book).map(({ entityId }) => entityId));
+  for (const entity of snapshot.entities) {
+    const name = entity.name && normalized(entity.name);
+    if (name) {
+      const known = visibleEntities.has(entity.id) || view?.location.pov?.entity === entity.id ||
+        (entity.facts.length === 0 && !invalidEntities.has(entity.id));
+      if (known) terms.add(name);
+      else pending.add(name);
+    }
+    if (!view) continue;
+    for (const alias of entity.aliases ?? []) {
+      const key = normalized(alias);
+      if (key) pending.add(key);
+    }
+  }
+  if (!view) return terms;
+  const { target, location, facts, protection } = view;
+
+  function matchingTerms(text: string) {
+    const key = normalized(text);
+    const matches: string[] = [];
+    for (const term of pending) {
+      if (key.includes(term)) matches.push(term);
+    }
+    return matches;
+  }
+  function confirm(matches: readonly string[]) {
+    for (const term of matches) {
+      terms.add(term);
+      pending.delete(term);
+    }
+  }
+  for (const { fact } of facts) {
+    if (!pending.size) break;
+    confirm(matchingTerms(fact.text));
+  }
+  const { reading } = location;
+  for (const entry of book.orderedEntries) {
+    const { id, title } = entry.document;
+    if (!entry.ordered || !title) continue;
+    // 整章起草的正文截止于前章末，但目标章题已知。全局讨论没有指定章，章题须有正文佐证。
+    if (compare(onChapter(entry, 0), reading) > 0 && !(target.kind === "chapter" && target.chapterId === id)) continue;
+    const key = normalized(title);
+    if (!key) continue;
+    if (target.kind === "discussion") pending.add(key);
+    else terms.add(key);
+  }
+  if (!pending.size) return terms;
+  const textCutoff = compare(location.world, location.reading) <= 0 ? location.world : location.reading;
+  // 感知动词的主语只认当前视角人物独有的名字，不能拿其他人物的别名代替。
+  const viewer = snapshot.entities.find(({ id }) => id === location.pov?.entity);
+  const entityNames = viewer?.name === undefined ? [] : [viewer.name, ...(viewer.aliases ?? [])].filter((name) =>
+    !snapshot.entities.some((other) => other !== viewer && (other.name === name || other.aliases?.includes(name))));
+  for (const entry of book.orderedEntries) {
+    if (!pending.size || compare(onChapter(entry, 0), textCutoff) > 0) break;
+    if (!entry.ordered) continue;
+    const { id, body } = entry.document;
+    const endOffset = id === textCutoff.chapterId ? textCutoff.offsetU16 : body.length;
+    if (endOffset === 0) continue;
+    const scenes = scenesAt(book, entry);
+    if (scenes === null) continue;
+    const excluded = (protection.ranges.get(id) ?? []).map(({ range }) => range).sort((a, b) => a.fromU16 - b.fromU16);
+    // 引语须连同引入语一起判断，整段不能跨越场景或隔离区间。
+    let cursor = 0;
+    for (const range of observationRanges(body)) {
+      if (!pending.size || range.toU16 > endOffset) break;
+      while (cursor < excluded.length && excluded[cursor]!.toU16 <= range.fromU16) cursor++;
+      if (cursor < excluded.length && overlaps(excluded[cursor]!, range)) continue;
+      const sentence = slice(body, range);
+      if (protectedText(protection, sentence) !== undefined) continue;
+      const matches = matchingTerms(sentence);
+      if (!matches.length) continue;
+      const scene = sceneAt(scenes, range.fromU16);
+      if (scene !== sceneAt(scenes, range.toU16 - 1)) continue;
+      if (scene.world !== null && compare(scene.world, location.world) > 0) continue;
+      if (location.pov?.mode !== "omniscient") {
+        const sameViewer = sameKnownViewer(scene.pov, location.pov);
+        const names = sameViewer && scene.pov?.mode === "first_person" ? [...entityNames, "我"] : entityNames;
+        if (hasForeignExclusivePerception(sentence, names)) continue;
+        if (!sameViewer && !isObservableAction(sentence, { names: entityNames, limited: true })) continue;
+      }
+      confirm(matches);
+    }
+  }
+  return terms;
+}
+
+/** 关联稿不提供公开依据。仅有快照时，只能确认不依赖目标的无事实卡本名。 */
+privateNoteRanges.literals = (scope: ReadonlySet<string> | NarrativeSnapshot, bodies: Iterable<string>): ReadonlySet<string> => {
+  const literals = new Set<string>();
+  const knownPublicTerms = "entities" in scope ? publicTerms(scope, locateBook(scope)) : scope;
+  for (const body of bodies) {
+    for (const range of privateNoteRanges(body)) {
+      for (const text of noteLiterals(body, range, knownPublicTerms)) literals.add(text);
+    }
+  }
+  return literals;
+};
 
 export function visibility(snapshot: NarrativeSnapshot, target: NarrativeTarget): Visibility {
   const book = locateBook(snapshot);
   const location = locateTarget(book, target);
   if ("code" in location) return { kind: "blocked", diagnostics: [location] };
   const diagnostics: NarrativeDiagnostic[] = [];
-  const protection = protectNotes(snapshot.privateNotes ?? []);
-  const knownPublicTerms = new Set<string>();
-  for (const entity of snapshot.entities) {
-    if (typeof entity.name === "string") {
-      const key = normalized(entity.name);
-      if (key.length > 0) knownPublicTerms.add(key);
-    }
-    if (Array.isArray(entity.aliases)) {
-      for (const alias of entity.aliases) {
-        if (typeof alias === "string") {
-          const key = normalized(alias);
-          if (key.length > 0) knownPublicTerms.add(key);
-        }
-      }
-    }
-  }
+  const protection: Protection = { literals: new Map(), ranges: new Map() };
+  // 整条备注始终锁定。只有拆出的分句和正文批注可按当轮公开专名豁免。
+  const snapshotNotes = [...rawSnapshotNotes(snapshot)];
+  for (const text of snapshotNotes) protectLiteral(protection, text, { code: "locked-material" });
+  const annotated = [];
   for (const chapter of snapshot.chapters) {
-    if ("title" in chapter && typeof chapter.title === "string") {
-      const key = normalized(chapter.title);
-      if (key.length > 0) knownPublicTerms.add(key);
+    if (chapter.note != null) protectLiteral(protection, chapter.note, { code: "locked-material", chapterId: chapter.id });
+    // 先隔离正式稿坐标，防止批注成为事实来源或别名依据。
+    const notes = privateNoteRanges(chapter.body);
+    if (notes.length || chapter.note) annotated.push({ chapter, notes });
+    if (!notes.length) continue;
+    const ranges = protection.ranges.get(chapter.id) ?? [];
+    for (const range of notes) {
+      ranges.push({ range, privateNote: true, diagnostic: { code: "locked-material", chapterId: chapter.id, range } });
     }
-  }
-  for (const chapter of snapshot.chapters) {
-    if (chapter.note !== undefined && chapter.note !== null) {
-      protectLiteral(protection, chapter.note, { code: "locked-material", chapterId: chapter.id });
-    }
-    const noteRanges = privateNoteRanges(chapter.body);
-    if (noteRanges.length > 0) {
-      const list = protection.ranges.get(chapter.id) ?? [];
-      for (const range of noteRanges) {
-        const diagnostic: NarrativeDiagnostic = { code: "locked-material", chapterId: chapter.id, range };
-        list.push({ range, diagnostic, privateNote: true });
-        const rawLine = slice(chapter.body, range);
-        const payload = rawLine.replace(/^[ \t]*%%[ \t]*/u, "").trim();
-        if (payload.length > 0) {
-          // 仅对长度足够且不是公开人名/别名/章名的实质备忘或其分句加入字面量黑名单，
-          // 防止“%% 崔掌柜”这类短书签被去掉标点后误杀全书正常人名；该行本身仍由 ranges 硬隔离。
-          const payloadKey = normalized(payload);
-          if (payloadKey.length >= 6 && !knownPublicTerms.has(payloadKey)) {
-            protectLiteral(protection, payload, diagnostic);
-          }
-          for (const clause of payload.split(/[，,。！？!?；;：:\s]+/u)) {
-            const clauseKey = normalized(clause);
-            if (clauseKey.length >= 6 && !knownPublicTerms.has(clauseKey)) {
-              protectLiteral(protection, clause, diagnostic);
-            }
-          }
-        }
-      }
-      protection.ranges.set(chapter.id, list);
-    }
+    protection.ranges.set(chapter.id, ranges);
   }
 
   const invalidFacts = new Set<string>();
@@ -341,6 +485,10 @@ export function visibility(snapshot: NarrativeSnapshot, target: NarrativeTarget)
     entities.add(entity.id);
   }
   for (const entry of book.diagnostics) {
+    if (entry.code === "INVALID_FORESHADOW" && "hasUnextractableNote" in entry && entry.hasUnextractableNote === true) {
+      unbounded = true;
+      diagnostics.push({ code: "invalid-book-evidence", diagnosticPath: entry.diagnosticPath });
+    }
     if (entry.category === "entity" && entry.code !== "INVALID_FACT") {
       unbounded = true;
       diagnostics.push({ code: "invalid-book-evidence", entityId: entry.entityId, diagnosticPath: entry.diagnosticPath });
@@ -394,18 +542,103 @@ export function visibility(snapshot: NarrativeSnapshot, target: NarrativeTarget)
       if (locked) concealFact(book, protection, record, { code: "locked-material", entityId: record.entityId, factId: record.fact.id });
       else kept.push(record);
     }
-    if (kept.length === candidates.length) break;
-    candidates = kept;
+    if (kept.length !== candidates.length) {
+      candidates = kept;
+      continue;
+    }
+    const facts = candidates.map(({ entityId, fact, source }) => ({ entityId, fact, evidence: source }));
+    const knownPublicTerms = publicTerms(snapshot, book, { target, location, facts, protection });
+    const previous = protection.literals.size;
+    for (const text of snapshotNotes) {
+      for (const clause of secretClauses(text, knownPublicTerms)) {
+        protectLiteral(protection, clause, { code: "locked-material" });
+      }
+    }
+    for (const { chapter, notes } of annotated) {
+      if (chapter.note) {
+        const diagnostic = { code: "locked-material", chapterId: chapter.id } as const;
+        for (const clause of secretClauses(chapter.note, knownPublicTerms)) {
+          protectLiteral(protection, clause, diagnostic);
+        }
+      }
+      protectPrivateNoteBodyLiterals(protection, knownPublicTerms, chapter.body, chapter.id, notes);
+    }
+    // 新增保护可能撤掉事实或正文句的佐证。候选字面量有限且只增不减，直到专名不再失去依据。
+    if (protection.literals.size > previous) continue;
+    return { kind: "ready", book, location, facts, protection, knownPublicTerms, diagnostics };
   }
-  const facts = candidates.map(({ entityId, fact, source }) => ({ entityId, fact, evidence: source }));
-  return { kind: "ready", book, location, facts, protection, diagnostics };
+}
+
+/** 整稿批注可能撤销别名的唯一事实依据。编译和查据预检都只追加保护，直到没有新秘密。 */
+export function visibilityWithCandidateNotes(
+  snapshot: NarrativeSnapshot, target: NarrativeTarget, candidateBodies: readonly string[],
+): Visibility {
+  const maxTerms = new Set(privateNoteRanges.literals(new Set(), candidateBodies)).size;
+  if (!maxTerms) return visibility(snapshot, target);
+
+  const privateNotes = new Set(snapshot.privateNotes);
+  let current = snapshot;
+  for (let step = 0; step < maxTerms + 2; step++) {
+    const view = visibility(current, target);
+    if (view.kind === "blocked") return view;
+    const previous = privateNotes.size;
+    for (const text of privateNoteRanges.literals(view.knownPublicTerms, candidateBodies)) privateNotes.add(text);
+    if (privateNotes.size === previous) return view;
+    current = { ...snapshot, privateNotes: [...privateNotes] };
+  }
+  return { kind: "blocked", diagnostics: [{ code: "locked-material" }] };
 }
 
 export function viewAt(snapshot: NarrativeSnapshot, target: NarrativeTarget): ViewResult {
   const view = visibility(snapshot, target);
   if (view.kind === "blocked") return view;
   const { reading, world, pov } = view.location;
-  return { kind: "ready", reading, world, pov, facts: view.facts, diagnostics: view.diagnostics };
+  return { kind: "ready", reading, world, pov, facts: view.facts, publicTerms: view.knownPublicTerms, diagnostics: view.diagnostics };
+}
+
+/** 普通不可用查询仍可省略。工具复述与未公开专名重合的批注时，整轮停止。 */
+export function lockedTermQuery(input: CompileInput): (NarrativeDiagnostic & { sourceId: string }) | undefined {
+  if (!input.turns?.length || (input.intent === "review" && input.reviewMode !== "continuity")) return;
+  const { snapshot } = input;
+  const calls = input.turns.flatMap(({ calls }, i) => calls.map(({ id, query }) => ({
+    sourceId: `tool:${i}:${id}`, key: normalized(query),
+  })));
+  // 目录仅用来识别待核对的重名项，不授予任何豁免。
+  const matches = new Set<string>();
+  function check(name: string | undefined) {
+    if (!name) return;
+    const key = normalized(name);
+    if (key.length >= 2 && calls.some((call) => call.key.includes(key))) matches.add(key);
+  }
+  for (const { title } of snapshot.chapters) check(title);
+  for (const { name, aliases } of snapshot.entities) {
+    check(name);
+    for (const alias of aliases ?? []) check(alias);
+  }
+  if (!matches.size) return;
+  const candidateBodies = input.sources.flatMap((source) =>
+    source.role === "task-object" && source.object.kind === "candidate" ? [source.object.body] : []);
+  const notes = privateNoteRanges.literals(new Set(), [...snapshot.chapters.map(({ body }) => body), ...candidateBodies]);
+  const collisions = [...notes, ...snapshotPrivateNotes(snapshot)].map(normalized).filter((key) => matches.has(key));
+  if (!collisions.length) return;
+  const view = visibilityWithCandidateNotes(snapshot, input.target, candidateBodies);
+  if (view.kind !== "ready") return;
+  const unknownTerms = new Set(collisions.filter((term) => !view.knownPublicTerms.has(term)));
+  if (!unknownTerms.size) return;
+  // 整条锁会遮住该专名的公开前文。仅在副本中排除自身锁，判断应省略调用还是阻断整轮。
+  // 编译仍使用完整锁，查询和命中原文都不能回显。
+  const wholeNotes = new Set([...rawSnapshotNotes(snapshot)].map(normalized));
+  const blockedTerms = [...unknownTerms].filter((term) => {
+    if (!wholeNotes.has(term)) return true;
+    const literals = new Map(view.protection.literals);
+    literals.delete(term);
+    const terms = publicTerms(snapshot, view.book, {
+      target: input.target, location: view.location, facts: view.facts, protection: { ...view.protection, literals },
+    });
+    return !terms.has(term);
+  });
+  const call = calls.find(({ key }) => blockedTerms.some((term) => key.includes(term)));
+  if (call) return { code: "locked-material", sourceId: call.sourceId };
 }
 
 export function selectionBoundaries(
@@ -428,6 +661,9 @@ export function partitionSelection(
   if (!validRange(chapter.document.body, { fromU16, toU16 })) {
     return { kind: "blocked", diagnostics: [{ code: "invalid-range", chapterId }] };
   }
+  if (options?.allowMaskedNotes && projectVisibleReviewText(chapter.document.body, { fromU16, toU16 }) === null) {
+    return { kind: "blocked", diagnostics: [{ code: "locked-material", chapterId, range: { fromU16, toU16 } }] };
+  }
   const scenes = scenesAt(book, chapter);
   if (scenes === null) return { kind: "blocked", diagnostics: [{ code: "unresolved-scene", chapterId }] };
   const cuts = new Set(scenes.map((scene) => scene.fromU16));
@@ -445,12 +681,9 @@ export function partitionSelection(
     }
   }
   const noteRanges = !options?.allowMaskedNotes ? privateNoteRanges(chapter.document.body) : [];
-  if (noteRanges.length > 0) {
-    for (const nr of noteRanges) {
-      cuts.add(nr.fromU16);
-      cuts.add(nr.toU16);
-      if (chapter.document.body[nr.toU16] === "\n") cuts.add(nr.toU16 + 1);
-    }
+  for (const nr of noteRanges) {
+    cuts.add(nr.fromU16);
+    cuts.add(nr.toU16);
   }
   const rawSegments: TextRange[] = [];
   let start = fromU16;

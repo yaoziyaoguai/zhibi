@@ -11,6 +11,9 @@ import type {
 } from "../src/shared/studio-contract.js";
 import type { StudioClient } from "../src/renderer/studio-client.js";
 import { StudioDesk } from "../src/renderer/StudioDesk.js";
+import { findPassages } from "../src/renderer/StudioManuscript.js";
+import { analyzeProseQuality, createProseSpanBuilder } from "../src/shared/prose-quality.js";
+import { locateSpan } from "../src/shared/studio-contract.js";
 import { resolveSelectionToolbarFocusIndex, resolveStudioSplitState } from "../src/renderer/studio-layout.js";
 import {
   assembleStudioTask,
@@ -138,6 +141,74 @@ function makeDummyFactClient(): WorkspacePortClient {
     read: vi.fn(),
   } as unknown as WorkspacePortClient;
 }
+
+describe("文笔体检和返修选段共用公开正文边界", () => {
+  it.each(["\r", "\u2028", "\u2029", "\r\n", "\n"])("换行 %j 前后的批注不能进入原句或邻文", (br) => {
+    const before = "🌧风来了。他终于意识到";
+    const note = " \t%% 私密批注，夜色如墨";
+    const after = "门开了。";
+    const body = [before, note, after].join(br);
+    const proseSpan = createProseSpanBuilder(body);
+    const noteStart = body.indexOf(note);
+    const afterStart = body.indexOf(after);
+    expect(proseSpan(noteStart, noteStart + note.length)).toBeNull();
+    expect(proseSpan(0, afterStart + 1)).toBeNull();
+    expect(proseSpan(afterStart, body.length)).toMatchObject({ prefix: "", quote: after });
+    const issues = analyzeProseQuality(body);
+    expect(issues.map(({ span }) => span.quote)).toEqual(["他终于意识到"]);
+    expect(issues[0]?.span).toMatchObject({ prefix: "🌧风来了。", suffix: br });
+    const passages = findPassages(body, "");
+    expect(passages.map(({ quote }) => quote)).toEqual([before, after]);
+    expect(findPassages(body, "私密")).toEqual([]);
+    expect(findPassages(body, "门开")).toEqual([proseSpan(afterStart, afterStart + 2)]);
+    for (const span of passages) {
+      expect(span.prefix + span.suffix).not.toMatch(/%%|私密/u);
+      expect(locateSpan(body, span, true)).toEqual({ from: span.from, to: span.to });
+    }
+  });
+
+  it("混合换行下模板不跨批注，章末只查最后一个公开段落", () => {
+    const body = "一切才刚刚开始。\u2029他不仅出门\u2028%% 私密\r而且拿了伞，更带了刀。";
+    expect(analyzeProseQuality(body)).toEqual([]);
+    expect(analyzeProseQuality("风来了。他终于意识到\u2028%% 私密批注\n门开了。")
+      .map(({ span }) => span.quote)).toEqual(["他终于意识到"]);
+  });
+
+  it("只靠批注区分的重句不列入选段，保留后续能精确定位的命中", () => {
+    const body = "雨停了。\n%% 甲\n雨停了。\n%% 乙";
+    expect(findPassages(body, "")).toEqual([]);
+    expect(findPassages(body, "雨停")).toEqual([]);
+    expect(findPassages(body, "雨停了。")).toEqual([]);
+    const continued = body + "\n就在这时，雨停了。";
+    expect(findPassages(continued, "雨停").map(({ from }) => from)).toEqual([continued.lastIndexOf("雨停")]);
+  });
+
+  it("句末换行能唯一定位首句，文末没有邻文的同一句仍有歧义", () => {
+    expect(findPassages("雨停了。\n%% 甲\n雨停了。", "雨停了。")).toEqual([
+      { from: 0, to: 4, prefix: "", quote: "雨停了。", suffix: "\n" },
+    ]);
+  });
+
+  it("双份长段中的 68,000 处重字在 250ms 内排除，后续唯一命中仍可选", () => {
+    const block = Array.from({ length: 850 }, (_, i) => "甲".repeat(40) + i + "。\n").join("");
+    const body = "%% 甲\n" + block + "%% 乙\n" + block + "%% 丙";
+    const start = performance.now();
+    const hits = findPassages(body, "甲");
+    const elapsed = performance.now() - start;
+    expect(hits).toEqual([]);
+    expect(elapsed).toBeLessThan(250);
+
+    const continued = body + "\n他卸下了盔甲。";
+    expect(findPassages(continued, "甲").map(({ from }) => from)).toEqual([continued.lastIndexOf("甲")]);
+  });
+
+  it("按原文顺序只列前 100 处可定位的命中", () => {
+    const body = Array.from({ length: 105 }, (_, i) => "甲" + i + "。\n").join("");
+    expect(findPassages(body, "甲").map(({ from }) => from)).toEqual(
+      Array.from(body.matchAll(/甲/gu), (match) => match.index).slice(0, 100),
+    );
+  });
+});
 
 describe("UI-P0-2：普通右侧分屏与真实伴写分离裁决", () => {
   const base = {
@@ -325,6 +396,44 @@ describe("UI-P0-3：统一任务组装、一键发送复核、空接续保护与
         summary,
       }),
     ).toEqual({ kind: "review", reason: "explicit-preview" });
+  });
+
+  it("双写法赛马即使首章零材料也要先确认发送两次", () => {
+    const task = makeContinuationTask({ target: { ...appendNextTarget, previous: null } });
+    expect(evaluateSendReadiness({
+      showOnly: false,
+      firstGuideActive: false,
+      topicId: null,
+      freshTask: { ...task, raceVariant: "action" },
+      freshPreview: { materials: [], notices: [], blocked: false },
+      activeOmitted: [],
+      summary: null,
+    })).toEqual({ kind: "review", reason: "no-summary" });
+  });
+
+  it.each([
+    { intent: "draft", change: { raceVariant: "action" } },
+    { intent: "discuss", change: { unstuck: true } },
+    { intent: "revise", change: { microPolish: true } },
+  ] as const)("普通任务的摘要不能用于 $change 直发", ({ intent, change }) => {
+    const task: StudioTaskInput = {
+      ...makeContinuationTask(),
+      intent,
+      continuation: undefined,
+      target: intent === "revise"
+        ? { ...chapterTarget, span: { from: 0, to: 4, quote: "灯灭了。", prefix: "", suffix: "" } }
+        : appendNextTarget,
+    };
+    const summary = makeReadySummary(task, [m1]);
+    expect(evaluateSendReadiness({
+      showOnly: false,
+      firstGuideActive: false,
+      topicId: null,
+      freshTask: { ...task, ...change },
+      freshPreview: summary.data,
+      activeOmitted: [],
+      summary,
+    })).toEqual({ kind: "review", reason: "task-changed" });
   });
 
   it("目标哈希变更、档案版本变更、新材料出现、新增提示均强制重新核对", () => {

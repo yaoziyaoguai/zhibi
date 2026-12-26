@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { defaultKeymap, historyKeymap, isolateHistory, redo, undo } from "@codemirror/commands";
-import { Compartment, EditorSelection, EditorState, Prec, RangeSetBuilder, Transaction, type Text } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, Prec, RangeSetBuilder, StateEffect, StateField, Transaction, type Text } from "@codemirror/state";
 import { Decoration, EditorView, keymap, placeholder, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import { privateNoteRanges } from "@zhibi/narrative";
 import {
   BookReadError,
   WorkspaceRpcError,
@@ -61,7 +62,14 @@ export function quoteRange(body: string, { quote, prefix, suffix, needsContext }
   }
   const from = needsContext || hasMultiple ? contextual : first;
   if (from === null) return hasMultiple ? quoteAmbiguous : quoteChanged;
+  if (overlapsPrivateNoteLine(body, from, from + quote.length)) return "原句与私密批注重叠，无法跳转。";
   return { from, to: from + quote.length };
+}
+
+interface SpanSelectionOptions {
+  readonly fileHashHex?: string;
+  readonly opinionId?: string;
+  readonly exact?: boolean;
 }
 
 export interface ChapterEditorAccess {
@@ -72,7 +80,7 @@ export interface ChapterEditorAccess {
   readCursor(): { readonly doc: Text; readonly head: number } | null;
   readSelection(): { readonly doc: Text; readonly from: number; readonly to: number; readonly head: number } | null;
   selectQuote(hit: BookQuoteHit): string | null;
-  selectSpan(span: ExactSpan): string | null;
+  selectSpan(span: ExactSpan, options?: SpanSelectionOptions): string | null;
   acceptNewOrder(doc: BookChapterDocument): void;
   applyWritingChange(change: { readonly from: number; readonly to: number; readonly insert: string }): void;
 }
@@ -85,8 +93,120 @@ export interface InlineAiCommandPayload {
 
 export interface ChapterCritiqueAnchor {
   readonly opinionId: string;
+  readonly fileHashHex?: string;
   readonly span: ExactSpan;
   readonly text: string;
+}
+
+type SpanRange = Pick<ExactSpan, "from" | "to">;
+type ChapterVersion = Pick<ChapterSession["view"], "sha" | "unsaved">;
+interface TrackedCritique {
+  readonly fileHashHex?: string;
+  readonly span: ExactSpan;
+  readonly range: SpanRange | null;
+}
+
+export function overlapsPrivateNoteLine(text: string, from: number, to: number): boolean {
+  return privateNoteRanges(text).some(({ fromU16, toU16 }) => from < toU16 && to > fromU16);
+}
+
+function locatePublicSpan(text: string, span: ExactSpan, exact: boolean) {
+  const range = locateSpan(text, span, exact);
+  return range && !overlapsPrivateNoteLine(text, range.from, range.to) ? range : null;
+}
+
+function sameSpan(a: ExactSpan, b: ExactSpan) {
+  return a.from === b.from && a.to === b.to && a.quote === b.quote && a.prefix === b.prefix && a.suffix === b.suffix;
+}
+
+function mapCritiqueRange(tr: Transaction, range: SpanRange, quote: string): SpanRange | null {
+  // 两端插入属于句外。原句内部被替换时，即使换回相同字样也不能证明是原句。
+  let edited = false;
+  tr.changes.iterChangedRanges((start, end) => {
+    if (start < range.to && end > range.from) edited = true;
+  });
+  if (edited) return null;
+  const from = tr.changes.mapPos(range.from, 1);
+  const to = tr.changes.mapPos(range.to, -1);
+  const doc = tr.newDoc;
+  if (from < 0 || from >= to || to > doc.length || to - from !== quote.length || doc.sliceString(from, to) !== quote) return null;
+  // 逐键编辑时只检查原句涉及的完整行，保留行首缩进和范围内的换行。
+  const start = doc.lineAt(from).from;
+  const lines = doc.sliceString(start, doc.lineAt(to).to);
+  return overlapsPrivateNoteLine(lines, from - start, to - start) ? null : { from, to };
+}
+
+export const setCritiqueAnchorsEffect = StateEffect.define<ChapterVersion & {
+  readonly anchors: readonly ChapterCritiqueAnchor[];
+}>();
+
+interface CritiqueState {
+  readonly anchors: readonly ChapterCritiqueAnchor[];
+  readonly tracked: ReadonlyMap<string, TrackedCritique>;
+}
+
+function critiqueDecorations({ anchors, tracked }: CritiqueState): DecorationSet {
+  const ranges = anchors.flatMap((anchor) => {
+    const range = tracked.get(anchor.opinionId)?.range;
+    return range ? [{ ...range, anchor }] : [];
+  });
+  ranges.sort((a, b) => a.from - b.from || a.to - b.to);
+  const builder = new RangeSetBuilder<Decoration>();
+  let cursor = 0;
+  for (const { from, to, anchor } of ranges) {
+    if (from < cursor) continue;
+    builder.add(from, to, Decoration.mark({
+      class: "cm-critique-span",
+      attributes: { "data-opinion-id": anchor.opinionId, title: `审稿意见：${anchor.text.slice(0, 80)}` },
+    }));
+    cursor = to;
+  }
+  return builder.finish();
+}
+
+export const critiqueAnchorField = StateField.define<CritiqueState>({
+  create: () => ({ anchors: [], tracked: new Map() }),
+  update(value, tr) {
+    const sync = tr.effects.find((effect) => effect.is(setCritiqueAnchorsEffect))?.value;
+    if (!sync && (!tr.docChanged || !value.tracked.size)) return value;
+    // 切换主题只改变显示集合。本章会话中暂时隐藏的意见也要延续位移和失效记录。
+    const tracked = new Map(value.tracked);
+    if (tr.docChanged) {
+      for (const [id, entry] of tracked) {
+        if (entry.range) tracked.set(id, { ...entry, range: mapCritiqueRange(tr, entry.range, entry.span.quote) });
+      }
+    }
+    if (sync) {
+      let text: string | undefined;
+      for (const { opinionId, span, fileHashHex } of sync.anchors) {
+        const prior = tracked.get(opinionId);
+        if (prior && prior.fileHashHex === fileHashHex && sameSpan(prior.span, span)) continue;
+        const sameVersion = !tr.docChanged && !sync.unsaved && (fileHashHex === undefined || fileHashHex === sync.sha);
+        const range = sameVersion ? locatePublicSpan(text ??= tr.newDoc.toString(), span, true) : null;
+        tracked.set(opinionId, { fileHashHex, span, range });
+      }
+    }
+    return { anchors: sync?.anchors ?? value.anchors, tracked };
+  },
+  provide: (field) => EditorView.decorations.from(field, critiqueDecorations),
+});
+
+export function resolveChapterSpan(state: EditorState, span: ExactSpan, version: ChapterVersion, options?: SpanSelectionOptions) {
+  const { opinionId, fileHashHex, exact } = options ?? {};
+  if (opinionId !== undefined) {
+    const entry = state.field(critiqueAnchorField).tracked.get(opinionId);
+    if (entry) {
+      if (!entry.range || !sameSpan(entry.span, span) || (fileHashHex !== undefined && entry.fileHashHex !== fileHashHex) ||
+          overlapsPrivateNoteLine(state.doc.toString(), entry.range.from, entry.range.to)) {
+        return "正式稿已变化，无法确认这条意见的原句位置。";
+      }
+      return entry.range;
+    }
+  }
+  if (fileHashHex !== undefined && (version.unsaved || version.sha !== fileHashHex)) {
+    return "正式稿已变化，无法确认原句位置。";
+  }
+  return locatePublicSpan(state.doc.toString(), span, exact === true);
 }
 
 /** 按当前阅读章与回溯时点（worldAsOf）保守过滤人物悬停卡事实，杜绝跨章剧透或展示已过期设定。 */
@@ -180,7 +300,7 @@ const EMPTY_ENTITIES: ReadonlyArray<BookEntitySummary> = [];
 const EMPTY_STYLES: ReadonlyArray<BookStyleProfileSummary> = [];
 const EMPTY_CRITIQUES: ReadonlyArray<ChapterCritiqueAnchor> = [];
 const EMPTY_CHAPTER_IDS: ReadonlyArray<string> = [];
-const PRIVATE_NOTE_LINE_RE = /^[ \t]*%%/;
+const PRIVATE_NOTE_LINE_RE = /^[^\S\r\n\u2028\u2029]*%%/u;
 
 function buildEntityMentionPlugin(
   entities: ReadonlyArray<BookEntitySummary>,
@@ -218,16 +338,24 @@ function buildEntityMentionPlugin(
           let pos = from;
           while (pos <= to) {
             const line = view.state.doc.lineAt(pos);
-            if (PRIVATE_NOTE_LINE_RE.test(line.text)) {
-              marks.push({
-                from: line.from,
-                to: line.from,
-                deco: Decoration.line({ class: "cm-private-note-line" }),
-              });
-            } else if (terms.length > 0 && line.text.length >= 2) {
-              const occupied: boolean[] = new Array(line.text.length).fill(false);
+            // CM6 保留行内的 U+2028 / U+2029，只标记批注片段，邻接正文仍可高亮实体。
+            for (const part of line.text.matchAll(/[^\r\n\u2028\u2029]+/gu)) {
+              const text = part[0];
+              const start = line.from + part.index;
+              if (PRIVATE_NOTE_LINE_RE.test(text)) {
+                const whole = text.length === line.text.length;
+                const style = { class: "cm-private-note-line" };
+                marks.push({
+                  from: start,
+                  to: whole ? start : start + text.length,
+                  deco: whole ? Decoration.line(style) : Decoration.mark(style),
+                });
+                continue;
+              }
+              if (!terms.length || text.length < 2) continue;
+              const occupied: boolean[] = new Array(text.length).fill(false);
               for (const { term, entityId } of terms) {
-                let idx = line.text.indexOf(term);
+                let idx = text.indexOf(term);
                 while (idx !== -1) {
                   let overlaps = false;
                   for (let k = idx; k < idx + term.length; k += 1) {
@@ -236,15 +364,15 @@ function buildEntityMentionPlugin(
                   if (!overlaps) {
                     for (let k = idx; k < idx + term.length; k += 1) occupied[k] = true;
                     marks.push({
-                      from: line.from + idx,
-                      to: line.from + idx + term.length,
+                      from: start + idx,
+                      to: start + idx + term.length,
                       deco: Decoration.mark({
                         class: "cm-entity-mention",
                         attributes: { "data-entity-id": entityId },
                       }),
                     });
                   }
-                  idx = line.text.indexOf(term, idx + term.length);
+                  idx = text.indexOf(term, idx + term.length);
                 }
               }
             }
@@ -320,7 +448,6 @@ export function ChapterEditor({
   const compareRequest = useRef(0);
   const [passage] = useState(() => new Compartment());
   const [mentionComp] = useState(() => new Compartment());
-  const [critiqueComp] = useState(() => new Compartment());
 
   useEffect(() => {
     const onErgo = (event: Event) => {
@@ -425,7 +552,7 @@ export function ChapterEditor({
           editorExtensions(text, lock, frozen),
           passage.of([]),
           mentionComp.of(buildEntityMentionPlugin(entities, ergonomicsRef.current.entityHighlight)),
-          critiqueComp.of([]),
+          critiqueAnchorField,
           Prec.high(keymap.of([
             {
               key: "Mod-k",
@@ -634,7 +761,7 @@ export function ChapterEditor({
         return { doc: view.state.doc, from, to, head };
       },
       selectQuote(hit) { return selectRange(quoteRange(view.state.doc.toString(), hit)); },
-      selectSpan(span) { return selectRange(locateSpan(view.state.doc.toString(), span, false)); },
+      selectSpan(span, options) { return selectRange(resolveChapterSpan(view.state, span, session.view, options)); },
       acceptNewOrder(doc) {
         const text = chapterText(doc, doc.title);
         const before = view.state.field(chapterTextField);
@@ -668,11 +795,12 @@ export function ChapterEditor({
           }
           return;
         }
-        const selection = EditorSelection.single(change.from, change.from + change.insert.length);
+        // 局部采纳替换后折叠到替换末尾光标，避免选区悬浮条持续遮挡正文底行。
+        const cursorPos = change.from + change.insert.length;
         view.dispatch({
           changes: change,
-          selection,
-          effects: EditorView.scrollIntoView(selection.main, { y: "nearest" }),
+          selection: EditorSelection.cursor(cursorPos),
+          effects: EditorView.scrollIntoView(cursorPos, { y: "nearest" }),
           annotations: isolateHistory.of("full"),
         });
       },
@@ -700,46 +828,26 @@ export function ChapterEditor({
     });
   }, [entities, ergonomics.entityHighlight, mentionComp, session, state.composing]);
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     const view = editor.current?.view;
-    if (!view || state.composing || session.view.composing || view.compositionStarted) return;
-    if (critiqueAnchors.length === 0) {
-      view.dispatch({ effects: critiqueComp.reconfigure([]), annotations: Transaction.addToHistory.of(false) });
-      return;
-    }
-    const ext = EditorView.decorations.compute(["doc"], ({ doc: cmDoc }) => {
-      const text = cmDoc.toString();
-      const ranges: { from: number; to: number; opinionId: string; title: string }[] = [];
-      for (const anchor of critiqueAnchors) {
-        const match = locateSpan(text, anchor.span, false);
-        if (match) ranges.push({ from: match.from, to: match.to, opinionId: anchor.opinionId, title: anchor.text });
-      }
-      ranges.sort((a, b) => a.from - b.from || a.to - b.to);
-      const builder = new RangeSetBuilder<Decoration>();
-      let cursor = 0;
-      for (const r of ranges) {
-        if (r.from < cursor || r.to <= r.from) continue;
-        builder.add(r.from, r.to, Decoration.mark({
-          class: "cm-critique-span",
-          attributes: { "data-opinion-id": r.opinionId, title: `审稿意见：${r.title.slice(0, 80)}` },
-        }));
-        cursor = r.to;
-      }
-      return builder.finish();
+    const { composing, sha, unsaved } = session.view;
+    if (!view || state.composing || composing || view.compositionStarted) return;
+    view.dispatch({
+      effects: setCritiqueAnchorsEffect.of({ anchors: critiqueAnchors, sha, unsaved }),
+      annotations: Transaction.addToHistory.of(false),
     });
-    view.dispatch({ effects: critiqueComp.reconfigure(ext), annotations: Transaction.addToHistory.of(false) });
-  }, [critiqueAnchors, critiqueComp, session, state.composing]);
+  }, [critiqueAnchors, session, doc, state.composing]);
 
   useLayoutEffect(() => {
     const view = editor.current?.view;
     if (!view || state.composing || session.view.composing || view.compositionStarted) return;
     // 圈选留在原文上，焦点可以自由移去伴写栏。正文变化后只追踪完整且唯一的邻文。
     const highlight = (span: ExactSpan) => EditorView.decorations.compute(["doc"], ({ doc }) => {
-      const match = locateSpan(doc.toString(), span, false);
+      const match = locatePublicSpan(doc.toString(), span, false);
       return match ? Decoration.set([Decoration.mark({ class: "companion-mark" }).range(match.from, match.to)]) : Decoration.none;
     });
     const mark = passage.reconfigure(companionSpan ? highlight(companionSpan) : []);
-    const range = companionSpan && locateSpan(view.state.doc.toString(), companionSpan, false);
+    const range = companionSpan && locatePublicSpan(view.state.doc.toString(), companionSpan, false);
     view.dispatch({ effects: range && !view.compositionStarted ?
       [mark, EditorView.scrollIntoView(EditorSelection.range(range.from, range.to), { y: "nearest" })] : [mark],
       annotations: Transaction.addToHistory.of(false) });

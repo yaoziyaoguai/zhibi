@@ -1,16 +1,20 @@
 import { createHash } from "node:crypto";
-import { resolveBookQuote, type BookChapterDocument, type BookEntityDocument, type BookIndex,
+import { resolveBookQuote, type BookChapterDocument, type BookEntityDocument, type BookIndex, type BookPoint,
   type BookQuoteHit, type BookRepository, type BookWorkspaceListing } from "@zhibi/book";
 import { comparePositions, compile, isObservableAction, observationRanges, privateFragmentCheck, privateNoteRanges, resolvePoint, resolveQuote, selectionBoundaries, stripPrivateNoteLines, viewAt, type CompileResult, type NarrativeDiagnostic,
-  type NarrativeSnapshot, type NarrativeSource, type NarrativeTarget, type NarrativeToolTurn,
+  type CompileInput, type NarrativeQuoteSource, type NarrativeSnapshot, type NarrativeSource, type NarrativeTarget, type NarrativeToolTurn,
   type QuoteEvidence, type SceneObservation, type TaskObject, type TextRange } from "@zhibi/narrative";
 import { exactSpan, locateSpan, sameCandidate, type AppendTarget, type AuthorPremise, type BriefRevision, type StudioCandidate, type StudioDecision,
-  type Polish, type StudioMaterial, type StudioMessage, type StudioOpinion, type StudioPreview, type StudioTaskInput } from "../shared/studio-contract.js";
+  type OpenThreadItem, type Polish, type StudioMaterial, type StudioMessage, type StudioOpinion, type StudioPreview, type StudioTaskInput } from "../shared/studio-contract.js";
 import { StudioError } from "./studio-input.js";
+import { normalizedClue, noteSafeExactSpan } from "./studio-output.js";
 import { directionBrief, discussionExcerpt, projectPremise, specialistInstructions, visibleCondition, withheldPlans, type SceneChoices } from "./creative-methods.js";
 import { changedNarrator, changedSources, checkLock, sceneFilter, type sampleFor } from "./studio-brief.js";
 import { withdrawnParts } from "./studio-premises.js";
 import { signalLimit } from "./signal-limit.js";
+import { collectPriorStateEvidence, observationEvidence, priorObservationRanges } from "./studio-state-index.js";
+import { collectCharacterVoiceAnchors } from "./studio-voice.js";
+import { buildStyleRhythmGuidance, resolveEffectiveStyleId } from "./studio-style-evidence.js";
 
 const polish: Record<Polish, string> = {
   dialogue: "对白精修：保留说话人的目的、言外之意和已知范围，改变措辞和停顿，使各人声音可辨。",
@@ -46,6 +50,25 @@ export function checkAppend(target: AppendTarget, listing: BookWorkspaceListing,
   return document;
 }
 
+export const SECRET_CLAUSE_SPLIT = /[，,。！？!?；;、：:\r\n]+/u;
+
+export function extractNoteClauses(text: string, minimum = 4): string[] {
+  const parts = text.split(SECRET_CLAUSE_SPLIT).map((part) => part.trim()).filter(Boolean);
+  if (parts.length === 0 || (parts.length === 1 && parts[0] === text.trim())) return [];
+  return parts.filter((part) => normalizedClue(part).length >= minimum);
+}
+
+export function foreshadowNotes(listing: BookWorkspaceListing) {
+  const notes = new Set<string>();
+  for (const { note } of listing.book.foreshadows) notes.add(note);
+  for (const entry of listing.diagnostics) {
+    if (entry.code === "INVALID_FORESHADOW" && "protectedNote" in entry && typeof entry.protectedNote === "string") {
+      notes.add(entry.protectedNote);
+    }
+  }
+  return notes;
+}
+
 function snapshot(repo: BookRepository, listing: BookWorkspaceListing) {
   return {
     volumes: listing.book.volumes,
@@ -56,8 +79,21 @@ function snapshot(repo: BookRepository, listing: BookWorkspaceListing) {
       return doc;
     }),
     diagnostics: listing.diagnostics,
-    privateNotes: listing.book.foreshadows.map((item) => item.note),
+    privateNotes: [...foreshadowNotes(listing)],
   } satisfies NarrativeSnapshot;
+}
+
+function bookVersion(listing: BookWorkspaceListing, book: ReturnType<typeof snapshot>): string {
+  // 保留完整诊断，失效伏笔即使只改变备注内容或可提取性，也必须撤销旧授权。
+  const version = ({ id, relPath, fileHashHex }: BookChapterDocument | BookEntityDocument) => [id, relPath, fileHashHex];
+  return createHash("sha256").update(JSON.stringify([
+    listing.book, listing.diagnostics, listing.styles.fileHashHex, book.chapters.map(version), book.entities.map(version),
+  ])).digest("hex");
+}
+
+export function currentBookVersion(repo: BookRepository): string {
+  const listing = repo.list();
+  return bookVersion(listing, snapshot(repo, listing));
 }
 
 const QUOTE_SPAN_BOUNDARY = /[\n。！？!?；;]/u;
@@ -235,14 +271,19 @@ export async function findSource(
     return [...unique.values()];
   }
 
-  // 模型有时把几个关键词拼在一次调用里。只拆查已获准原句里的词，实际命中仍须按本轮权限重新编译。
+  // 模型有时把几个关键词拼在一次调用里。已有获准原句时只拆查其中出现的词；
+  // 若本轮尚未带入任何正文原句且已传入书稿快照，则按空白切分实词拆查，所有命中仍须经编译器严格复核视角与保密范围。
   const parts = [...new Set(query.trim().split(/[\s、，,；;]+/u))].filter(Boolean);
   if (parts.length < 2) return [];
   const quotes = materials.filter((m) => m.key.startsWith("source:") && m.source?.quote === m.text);
-  const terms = parts.filter((word) => Array.from(word).length >= 2 && quotes.some((m) => m.text.includes(word)))
-    .sort((a, b) => b.length - a.length).slice(0, 4);
+  const emptyQuoteFallback = quotes.length === 0 && chapters !== undefined && chapters.size > 0;
+  if (quotes.length === 0 && !emptyQuoteFallback) return [];
+  const terms = (emptyQuoteFallback
+    ? parts.filter((word) => Array.from(word).length >= 2)
+    : parts.filter((word) => Array.from(word).length >= 2 && quotes.some((m) => m.text.includes(word)))
+  ).sort((a, b) => b.length - a.length).slice(0, 4);
   const allowedKeys = new Set(quotes.map((m) => m.key));
-  if (chapters !== undefined) {
+  if (chapters !== undefined && !emptyQuoteFallback) {
     for (const m of quotes) {
       if (!m.source || m.sourceOffset === undefined) continue;
       const entry = entryFor(m.source.chapter);
@@ -264,7 +305,7 @@ export async function findSource(
       const ev = evidenceFromHit(hit);
       const exactKey = evidenceKey(ev);
       const canonical = canonicalObservationKey(entry, ev);
-      if (allowedKeys.has(exactKey) || (canonical !== null && allowedKeys.has(canonical))) {
+      if (emptyQuoteFallback || allowedKeys.has(exactKey) || (canonical !== null && allowedKeys.has(canonical))) {
         const dedupKey = canonical ?? exactKey;
         if (!found.has(dedupKey)) found.set(dedupKey, hit);
       }
@@ -289,22 +330,62 @@ function isNonDialogue(quote: string): boolean {
   return !pureDialogue.test(quote.trim());
 }
 
-function tailSentences(document: BookChapterDocument, expanded = false): QuoteEvidence[] {
+export function noteSafeSource(doc: BookChapterDocument, { fromU16, toU16 }: TextRange, exact?: QuoteEvidence["ref"]) {
+  const span = noteSafeExactSpan(doc.body, fromU16, toU16, privateNoteRanges(doc.body));
+  if (span === null) return null;
+  // 显式引文和查据也可能携带批注。裁剪时不扩大原有的邻文范围。
+  const prefix = exact && (exact.prefix?.length ?? 0) <= span.prefix.length ? exact.prefix : span.prefix;
+  const suffix = exact && (exact.suffix?.length ?? 0) <= span.suffix.length ? exact.suffix : span.suffix;
+  const clipped = { chapter: doc.id, quote: span.quote, prefix, suffix };
+  if (resolveBookQuote(doc.body, clipped)?.fromU16 !== fromU16) return null;
+  return { ...clipped, fileHashHex: doc.fileHashHex };
+}
+
+function lastPublicOffset(body: string, noteRanges: readonly TextRange[]): number {
+  let pos = body.length;
+  let noteIndex = noteRanges.length - 1;
+  while (pos > 0) {
+    while (noteIndex >= 0 && noteRanges[noteIndex]!.fromU16 >= pos) noteIndex -= 1;
+    if (noteIndex >= 0 && noteRanges[noteIndex]!.toU16 >= pos) {
+      pos = noteRanges[noteIndex]!.fromU16;
+      continue;
+    }
+    if (/\s/u.test(body[pos - 1]!)) {
+      pos -= 1;
+      continue;
+    }
+    break;
+  }
+  return pos;
+}
+
+function collectTailWindow(document: BookChapterDocument, noteRanges: readonly TextRange[], endOffset: number): QuoteEvidence[] {
   const eligible: QuoteEvidence[] = [];
-  const noteRanges = privateNoteRanges(document.body);
-  const tail = Math.max(0, document.body.length - 6_000);
+  const tail = Math.max(0, endOffset - 6_000);
   const from = tail === 0 ? 0 : document.body.indexOf("\n", tail) + 1;
-  if (tail > 0 && from === 0) return [];
-  for (const range of observationRanges(document.body.slice(from))) {
+  if (tail > 0 && (from === 0 || from >= endOffset)) return [];
+  for (const range of observationRanges(document.body.slice(from, endOffset))) {
     const start = from + range.fromU16;
     const end = from + range.toU16;
-    if (noteRanges.some((nr) => start < nr.toU16 && nr.fromU16 < end)) continue;
-    const quote = document.body.slice(start, end);
-    if (quote.trim().length === 0 || quote.trimStart().startsWith("%%") || quote.length > EXCERPT_CAP) continue;
-    const { prefix, suffix } = exactSpan(document.body, start, end);
-    const ref = { chapter: document.id, quote, prefix, suffix };
+    if (end - start > EXCERPT_CAP) continue;
+    const span = noteSafeExactSpan(document.body, start, end, noteRanges);
+    if (!span || !span.quote.trim() || span.quote.trimStart().startsWith("%%")) continue;
+    const ref = { chapter: document.id, quote: span.quote, prefix: span.prefix, suffix: span.suffix };
     if (resolveBookQuote(document.body, ref)?.fromU16 !== start) continue;
     eligible.push({ ref, fileHashHex: document.fileHashHex, range: { fromU16: start, toU16: end } });
+  }
+  return eligible;
+}
+
+function tailSentences(document: BookChapterDocument, expanded = false): QuoteEvidence[] {
+  const noteRanges = privateNoteRanges(document.body);
+  let eligible = collectTailWindow(document, noteRanges, document.body.length);
+  // 章尾大段 %% 私密批注撑爆最后 6000 码元窗口时，向前定位最后一个公开非空白字符再取 6000 码元公开窗口。
+  if (eligible.length === 0 && noteRanges.length > 0) {
+    const publicEnd = lastPublicOffset(document.body, noteRanges);
+    if (publicEnd > 0 && publicEnd < document.body.length) {
+      eligible = collectTailWindow(document, noteRanges, publicEnd);
+    }
   }
   if (!expanded) {
     if (eligible.length <= SOURCE_CAP) return eligible;
@@ -358,6 +439,17 @@ async function relatedMentions(index: BookIndex, listing: BookWorkspaceListing, 
   return found.flatMap((result) => result.hits.slice(0, 1).map(evidenceFromHit));
 }
 
+function plantEvidence(chapter: BookChapterDocument, point: BookPoint, offset: number): QuoteEvidence | null {
+  for (const range of priorObservationRanges(chapter.body)) {
+    if (!chapter.body.slice(range.fromU16, range.toU16).trim()) continue;
+    // after 可以是句中锚点，但必须完整落在同一观察单元。章首章末只认紧邻边界的原句。
+    const matches = "after" in point ? range.fromU16 <= offset - point.after.length && offset <= range.toU16 :
+      point.edge === "start" ? !chapter.body.slice(0, range.fromU16).trim() : !chapter.body.slice(range.toU16).trim();
+    if (matches) return observationEvidence(chapter, range);
+  }
+  return null;
+}
+
 const description: Record<NarrativeDiagnostic["code"], string> = {
   "target-unavailable": "目标位置无法确定。",
   "ambiguous-order": "卷章顺序有歧义，需先核对目录。",
@@ -382,6 +474,8 @@ const description: Record<NarrativeDiagnostic["code"], string> = {
 export interface GroundingInput {
   readonly edits: ReadonlyMap<string, string | null | undefined>;
   readonly privateNotes: readonly string[];
+  readonly privateNoteClauses?: readonly string[];
+  readonly relatedCandidateBodies?: readonly string[];
   readonly brief?: BriefRevision;
   readonly sample?: ReturnType<typeof sampleFor>;
   readonly keep?: string;
@@ -412,12 +506,16 @@ export interface Grounded {
   readonly object: TaskObject | null;
   readonly objectBody: string | null;
   readonly chapters: ReadonlyMap<string, BookChapterDocument>;
+  readonly visibleFactKeys: ReadonlySet<string>;
+  readonly publicTerms: ReadonlySet<string>;
+  readonly bookVersion: string;
 }
 
 export async function groundTask(repo: BookRepository, index: BookIndex, input: GroundingInput): Promise<Grounded> {
   const { task, targetCandidate, parents, decisions, history, optionMessage, planning, opinion, strict } = input;
   const listing = repo.list();
   const rawBook = snapshot(repo, listing);
+  const version = bookVersion(listing, rawBook);
   const target = task.target;
   const sources: NarrativeSource[] = [];
   let choices: SceneChoices = [];
@@ -478,11 +576,20 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
     else observations.push({ evidence: source, audience: "inferred", restricted: observationRestricted });
   }
 
-  function quote(source: QuoteEvidence, role: "context" | "search" | "style-example", required = false) {
+  function quote(source: QuoteEvidence, role: Exclude<NarrativeQuoteSource["role"], "tool-result">, required = false) {
+    if (isRemoved(source)) return;
     const id = sourceKey(source);
-    if (isRemoved(source) || evidence.has(id)) return;
+    if (evidence.has(id)) {
+      if (required) {
+        const index = sources.findIndex((item) => item.id === id);
+        sources[index] = { ...sources[index]!, required: true };
+        if (!strict || examined.has(id)) addObservation(source);
+      }
+      return;
+    }
     evidence.set(id, source);
-    sources.push({ id, role, evidence: source, required, priority: role === "context" ? 15 : 5 });
+    const priority = role === "context" ? 15 : role === "search" || role === "style-example" ? 5 : undefined;
+    sources.push({ id, role, evidence: source, required, priority });
     // 作者点名的原句不可无声丢弃，但点名本身不能把他人的内心话变成公开观察。
     if (!strict || examined.has(id)) {
       addObservation(source);
@@ -517,23 +624,26 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
   }
 
   const view = viewAt(rawBook, position);
+  const blind = task.intent === "review" && task.reviewMode !== "continuity";
   // 只在本机显示此时已经埋下、尚未回收的伏笔。备注本身不进入取材清单和运行记录。
-  const openThreads = task.continuation && view.kind === "ready" ? listing.book.foreshadows.flatMap((thread) => {
+  const pending = view.kind === "ready" && (task.continuation || !blind && target !== null) ? listing.book.foreshadows.flatMap((thread) => {
     const start = resolvePoint(rawBook, thread.plantedAt);
     if (!start || comparePositions(start, view.reading) > 0 || comparePositions(start, view.world) > 0) return [];
     if (thread.resolvedAt) {
       const end = resolvePoint(rawBook, thread.resolvedAt);
       if (!end || comparePositions(end, view.reading) <= 0 && comparePositions(end, view.world) <= 0) return [];
     }
-    return [thread.note];
+    const chapter = chapterById.get(thread.plantedAt.chapter);
+    const plant = chapter && !blind ? plantEvidence(chapter, thread.plantedAt, start.offsetU16) : null;
+    return [{ thread, plant }];
   }) : [];
+  const openThreads = task.continuation ? pending.map(({ thread }) => thread.note) : [];
   const limited = view.kind === "ready" && view.pov !== null && view.pov.mode !== "omniscient";
   const restricted = limited || task.restricted === true;
   // 无卡缺省下作者以自然语言要求切换人称或视角时，自动取材按受限路径复核，避免沿用无卡放宽。
   const observationRestricted = restricted || (view.kind === "ready" && view.pov === null && shiftsToLimitedPov(task.instruction));
   const withheld = withheldPlans(planning, decisions.map(({ option }) => option), task.intent !== "discuss", restricted);
   const premises: AuthorPremise[] = [];
-  const blind = task.intent === "review" && task.reviewMode !== "continuity";
   for (const source of input.premises) {
     const id = `author:${source.messageId}`;
     if (removed.has(id)) continue;
@@ -551,7 +661,7 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
   const effective = input.premises.filter((p) => !removed.has(`author:${p.messageId}`));
   const discussing = task.intent === "discuss" && !task.audition && !input.correction;
   const activeScenes = discussing ? undefined : new Set(decisions.flatMap(({ option }) => option.scenes));
-  const stale = sceneFilter(planning, premises, notices, activeScenes);
+  const stale = sceneFilter(planning, premises, notices, activeScenes, effective);
   const withdrawn = withdrawnParts([...input.priorPremises, ...(input.brief?.premises ?? [])], effective);
   const excluded = [...withdrawn, ...withheld];
   const current = (text: string) => {
@@ -560,9 +670,144 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
     notices.add("关联旧前提或幕后信息的安排已留在本机，请核对本次参考。");
     return false;
   };
-  const book = { ...rawBook, privateNotes: [...rawBook.privateNotes, ...input.privateNotes, ...excluded, ...stale] };
+  // 构建伏笔私有锁：对落在有序公开章节可见范围内的 plantedAt.after 文本不施加整串/分句自锁，只锁超出该可见原句的幕后分句。
+  const foreshadowBaseNotes = new Set<string>();
+  const foreshadowClauses = new Set<string>();
+  const probeBook = { ...rawBook, privateNotes: [] as readonly string[] };
+  for (const entry of listing.diagnostics) {
+    if (entry.code === "INVALID_FORESHADOW" && "protectedNote" in entry && typeof entry.protectedNote === "string") {
+      foreshadowBaseNotes.add(entry.protectedNote);
+      for (const clause of extractNoteClauses(entry.protectedNote, 4)) foreshadowClauses.add(clause);
+    }
+  }
+  for (const thread of listing.book.foreshadows) {
+    let visibleAfterNorm: string | null = null;
+    if ("after" in thread.plantedAt && view.kind === "ready") {
+      const start = resolvePoint(rawBook, thread.plantedAt);
+      const chapter = chapterById.get(thread.plantedAt.chapter);
+      if (start && chapter && !chapter.hasOrderConflict &&
+          comparePositions(start, view.reading) <= 0 && comparePositions(start, view.world) <= 0) {
+        const plant = plantEvidence(chapter, thread.plantedAt, start.offsetU16);
+        if (plant !== null) {
+          const visible = compile({
+            snapshot: probeBook, target: position, intent: "draft", system: "", instruction: "",
+            sources: [{ id: thread.id, role: "state-evidence", evidence: plant }],
+            observations: [{ evidence: plant, audience: "inferred", restricted: observationRestricted }],
+          }).manifest.some((item) => item.id === thread.id && item.state === "included");
+          if (visible) {
+            const norm = normalizedClue(thread.plantedAt.after);
+            if (norm.length > 0) visibleAfterNorm = norm;
+          }
+        }
+      }
+    }
+    const noteNorm = normalizedClue(thread.note);
+    if (visibleAfterNorm !== null && noteNorm.length > 0) {
+      if (visibleAfterNorm.includes(noteNorm)) {
+        // 整条备注与可见埋设原句重合：不加整串/分句锁，避免自锁。
+        continue;
+      }
+      const rawParts = thread.note.split(SECRET_CLAUSE_SPLIT).map((part) => part.trim()).filter(Boolean);
+      const overlapsPart = rawParts.some((part) => {
+        const partNorm = normalizedClue(part);
+        return partNorm.length > 0 && visibleAfterNorm!.includes(partNorm);
+      });
+      if (overlapsPart) {
+        for (const part of rawParts) {
+          const partNorm = normalizedClue(part);
+          if (partNorm.length >= 2 && !visibleAfterNorm.includes(partNorm)) {
+            foreshadowBaseNotes.add(part);
+            if (partNorm.length >= 4) foreshadowClauses.add(part);
+          }
+        }
+        continue;
+      }
+      if (noteNorm.includes(visibleAfterNorm) && "after" in thread.plantedAt) {
+        const remainder = thread.note.replace(thread.plantedAt.after, "").trim();
+        if (normalizedClue(remainder).length >= 2) {
+          foreshadowBaseNotes.add(remainder);
+          for (const clause of extractNoteClauses(remainder, 4)) foreshadowClauses.add(clause);
+        }
+        continue;
+      }
+    }
+    foreshadowBaseNotes.add(thread.note);
+    for (const clause of extractNoteClauses(thread.note, 4)) foreshadowClauses.add(clause);
+  }
+  const basePrivateNotes = [...foreshadowBaseNotes, ...input.privateNotes, ...excluded, ...stale];
+  const candidateBodies = new Set(input.relatedCandidateBodies);
+  if (targetCandidate !== null) candidateBodies.add(targetCandidate.text);
+  for (const parent of parents) candidateBodies.add(parent.text);
+  // 完整备注始终保留。每轮只对衍生分句和候选批注重新核对公开依据。
+  const rawNoteClauses = [...new Set([...foreshadowClauses, ...(input.privateNoteClauses ?? [])])];
+  const rawCandidateNoteTerms = [...privateNoteRanges.literals(new Set<string>(), candidateBodies)];
+  // 公开依据只会减少，每轮未稳定时至少新增一条保护条款。
+  const maxSteps = rawNoteClauses.length + rawCandidateNoteTerms.length + 2;
+  const normalizePublicKey = (value: string) => value.normalize("NFC").toLowerCase().replace(/[\p{White_Space}\p{P}\p{Cf}]+/gu, "");
+  let converged = false;
+  let effectiveNotes = basePrivateNotes;
+  let finalView = viewAt({ ...rawBook, privateNotes: effectiveNotes }, position);
+  for (let step = 0; step < maxSteps; step += 1) {
+    const knownPublic = finalView.kind === "ready" ? finalView.publicTerms : new Set<string>();
+    const activeClauses = rawNoteClauses.length === 0 || knownPublic.size === 0
+      ? rawNoteClauses : rawNoteClauses.filter((clause) => !knownPublic.has(normalizePublicKey(clause)));
+    const candidateNotes = rawCandidateNoteTerms.length === 0 || knownPublic.size === 0
+      ? rawCandidateNoteTerms : privateNoteRanges.literals(knownPublic, candidateBodies);
+    const merged = [...basePrivateNotes, ...activeClauses, ...candidateNotes];
+    const same = merged.length === effectiveNotes.length && merged.every((value, i) => value === effectiveNotes[i]);
+    if (same) {
+      converged = true;
+      break;
+    }
+    effectiveNotes = merged;
+    finalView = viewAt({ ...rawBook, privateNotes: effectiveNotes }, position);
+  }
+  if (!converged) throw new StudioError("NEEDS_REVIEW", "保密范围在收敛核对时未稳定，请精简私密备注后重试。");
+  const book = { ...rawBook, privateNotes: effectiveNotes };
+  const publicTerms = finalView.kind === "ready" ? finalView.publicTerms : new Set<string>();
+  // 单独在本机核验可选的铺垫，不让未选伏笔成为正式请求的知情证据。
+  // 仅有 edge（无 after 句）且备注含私密分句的伏笔不可作为公开铺垫。
+  const plants = pending.flatMap(({ thread, plant }): NarrativeQuoteSource[] => {
+    if (!plant) return [];
+    if (!("after" in thread.plantedAt) && (extractNoteClauses(thread.note, 4).length > 0 || !visibleCondition(thread.note))) {
+      return [];
+    }
+    return [{ id: thread.id, role: "state-evidence", evidence: plant }];
+  });
+  const publicPlants = new Set(plants.length ? compile({
+    snapshot: book, target: position, intent: "draft", system: "", instruction: "", sources: plants,
+    observations: plants.map(({ evidence }) => ({ evidence, audience: "inferred", restricted: observationRestricted })),
+  }).manifest.filter((item) => item.role === "state-evidence" && item.state === "included").map((item) => item.id) : []);
+  const openThreadItems: OpenThreadItem[] = pending.map(({ thread }) => ({
+    id: thread.id, note: thread.note, hasPublicPlant: publicPlants.has(thread.id),
+  }));
   const revisedPremises = input.changedLine || withdrawn.length > 0 || [...removed].some((key) => key.startsWith("author:"));
-  const tail = previous && !blind ? tailSentences(previous, Boolean(task.continuation || task.reviewMode === "continuity")) : [];
+  const expanded = Boolean(task.continuation || task.reviewMode === "continuity");
+  // append 且 worldAsOf 指向早于物理上一章的闪回章节时，改用该 worldAsOf 对应章节并截断到其锚点取材，避免拉取物理上一章撞 outside-world-range。
+  let tailChapter: BookChapterDocument | null = previous;
+  let tailCutoff: number | undefined;
+  let flashbackTargetIndex: number | undefined;
+  if (target?.kind === "append" && previous !== null && task.scene?.worldAsOf) {
+    const worldPoint = resolvePoint(rawBook, task.scene.worldAsOf);
+    if (worldPoint !== null && worldPoint.chapterId !== null) {
+      const prevIndex = rawBook.chapters.findIndex((chapter) => chapter.id === previous.id);
+      const worldIndex = rawBook.chapters.findIndex((chapter) => chapter.id === worldPoint.chapterId);
+      const worldChapter = chapterById.get(worldPoint.chapterId);
+      if (worldChapter && !worldChapter.hasOrderConflict && worldIndex >= 0 && worldIndex < prevIndex) {
+        tailChapter = worldChapter;
+        tailCutoff = worldPoint.offsetU16;
+        flashbackTargetIndex = worldIndex + 1;
+      }
+    }
+  }
+  const rawTail = tailChapter && !blind
+    ? tailSentences(tailCutoff === undefined ? tailChapter : { ...tailChapter, body: tailChapter.body.slice(0, tailCutoff) }, expanded)
+    : [];
+  const tail = tailChapter && tailCutoff !== undefined
+    ? rawTail.filter((item) => resolveBookQuote(tailChapter!.body, item.ref)?.fromU16 === item.range.fromU16)
+    : rawTail;
+  // 章尾兼作原声或铺垫时，去重后仍能用作接续起点。
+  const tailKeys = new Set(tail.map(sourceKey));
   if (task.pickup !== undefined) {
     const selected = tail.find((item) => sourceKey(item) === task.pickup || evidenceKey(item) === task.pickup);
     if (!selected || removed.has(task.pickup) || isRemoved(selected)) throw new StudioError("TARGET_CHANGED", "接续原句已变化或移除，请重新选择起点。");
@@ -576,10 +821,33 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
     quote(source, "search", true);
   }
 
-  if (task.intent !== "review" || task.reviewMode === "continuity") {
+  if (!blind) {
+    for (const { id, evidence } of plants) {
+      if (task.weaveForeshadowIds?.includes(id) && publicPlants.has(id)) quote(evidence, "state-evidence", true);
+    }
     if (previous !== null) {
-      for (const source of tail) quote(source, "context");
+      const anchorChapter = tailChapter ?? previous;
+      const targetIndex = flashbackTargetIndex ?? rawBook.chapters.findIndex((chapter) => chapter.id === previous.id) + 1;
+      const currentBody = targetCandidate?.text ?? official?.body ?? "";
+      const end = target?.kind === "chapter" && !targetCandidate ? target.cursor ?? target.span?.to : undefined;
+      const anchorContextBody = tailCutoff === undefined ? anchorChapter.body : anchorChapter.body.slice(0, tailCutoff);
+      const scene = {
+        chapters: rawBook.chapters, targetIndex, entities: listing.entities, instruction: task.instruction,
+        povEntity: view.kind === "ready" ? view.pov?.entity : undefined,
+        context: [stripPrivateNoteLines(anchorContextBody).slice(-3000), stripPrivateNoteLines(currentBody.slice(0, end)).slice(-3000)].join("\n"),
+      };
+      for (const source of collectCharacterVoiceAnchors(scene)) quote(source, "voice-example");
+      const stateTailStart = tail[0]?.range.fromU16 ?? tailCutoff ?? anchorChapter.body.length;
+      for (const source of collectPriorStateEvidence({ ...scene, tailStart: stateTailStart })) {
+        quote(source, "state-evidence");
+      }
+      // 单章普通取材共用十二条额度，先去重，再给最近的现场原句留位。
+      const cap = rawBook.chapters.length === 1 && !expanded ? SOURCE_CAP : Infinity;
+      const remaining = tail.filter((source) => !evidence.has(sourceKey(source)));
+      const skip = Math.max(0, remaining.length + evidence.size - cap);
+      for (const source of remaining.slice(skip)) quote(source, "context");
       for (const raw of await relatedMentions(index, listing, previous, task.instruction)) {
+        if (evidence.size >= cap) break;
         if (!isRemoved(raw)) quote(alignEvidence(raw), "search");
       }
     }
@@ -658,7 +926,7 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
   if (task.intent !== "review") {
     if (discussing) {
       // 不让一条未选场景中的受限引文挡住其余走向。作者指令和最终拼接的摘录仍逐轮严格复核。
-      const isPrivate = privateFragmentCheck(book.privateNotes);
+      const isPrivate = privateFragmentCheck(book.privateNotes, publicTerms);
       const available = (part: string) => {
         if (!current(part)) return false;
         if (!isPrivate(part)) return true;
@@ -674,18 +942,22 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
       }
     }
     if (opinion !== null) sources.push({ id: `opinion:${opinion.id}`, role: "review", required: true, text: opinion.text });
-    const styleId = task.scene?.styleId ?? official?.styleId ?? previous?.styleId;
-    if (styleId !== undefined && styleId !== null) {
-      const style = listing.styles.profiles.find((entry) => entry.id === styleId);
-      if (style === undefined) notices.add("所选文风档案不可用，可用当前参考继续。");
-      else {
-        const id = `style:${style.id}`;
-        if (!removed.has(id)) sources.push({ id, role: "style", priority: 20,
-          text: [...style.directives, ...style.bannedTerms.map((word) => `避免措辞：${word}`)].join("\n") });
-        for (const ref of style.examples) {
-          const source = resolveQuote(book, ref);
-          if (source !== null) quote(source, "style-example");
-          else notices.add("一处文风样章原句待复核。");
+  }
+  const styleId = blind ? undefined : resolveEffectiveStyleId(listing, task, official, previous);
+  const exampleKeys = new Set<string>();
+  if (styleId !== undefined) {
+    const style = listing.styles.profiles.find((entry) => entry.id === styleId);
+    if (style === undefined) notices.add("所选文风档案不可用，可用当前参考继续。");
+    else {
+      const id = `style:${style.id}`;
+      if (!removed.has(id)) sources.push({ id, role: "style", priority: 20,
+        text: [...style.directives, ...style.bannedTerms.map((word) => `避免措辞：${word}`)].join("\n") });
+      for (const ref of style.examples) {
+        const source = resolveQuote(book, ref);
+        if (source === null) notices.add("一处文风样章原句待复核。");
+        else {
+          quote(source, "style-example");
+          exampleKeys.add(sourceKey(source));
         }
       }
     }
@@ -747,46 +1019,61 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
   const tools = !blind && !input.finalRound && listing.chapters.length > 0;
   const lookup = tools ? "\n需要核对前文时，用 find_source 查正式原句。每次调用只传原文中连续的一个关键词，不拼接章名、多个词或问题。已有依据足够或查不到新依据时直接作答。" :
     input.finalRound ? "\n查据已结束。现在根据已给出的材料完成任务。查不到的部分保持未知，不要把推测当作前文事实。" : "";
-  const compileResult = compile({ snapshot: book, target: position, intent: task.intent,
+  const compileInput: CompileInput = { snapshot: book, target: position, intent: task.intent,
     system: input.system + lookup + (target?.kind === "append" && previous && task.intent === "draft" ?
       (task.pickup ? "\n第一条【现场原句】是作者指定的接续起点。" : "\n从正式前文最后发生的变化接起。") +
-      "引文是上章已经发生的片段，从其后写新的行动，勿复抄或重演。若跨夜或跳时且读者需要定位，用场景变化自然交代时间。沿用叙述者、在场人的身份和物件归属，不要调换说话人或另补一个人顶替原角色。接续前核对物件最后的位置、尚未兑现的约定和期限。改变现状要写出动作，让人物的选择在本章产生具体后果。保留尚无依据揭晓的悬念，区分台词与事实。没有引文支持时可创作新事件，不能说前文已经交代。可慢写或开放结尾。" : "") + specialistInstructions(task) + (task.polish === undefined ? "" : `\n${polish[task.polish]}`),
+      "引文可能来自更早章节。角色原声只供参考说话方式，从最新现场写新的行动，勿复抄或重演。若跨夜或跳时且读者需要定位，用场景变化自然交代时间。沿用叙述者、在场人的身份和物件归属，不要调换说话人或另补一个人顶替原角色。接续前核对物件最后的位置、尚未兑现的约定和期限。改变现状要写出动作，让人物的选择在本章产生具体后果。保留尚无依据揭晓的悬念，区分台词与事实。没有引文支持时可创作新事件，不能说前文已经交代。可慢写或开放结尾。" : "") + specialistInstructions(task) + (task.polish === undefined ? "" : `\n${polish[task.polish]}`),
     instruction: input.correction ? "以本次列出的作者前提为准，重新讨论变化后的安排。" : task.instruction,
     sources, observations, tools,
     ...(turns === undefined ? {} : { turns }), ...(input.budget === undefined ? {} : { budget: input.budget }),
     ...(task.intent === "review" ? { reviewMode: task.reviewMode === "continuity" ? "continuity" : "blind" } : {}),
     omit: [...removed],
-  });
+  };
+  let compileResult = compile(compileInput);
+  if (compileResult.kind === "approved" && exampleKeys.size >= 2 && !removed.has(`style:${styleId}`)) {
+    const id = `style-rhythm:${styleId}`;
+    const examples = compileResult.manifest.flatMap((item) =>
+      item.state === "included" && exampleKeys.has(item.id) && item.text !== undefined ? [item.text] : []);
+    const guidance = buildStyleRhythmGuidance(examples);
+    if (guidance && !removed.has(id)) {
+      // 节奏提示也经过完整出站检查，最低优先级保证不会挤掉所依据的例句。
+      compileResult = compile({ ...compileInput, sources: [...sources, { id, role: "style", text: guidance, priority: 0 }] });
+    }
+  }
   const materials: StudioMaterial[] = [];
+  const seenSourceDisplay = new Set<string>();
   for (const item of compileResult.manifest) {
     if (item.state !== "included" || item.text === undefined || item.role === "instruction" || item.role === "system" || item.role === "tool-query") continue;
-    const exact = evidence.get(item.id);
-    const origin = book.chapters.find((chapter) => chapter.id === item.chapterId && chapter.fileHashHex === item.fileHashHex);
-    const ref = exact !== undefined ? { ...exact.ref, fileHashHex: exact.fileHashHex } : origin !== undefined && item.range !== undefined
-      ? (() => {
-        const { quote, prefix, suffix } = exactSpan(origin.body, item.range.fromU16, item.range.toU16);
-        return { chapter: origin.id, quote, prefix, suffix, fileHashHex: origin.fileHashHex };
-      })() : null;
+    const origin = item.chapterId === undefined ? undefined : chapterById.get(item.chapterId);
+    const ref = origin !== undefined && origin.fileHashHex === item.fileHashHex && item.range !== undefined
+      ? noteSafeSource(origin, item.range, evidence.get(item.id)?.ref) : null;
+    if (ref !== null) {
+      const displayKey = JSON.stringify([ref.chapter, ref.fileHashHex, item.range?.fromU16, item.text]);
+      if (item.role === "tool-result" && seenSourceDisplay.has(displayKey)) continue;
+      seenSourceDisplay.add(displayKey);
+    }
     const title = ref === null ? null : listing.chapters.find((entry) => entry.id === ref.chapter)?.title;
-    const removable = !item.id.startsWith("sample:") && (item.role === "context" || item.role === "search" || item.role === "style-example" || item.role === "tool-result" ||
+    const removable = !item.id.startsWith("sample:") && (item.role === "context" || item.role === "search" || item.role === "style-example" ||
+      item.role === "voice-example" || item.role === "state-evidence" || item.role === "tool-result" ||
       item.role === "fact" || item.role === "style" || item.role === "premise");
     const hash = createHash("sha256").update(JSON.stringify([item.text, ref?.fileHashHex])).digest("hex");
     const key = item.id.startsWith("source:") ? item.id : `${item.id}|${hash}`;
-    const handoff = !task.continuation ? undefined : item.role === "context" ? "tail" : item.role === "fact" ? "fact" : undefined;
+    const handoff = !task.continuation ? undefined : item.role === "context" || tailKeys.has(item.id) ? "tail" : item.role === "fact" ? "fact" : undefined;
     materials.push({ key, ...(handoff && { handoff }), label: item.label !== undefined ? item.label : item.id.startsWith("author:") ? "作者前提" :
       item.id === "keep" ? "必留原句" : item.id.startsWith("brief:") ? "本章约定" : item.id.startsWith("sample:") ? "所选写法" :
-      item.id === "signal-minimum" ? "传播时间下限 · 按条件推算" : title !== null && title !== undefined ? `《${title}》原文` :
+      item.id === "signal-minimum" ? "传播时间下限 · 按条件推算" : title !== null && title !== undefined ?
+        `《${title}》${item.role === "voice-example" ? "角色原声" : item.role === "state-evidence" ? "前文状态" : "原文"}` :
       item.role === "task-object" ? task.intent === "discuss" ? "本次讨论的选区" : "指定稿件" : item.role === "decision" ? "创作方向" : item.role === "fact" ? "已确认事实" :
       item.role === "history" ? "这条讨论" : item.role === "review" ? "这条审稿意见" : item.role === "premise" ? "讨论前提 · 未记为事实" : "文风资料",
     text: item.text, source: ref, sourceOffset: item.range?.fromU16, removable });
   }
-  if (task.polish === "style" && !compileResult.manifest.some((item) => item.state === "included" && (item.role === "style-example" || item.role === "style" && item.text !== ""))) {
+  if (task.polish === "style" && !compileResult.manifest.some((item) => item.state === "included" && (exampleKeys.has(item.id) || item.role === "style" && item.text !== ""))) {
     throw new StudioError("NEEDS_REVIEW", "请在取材设置选择有可用要求或样章的文风档案。");
   }
   for (const diagnostic of compileResult.diagnostics) notices.add(description[diagnostic.code]);
   // 未准入的句子不属于本次材料，也不会进入模型。只向作者列出可单独确认的现场动作。
   const localObservations = compileResult.manifest.flatMap(({ id, reason, role }) => {
-    if (reason !== "unverified-visibility" || (role !== "context" && role !== "search")) return [];
+    if (reason !== "unverified-visibility" || (role !== "context" && role !== "search" && !tailKeys.has(id))) return [];
     const source = evidence.get(id);
     if (!source || isRemoved(source)) return [];
     const key = witnessKey(source);
@@ -802,10 +1089,14 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
     else notices.add(`未带入${title}可用原句。可调整视角和时点，或写明本章起点。`);
   }
   const objectBody = object === null ? null : object.kind === "candidate" ? object.body : official!.body;
-  return { object, objectBody, compileResult, premises, choices, chapters: chapterById, preview: { materials, decisions: task.decisions, lenses: task.lenses, notices: [...notices],
+  const visibleFactKeys = new Set(finalView.kind === "ready" ? finalView.facts.map((item) => `${item.entityId}:${item.fact.id}`) : []);
+  return { object, objectBody, compileResult, premises, choices, chapters: chapterById, visibleFactKeys,
+    publicTerms, bookVersion: version,
+    preview: { materials, decisions: task.decisions, lenses: task.lenses, notices: [...notices],
     ...(localObservations.length ? { localObservations } : {}),
     ...(emptyHandoff ? { emptyHandoff: true as const } : {}),
     ...(openThreads.length ? { openThreads } : {}),
+    ...(!blind && openThreadItems.length ? { openThreadItems } : {}),
     blocked: compileResult.kind === "blocked" || segments !== undefined,
     ...(segments === undefined ? {} : { segments }) } };
 }

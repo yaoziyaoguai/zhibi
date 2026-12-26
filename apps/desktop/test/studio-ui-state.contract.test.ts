@@ -1,5 +1,17 @@
-import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import { mountV1Book, parseChapterMarkdown, type BookIndex } from "@zhibi/book";
+import { stream, type BoundProfile, type CloudEvent } from "@zhibi/cloud";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import { analyzeProseQuality } from "../src/shared/prose-quality.js";
+import { exactSpan, locateSpan } from "../src/shared/studio-contract.js";
 import type {
+  ExactSpan,
   OfficialTarget,
   StudioCandidate,
   StudioMaterial,
@@ -11,16 +23,33 @@ import type {
   StudioUsage,
   WritingTarget,
 } from "../src/shared/studio-contract.js";
+import { prepareAdoption, preservesPrivateNoteLines, resolveAdoptionSpan } from "../src/utility/studio-adoption.js";
+import { StudioSession } from "../src/utility/studio-session.js";
+import { preservesPrivateNoteLines as rendererPreservesPrivateNoteLines } from "../src/renderer/App.js";
 import { createNewButtonLabel } from "../src/renderer/BookShelf.js";
+import {
+  critiqueAnchorField,
+  quoteRange,
+  resolveChapterSpan,
+  setCritiqueAnchorsEffect,
+  type ChapterCritiqueAnchor,
+} from "../src/renderer/ChapterEditor.js";
 import { companionMaterialStatus, countCompanionMaterials } from "../src/renderer/Companion.js";
 import {
+  applyQuickDirective,
+  canJoinDraftRace,
   classifyRunRecovery,
   describeEmptyPreview,
+  followTopicOpening,
   formatRunSummary,
   isRecoveryCardVisible,
+  registerRaceSubtext,
+  requestManualPreview,
   resolveMatrixNavigation,
   shouldSuppressTopError,
 } from "../src/renderer/StudioDesk.js";
+import { PassagePicker } from "../src/renderer/StudioManuscript.js";
+import { evaluateSendReadiness, isEmptyContinuationPreview } from "../src/renderer/studio-preview-state.js";
 import {
   directionCardState,
   handoffQuotes,
@@ -29,6 +58,9 @@ import {
   resolveDiscussionScrollTarget,
 } from "../src/renderer/StudioNotes.js";
 import { formatUsageBrief, formatUsageDetail, hasKnownUsage } from "../src/renderer/StudioProgress.js";
+import { writeChapters } from "./support/m15-window.js";
+
+vi.mock("@zhibi/cloud", () => ({ stream: vi.fn() }));
 
 const chapterTarget: OfficialTarget = {
   kind: "chapter",
@@ -110,6 +142,471 @@ function makeMessage(overrides: Partial<StudioMessage>): StudioMessage {
     ...overrides,
   };
 }
+
+describe("手动预览的确认与续章提示", () => {
+  const data: StudioPreview = { materials: [], notices: [], blocked: false };
+
+  it("快捷叮嘱先撤销旧确认和在途预览，再更新指令", async () => {
+    const seq = { current: 0 };
+    const task = makeTask({ raceVariant: "action" });
+    let pending: StudioTaskInput | null = task;
+    let instruction = task.instruction;
+    const loading = requestManualPreview(seq, { preview: async () => data }, null,
+      { task, syncLivePreview: false }, (next) => { pending = next.task; });
+    applyQuickDirective("强悬念钩子", () => {
+      seq.current += 1;
+      pending = null;
+    }, (next) => {
+      expect(pending).toBeNull();
+      instruction = typeof next === "function" ? next(instruction) : next;
+    });
+    await loading;
+    expect(pending).toBeNull();
+    expect(instruction).toBe("写第一章开场；保持强悬念钩子");
+  });
+
+  it("切换主题或改指令后，取目标和取参考两个阶段的旧请求都不能打开确认或直发", async () => {
+    const seq = { current: 0 };
+    const preview = vi.fn(async () => data);
+    const ready = vi.fn();
+    const task = makeTask({ raceVariant: "action" });
+    const preparing = requestManualPreview(seq, { preview }, null, { task: async () => task, syncLivePreview: false }, ready);
+    seq.current += 1;
+    await preparing;
+    expect(preview).not.toHaveBeenCalled();
+
+    for (const current of [task, makeTask()]) {
+      const loading = requestManualPreview(seq, { preview }, null, { task: current, syncLivePreview: true }, ready);
+      seq.current += 1;
+      await loading;
+    }
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(ready).not.toHaveBeenCalled();
+  });
+
+  it("刷新参考只接收最新结果，过期的失败也不覆盖新主题，当前请求的错误照常上报", async () => {
+    const seq = { current: 0 };
+    const ready = vi.fn();
+    const request = { task: makeTask(), syncLivePreview: true };
+    let resolveOld!: (result: StudioPreview) => void;
+    const old = new Promise<StudioPreview>((resolve) => { resolveOld = resolve; });
+    const previous = requestManualPreview(seq, { preview: () => old }, "old", request, ready);
+    const failed = { preview: async () => { throw new Error("参考已过期"); } };
+    const outdated = requestManualPreview(seq, failed, "old", request, ready);
+    await requestManualPreview(seq, { preview: async () => data }, "new", request, ready);
+    resolveOld({ ...data, blocked: true });
+    await Promise.all([previous, outdated]);
+    expect(ready).toHaveBeenCalledTimes(1);
+    expect(ready).toHaveBeenCalledWith(expect.objectContaining({ topicId: "new", data, syncLivePreview: true }));
+    await expect(requestManualPreview(seq, failed, "new", request, ready)).rejects.toThrow("参考已过期");
+  });
+
+  it.each([
+    { intent: "discuss", unstuck: true },
+    { intent: "discuss", audition: true },
+    { intent: "draft", raceVariant: "action" },
+    { intent: "revise", microPolish: true },
+    { intent: "review", reviewMode: "blind", readerJury: true },
+  ] as const)("特殊任务 %j 刷新参考、改辅助或选段后仍不写回主摘要", async (mode) => {
+    const seq = { current: 0 };
+    const client = { preview: async () => data };
+    const task = makeTask({ ...mode, target: chapterTarget });
+    const span = exactSpan("门开了。", 0, 4);
+    const segment = { ...task, target: { ...chapterTarget, span }, raceVariant: undefined };
+    const sync: boolean[] = [];
+    for (const next of [task, { ...task, omitted: ["m1"] }, { ...task, lenses: [] }, segment]) {
+      await requestManualPreview(seq, client, null, { task: next, syncLivePreview: sync.at(-1) ?? true },
+        (result) => { sync.push(result.syncLivePreview); });
+    }
+    expect(sync).toEqual([false, false, false, false]);
+  });
+
+  it.each(["action", "subtext"] as const)("赛马 %s 即使与首章零材料摘要完全相同也要确认", (raceVariant) => {
+    const task = makeTask({ raceVariant, expectedRevision: 0 });
+    expect(evaluateSendReadiness({
+      showOnly: false, firstGuideActive: false, topicId: null, freshTask: task, freshPreview: data,
+      activeOmitted: [], summary: { topicId: null, task, data, omitted: [], removed: [], checkedKeys: [] },
+    })).toEqual({ kind: "review", reason: "race-dual-send" });
+  });
+
+  it("无章尾句时，上章状态原句仍能衔接，其他章的证据不能代替", () => {
+    const task = makeTask({ continuation: true, target: appendNextTarget });
+    const evidence: StudioMaterial = {
+      key: "state-evidence:1", label: "《封仓夜》前文状态", text: "铁牌已交还。", removable: true,
+      source: { chapter: "ch_1", fileHashHex: "h1", quote: "铁牌已交还。", prefix: "", suffix: "" },
+    };
+    expect(isEmptyContinuationPreview(task, { materials: [evidence], notices: [] })).toBe(false);
+    const other = { ...evidence, source: { ...evidence.source!, chapter: "ch_0" } };
+    expect(isEmptyContinuationPreview(task, { materials: [other], notices: [] })).toBe(true);
+  });
+});
+
+describe("从运行条重返赛马", () => {
+  const race = { topicId: "topic", ticket: 1, actionId: "A", subtextId: "B" };
+
+  it("先回到第一路再登记第二路，保留回切序号，第一路提前结束也要等第二路", () => {
+    const pending = { topicId: "topic", ticket: 1, actionId: "A" };
+    const follow = new Map<string, number | "race">([["A", "race"]]);
+    const resumed = followTopicOpening(follow, pending, {
+      topicId: "topic", ticket: 3, focusRunId: "A", followId: "A",
+    });
+    expect(resumed).toEqual({ ...pending, ticket: 3 });
+    expect(follow.get("A")).toBe("race");
+    follow.delete("A");
+    expect(canJoinDraftRace(resumed!, [])).toBe(false);
+
+    const registered = registerRaceSubtext(resumed, "A", "B");
+    expect(registered).toEqual({ ...race, ticket: 3 });
+    expect(canJoinDraftRace(registered!, [{ runId: "B" }])).toBe(false);
+    expect(canJoinDraftRace(registered!, [{ runId: "A" }])).toBe(false);
+    expect(canJoinDraftRace(registered!, [])).toBe(true);
+  });
+
+  it("迟到的第二路不能复活已撤销的赛马，也不能挂到另一组", () => {
+    expect(registerRaceSubtext(null, "A", "B")).toBeNull();
+    expect(registerRaceSubtext({ ...race, actionId: "C", subtextId: undefined }, "A", "B")).toBeNull();
+  });
+
+  it.each(["A", "B"])("跨主题点 %s，取消该路再点另一路，终态仍按整组汇合", (leg) => {
+    const follow = new Map<string, number | "race">([["A", "race"], ["B", "race"]]);
+    const resumed = followTopicOpening(follow, race, { topicId: "topic", ticket: 3, focusRunId: leg, followId: leg });
+    expect(resumed).toEqual({ ...race, ticket: 3 });
+    // 取消事件只更新进度，不能按单路终态把停止消息写入顶部错误。
+    expect(follow.get(leg)).toBe("race");
+    follow.delete(leg);
+    const other = leg === "A" ? "B" : "A";
+    const again = followTopicOpening(follow, resumed, { topicId: "topic", ticket: 4, focusRunId: other, followId: other });
+    expect(again).toEqual({ ...race, ticket: 4 });
+    expect([...follow]).toEqual([[other, "race"]]);
+  });
+
+  it("查看已结束的单路或别的运行不接管赛马，直接打开主题仍能等双路汇合", () => {
+    const follow = new Map<string, number | "race">([["B", "race"]]);
+    expect(followTopicOpening(follow, race, { topicId: "topic", ticket: 2, focusRunId: "A" })).toBeNull();
+    expect(followTopicOpening(follow, race, { topicId: "other", ticket: 3, focusRunId: "C", followId: "C" })).toBeNull();
+    expect(follow.get("C")).toBe(3);
+    expect(followTopicOpening(follow, race, { topicId: "topic", ticket: 4, followId: "B" })).toEqual({ ...race, ticket: 4 });
+    expect(follow.get("B")).toBe("race");
+  });
+});
+
+describe("文笔体检与返修定位的私密批注边界", () => {
+  it("套话的邻文止于两侧批注，原稿坐标仍可精确定位", () => {
+    const body = "\t%% 私密批注\r\n窗外，夜色如墨。\r\n  %% 另一条批注";
+    const issues = analyzeProseQuality(body);
+    expect(issues).toHaveLength(1);
+    const { span } = issues[0]!;
+    expect(span).toMatchObject({ prefix: "窗外，", quote: "夜色如墨", suffix: "。\r\n" });
+    const from = body.indexOf("夜色如墨");
+    expect(locateSpan(body, span, true)).toEqual({ from, to: from + span.quote.length });
+  });
+
+  it.each(["", "\n"])("仅靠不同批注才能区分的重句不列入体检结果（末尾 %j）", (ending) => {
+    expect(analyzeProseQuality("%% 甲场\n夜色如墨。\n%% 乙场\n夜色如墨。" + ending)).toEqual([]);
+  });
+
+  it("PassagePicker 的段落和相邻预览均不显示私密批注", () => {
+    const candidate: StudioCandidate = {
+      ref: { id: "cand-1", version: 1 }, title: "封仓夜", target: appendFirstTarget,
+      text: "灯灭了。\n  %% 私密批注\n门开了。", replacement: null,
+      parents: [], decisions: [], runId: "run-1", scene: {}, at: 1,
+    };
+    const html = renderToStaticMarkup(createElement(PassagePicker, { candidate, onPick: vi.fn() }));
+    expect(html).toContain("<mark>灯灭了。</mark>");
+    expect(html).toContain("<mark>门开了。</mark>");
+    expect(html).not.toContain("%%");
+    expect(html).not.toContain("私密批注");
+  });
+});
+
+describe("P1-R3-01 正式稿审稿原句的 CM6 事务追踪", () => {
+  const body = "%% 甲\n灯灭了。\n%% 乙";
+  const span = { from: 5, to: 9, quote: "灯灭了。", prefix: "", suffix: "\n" };
+  const anchor = { opinionId: "op-1", fileHashHex: "sha1", span, text: "这里的光源是什么？" };
+  const options = { opinionId: anchor.opinionId, fileHashHex: anchor.fileHashHex, exact: true };
+  const saved = { sha: "sha1", unsaved: false };
+  const editing = { sha: "sha1", unsaved: true };
+  const other = { sha: "sha2", unsaved: false };
+  const invalid = "正式稿已变化，无法确认这条意见的原句位置。";
+
+  function sync(state: EditorState, version: typeof saved, anchors: readonly ChapterCritiqueAnchor[]) {
+    return state.update({ effects: setCritiqueAnchorsEffect.of({ ...version, anchors }) }).state;
+  }
+
+  function open(doc = body, version = saved) {
+    return sync(EditorState.create({ doc, extensions: [critiqueAnchorField] }), version, [anchor]);
+  }
+
+  function decorations(state: EditorState) {
+    const marks: { from: number; to: number; opinionId: string }[] = [];
+    for (const set of state.facet(EditorView.decorations)) {
+      if (typeof set === "function") throw new Error("审稿装饰必须能直接从 EditorState 读取");
+      set.between(0, state.doc.length, (from, to, mark) => {
+        expect(mark.spec.class).toBe("cm-critique-span");
+        marks.push({ from, to, opinionId: mark.spec.attributes["data-opinion-id"] });
+      });
+    }
+    return marks;
+  }
+
+  function expectAnchor(state: EditorState, range: { from: number; to: number } | null, version = editing) {
+    expect(state.field(critiqueAnchorField).tracked.get(anchor.opinionId)?.range).toEqual(range);
+    expect(decorations(state)).toEqual(range ? [{ ...range, opinionId: anchor.opinionId }] : []);
+    expect(resolveChapterSpan(state, span, version, options)).toEqual(range ?? invalid);
+  }
+
+  it("句尾插入带相同换行邻文的重句，波浪线与定位仍指向第一句", () => {
+    const initial = open();
+    expectAnchor(initial, { from: 5, to: 9 }, saved);
+    const state = initial.update({ changes: { from: 9, insert: "她重新点亮灯。风又吹来，灯灭了。" } }).state;
+    expect(state.sliceDoc(21, 25)).toBe(span.quote);
+    expectAnchor(state, { from: 5, to: 9 });
+    const removed = state.update({ changes: { from: 5, to: 9 } }).state;
+    expectAnchor(removed, null);
+    const restored = removed.update({ changes: { from: 5, to: 21, insert: span.quote } }).state;
+    expect(restored.doc.toString()).toBe(body);
+    expectAnchor(sync(restored, saved, [{ ...anchor, span: { ...span }, text: "意见更新" }]), null, saved);
+  });
+
+  it("句尾插入私密重句，删除原句后禁止改指批注", () => {
+    const state = open().update({ changes: { from: 9, insert: "她重新点亮灯。\n%% 第二次灯灭了。" } }).state;
+    expect(state.sliceDoc(23, 27)).toBe(span.quote);
+    expectAnchor(state, { from: 5, to: 9 });
+    expectAnchor(state.update({ changes: { from: 5, to: 9 } }).state, null);
+  });
+
+  it("跨版重开或未保存时新增意见，即使原坐标仍精确匹配也不建立映射", () => {
+    expectAnchor(open(body + "（已改）", other), null, other);
+    expectAnchor(open(body, editing), null);
+  });
+
+  it("句首加上 %% 使整行成为批注，立即撤掉装饰并拒绝跳转", () => {
+    const state = open().update({ changes: { from: 5, insert: "%% " } }).state;
+    expectAnchor(state, null);
+  });
+
+  it("前文插入后跟随原句位移，保存、切主题和刷新意见保留事务链", () => {
+    const state = open().update({ changes: { from: 0, insert: "夜深了。\n" } }).state;
+    expectAnchor(state, { from: 10, to: 14 });
+    const hidden = sync(state, editing, []);
+    expect(decorations(hidden)).toEqual([]);
+    const moved = hidden.update({ changes: { from: 10, insert: "忽然，" } }).state;
+    const refreshed = sync(moved, other, [{ ...anchor, span: { ...span }, text: "修改后的意见" }]);
+    expectAnchor(refreshed, { from: 13, to: 17 }, other);
+  });
+
+  it("句内编辑失效，同 ID 更换基版或原句时重新校验身份", () => {
+    const state = open().update({ changes: { from: 6, insert: "又" } }).state;
+    expectAnchor(state, null);
+    const next = { ...anchor, fileHashHex: "sha2", span: { ...span, to: 10, quote: "灯又灭了。" } };
+    const refreshed = sync(state, other, [next]);
+    expect(resolveChapterSpan(refreshed, next.span, other, { ...options, fileHashHex: "sha2" })).toEqual({ from: 5, to: 10 });
+    expect(resolveChapterSpan(refreshed, span, other, options)).toBe(invalid);
+  });
+
+  it("无映射的来源核对保存版本，普通引文按邻文定位，意见还须核对坐标", () => {
+    const state = EditorState.create({ doc: body, extensions: [critiqueAnchorField] });
+    const material = { ...span, from: 0, to: 4 };
+    expect(resolveChapterSpan(state, material, saved, { fileHashHex: "sha1" })).toEqual({ from: 5, to: 9 });
+    expect(resolveChapterSpan(state, span, saved, options)).toEqual({ from: 5, to: 9 });
+    expect(resolveChapterSpan(state, material, saved, options)).toBeNull();
+    for (const version of [editing, other]) {
+      expect(resolveChapterSpan(state, span, version, options)).toBe("正式稿已变化，无法确认原句位置。");
+    }
+  });
+
+  it("同版精确坐标、无哈希旧锚点和普通选区回跳都不能命中缩进批注", () => {
+    const doc = " \t%% 灯灭了。\n";
+    expectAnchor(open(doc), null, saved);
+    const state = sync(open(doc), saved, [{ ...anchor, fileHashHex: undefined }]);
+    expect(decorations(state)).toEqual([]);
+    expect(resolveChapterSpan(state, span, saved)).toBeNull();
+    expect(resolveChapterSpan(state, span, saved, { fileHashHex: "sha1", exact: true })).toBeNull();
+  });
+
+  it("跨行选区和全文检索的独立跳转入口也排除批注", () => {
+    const doc = "夜深了。\n%% 甲。灯灭了。\n天亮了。";
+    const state = EditorState.create({ doc, extensions: [critiqueAnchorField] });
+    const across = { from: 0, to: doc.length, quote: doc, prefix: "", suffix: "" };
+    expect(resolveChapterSpan(state, across, saved)).toBeNull();
+    expect(quoteRange(doc, {
+      chapterId: "ch_1", chapterTitle: "夜", fileHashHex: "sha1", fromU16: 10, toU16: 14,
+      quote: span.quote, prefix: "", suffix: "\n", needsContext: false,
+    })).toBe("原句与私密批注重叠，无法跳转。");
+  });
+});
+
+describe("P1-R4-01 裁剪邻文后的选区采纳", () => {
+  const body = "%% 甲\n灯灭了。\n%% 乙";
+  const span = { from: 5, to: 9, quote: "灯灭了。", prefix: "", suffix: "\n" };
+  const repeated = { insert: "她重新点亮灯。风又吹来，灯灭了。", from: 21, to: 25 };
+  const privateRepeat = { insert: "她重新点亮灯。\n%% 第二次灯灭了。", from: 23, to: 27 };
+
+  function chapter(text: string) {
+    const parsed = parseChapterMarkdown(Buffer.from(`---\nid: ch_1\norder: 1\ntitle: 封仓夜\n---\n${text}`));
+    if (!parsed.valid) throw new Error(parsed.message);
+    return { ...parsed, kind: "chapter" as const, checkoutToken: "none" };
+  }
+
+  const original = chapter(body);
+  const target: OfficialTarget = { ...chapterTarget, fileHashHex: original.fileHashHex, checkoutToken: original.checkoutToken, span };
+
+  function edited(insert: string) {
+    const state = EditorState.create({ doc: body }).update({ changes: { from: span.to, insert } }).state;
+    return chapter(state.doc.toString());
+  }
+
+  // 保存请求与当前磁盘稿一致，候选保留返修时的基线，避免被外层会话检查提前拦截。
+  function attempt(disk: typeof original, from: number, to: number, options: {
+    origin?: OfficialTarget; opinionId?: string; linkSpan?: ExactSpan | null; replacement?: string;
+  } = {}) {
+    const origin = options.origin ?? target;
+    const replacement = options.replacement ?? "火熄了。";
+    const task = makeTask({ intent: "revise", target: origin, opinionId: options.opinionId, instruction: "改写灯灭这句" });
+    const ref = { id: "cand-1", version: 1 };
+    const run = makeRun({ task, result: ref });
+    const candidate: StudioCandidate = {
+      ref, title: origin.title, target: origin, text: replacement, replacement,
+      parents: [], decisions: [], runId: run.id, scene: {}, at: run.at,
+    };
+    const commit = vi.fn();
+    const session = {
+      repo: { mountId: "mount-1", list: () => ({}), read: () => disk },
+      store: { current: { attempts: [] }, commit },
+      storedTopic: () => ({ id: task.topicId, runs: [run] }),
+      candidate: () => candidate,
+    } as unknown as StudioSession;
+    const intended = { ...target, fileHashHex: disk.fileHashHex, editSeq: 2,
+      span: options.linkSpan === undefined ? exactSpan(disk.body, from, to) : options.linkSpan };
+    const snapshot = chapter(disk.body.slice(0, from) + replacement + disk.body.slice(to));
+    const params = {
+      mountId: session.repo.mountId, chapterId: disk.id, saveId: "save-1", editSessionId: intended.editSessionId,
+      editSeq: intended.editSeq + 1, expectedFileHash: disk.fileHashHex, expectedCheckoutToken: disk.checkoutToken,
+      target: { rawText: snapshot.rawText, hasBom: snapshot.hasBom },
+    };
+    const adoption = { kind: "save", topicId: task.topicId, candidate: candidate.ref, target: intended };
+    return { prepare: () => prepareAdoption(session, { method: "save", params, adoption }), commit, snapshot };
+  }
+
+  function expectRejected({ prepare, commit }: ReturnType<typeof attempt>) {
+    expect(prepare).toThrow(expect.objectContaining({ code: "ADOPTION_NEEDS_REVIEW" }));
+    expect(commit).not.toHaveBeenCalled();
+  }
+
+  for (const [label, opinionId] of [["选区返修", undefined], ["按意见返修", "op-1"]] as const) {
+    it.each([repeated, privateRepeat])(`${label}跨版本不得改写重句 [$from, $to)`, ({ insert, from, to }) => {
+      const disk = edited(insert);
+      expect(disk.fileHashHex).not.toBe(target.fileHashHex);
+      expect(disk.body.slice(span.from, span.to)).toBe(span.quote);
+      expect(locateSpan(disk.body, span, false)).toEqual({ from, to });
+      expect(resolveAdoptionSpan(disk.body, span, false)).toBeNull();
+      expect(resolveAdoptionSpan(disk.body, span, true)).toBeNull();
+      expectRejected(attempt(disk, from, to, { opinionId }));
+    });
+  }
+
+  it("跨版本即使原坐标与邻文仍然匹配也要求重选", () => {
+    const disk = chapter(body + "。");
+    expect(locateSpan(disk.body, span, true)).toEqual({ from: 5, to: 9 });
+    expect(resolveAdoptionSpan(disk.body, span, false)).toBeNull();
+    expectRejected(attempt(disk, 5, 9));
+  });
+
+  it("同哈希伪造候选选区指向批注，省略采纳链接选区也不能写入", () => {
+    const disk = edited(privateRepeat.insert);
+    const forged = { ...span, from: 23, to: 27 };
+    expect(locateSpan(disk.body, forged, true)).toEqual({ from: 23, to: 27 });
+    expect(resolveAdoptionSpan(disk.body, forged, true)).toBeNull();
+    const origin = { ...target, fileHashHex: disk.fileHashHex, span: forged };
+    expectRejected(attempt(disk, 23, 27, { origin, linkSpan: null }));
+  });
+
+  it("候选与保存快照合法，单独伪造采纳链接选区指向批注也拒绝", () => {
+    expectRejected(attempt(original, 5, 9, { linkSpan: exactSpan(body, 3, 4) }));
+  });
+
+  it("同版仅替换原句，保留前后两行私密批注", () => {
+    expect(resolveAdoptionSpan(body, span, true)).toEqual({ from: 5, to: 9 });
+    const { prepare, commit, snapshot } = attempt(original, 5, 9);
+    expect(snapshot.body).toBe("%% 甲\n火熄了。\n%% 乙");
+    expect(prepare()).toBe("save-1");
+    expect(commit).toHaveBeenCalledWith(expect.objectContaining({
+      attempts: [expect.objectContaining({ saveId: "save-1", targetHashHex: snapshot.fileHashHex })],
+    }));
+  });
+
+  it.each([
+    { text: "灯灭了。\n%% 红伞是暗号", from: 0, to: 5, replacement: "灯熄了。", expected: null },
+    { text: "灯灭了。\n%% 红伞是暗号", from: 0, to: 5, replacement: "灯熄了。\n", expected: "灯熄了。\n%% 红伞是暗号" },
+    { text: "%% 红伞是暗号\n灯灭了。", from: 9, to: 13, replacement: "灯火熄了。", expected: "%% 红伞是暗号\n灯火熄了。" },
+    { text: "%% 红伞是暗号", from: 8, to: 8, replacement: "灯熄了。", expected: null },
+    { text: "%% 红伞是暗号\n", from: 9, to: 9, replacement: "灯熄了。", expected: "%% 红伞是暗号\n灯熄了。" },
+  ])("P0-04：局部采纳 [$from, $to) 替换为「$replacement」须保全相邻私密行", ({ text, from, to, replacement, expected }) => {
+    expect(preservesPrivateNoteLines(text, { from, to }, replacement)).toBe(expected !== null);
+    expect(rendererPreservesPrivateNoteLines(text, { from, to }, replacement)).toBe(expected !== null);
+    const disk = chapter(text);
+    const origin = { ...target, fileHashHex: disk.fileHashHex,
+      ...(from === to ? { span: null, cursor: from } : { span: exactSpan(text, from, to) }) };
+    const { prepare, commit, snapshot } = attempt(disk, from, to, { origin, replacement, linkSpan: origin.span });
+    if (expected === null) {
+      expect(prepare).toThrow(expect.objectContaining({ code: "ADOPTION_NEEDS_REVIEW",
+        message: "替换结果破坏了相邻私密批注的行首边界，请调整选区或保留换行。" }));
+      expect(commit).not.toHaveBeenCalled();
+    } else {
+      expect(prepare()).toBe("save-1");
+      expect(snapshot.body).toBe(expected);
+      expect(commit).toHaveBeenCalledOnce();
+    }
+  });
+});
+
+it.each([
+  { replacement: "灯熄了。", expected: null },
+  { replacement: "灯熄了。\n", expected: "灯熄了。\n%% 红伞是暗号" },
+])("P1-02：候选稿局部返修 [0, 5) 为「$replacement」须保全相邻私密行", async ({ replacement, expected }) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zhibi-candidate-revise-"));
+  try {
+    const book = path.join(dir, "book");
+    writeChapters(book, []);
+    const index: BookIndex = { async find() { throw new Error("无卡书不应查实体"); }, close() {}, refresh() {} };
+    const profile: BoundProfile = { id: "mock", kind: "compatible", model: "local-test", baseUrl: "https://example.test",
+      apiKey: "mock", contextWindow: 32_000, maxOutputTokens: 4_096 };
+    const session = new StudioSession(mountV1Book(book), index, "book_studio", path.join(dir, "studio"), async () => profile, () => {});
+    const topic = session.editTopic({ kind: "create", title: "返修灯灭这句" });
+    const target = { ...appendFirstTarget, volumeId: "v_river", volumeTitle: "江岸" };
+    const ref = { id: "cand-1", version: 1 };
+    const draft = makeRun({ task: makeTask({ topicId: topic.id, target, profileId: profile.id }), result: ref });
+    const parent: StudioCandidate = { ref, title: target.title, target, text: "灯灭了。\n%% 红伞是暗号",
+      replacement: null, parents: [], decisions: [], runId: draft.id, scene: {}, at: draft.at };
+    session.store.updateTopic({ ...topic, runs: [draft], candidates: [parent] });
+
+    vi.mocked(stream).mockImplementationOnce(async function* (_request, _profile, _signal, options): AsyncGenerator<CloudEvent> {
+      options?.beforeSend?.();
+      yield { type: "delta", text: replacement };
+      yield { type: "round", reason: "stop", calls: [], usage: null };
+    });
+    const task: StudioTaskInput = { intent: "revise", target, candidate: ref, span: exactSpan(parent.text, 0, 5),
+      expectedRevision: topic.revision, instruction: "改写灯灭这句", profileId: profile.id, decisions: [] };
+    const preview = await session.preview(topic.id, task);
+    const { runId, start } = await session.prepareRun(topic.id, { ...task, reviewedMaterials: preview.materials.map((item) => item.key) });
+    start();
+    await vi.waitFor(() => expect(session.hasActiveRun).toBe(false));
+    const saved = session.storedTopic(topic.id);
+    const run = saved.runs.find((item) => item.id === runId);
+    if (expected === null) {
+      expect(run).toMatchObject({ state: "failed", result: null,
+        message: "替换结果破坏了相邻私密批注的行首边界，请调整选区或保留换行。" });
+      expect(saved.candidates).toEqual([parent]);
+    } else {
+      const child = { id: ref.id, version: 2 };
+      expect(run).toMatchObject({ state: "completed", result: child });
+      expect(saved.candidates).toMatchObject([parent, { ref: child, parents: [ref], text: expected }]);
+    }
+  } finally {
+    vi.mocked(stream).mockReset();
+    fs.rmSync(dir, { recursive: true });
+  }
+});
 
 describe("StudioProgress 用量契约（区分未知 null 与合法 0）", () => {
   it("缺失用量（null/undefined）显式返回用量未知，绝不写成 0", () => {

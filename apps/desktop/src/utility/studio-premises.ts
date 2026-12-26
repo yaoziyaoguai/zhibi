@@ -43,7 +43,7 @@ function standaloneQuantity(clause: string, offset: number, amount: string) {
   return !(asking && output);
 }
 
-const QUANTITY_PATTERN = /[零一二三四五六七八九十百千万两\d]+(?:年|月|天|日|时|小时|分钟|秒|封|次|个|人|里|公里|光年|点(?:半|[零一二三四五六七八九十\d]+分)?)/gu;
+const QUANTITY_PATTERN = /\b(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?\b|(?:\d+(?:\.\d+)?[百千万亿]?|[零一二三四五六七八九十百千万两]+)[ \t]*(?:年|月|天|日|时|小时|分钟|秒|封|次|个|人|里|公里|光秒|光分|光时|光年|点(?:半|[零一二三四五六七八九十\d]+分)?)/gu;
 
 /** 保留关联讨论的原始快照，供本次删改后逐项检查场景、决定和历史。 */
 export function withdrawnParts(before: readonly AuthorPremise[], after: readonly AuthorPremise[]): string[] {

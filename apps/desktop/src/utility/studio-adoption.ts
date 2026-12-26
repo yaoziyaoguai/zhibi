@@ -1,6 +1,7 @@
 import { BookSaveError, parseChapterMarkdown, validateBookCreateChapterRequest, validateBookSaveRequest,
   type WorkspacePortResponse } from "@zhibi/book";
-import { adoptionCreationId, locateSpan, sameCandidate, type AdoptionLink, type StudioCandidate } from "../shared/studio-contract.js";
+import { privateNoteRanges } from "@zhibi/narrative";
+import { adoptionCreationId, locateSpan, sameCandidate, type AdoptionLink, type ExactSpan, type StudioCandidate } from "../shared/studio-contract.js";
 import { adoptionLink, StudioError } from "./studio-input.js";
 import { chapterDocument, checkAppend } from "./studio-materials.js";
 import type { StudioSession } from "./studio-session.js";
@@ -33,16 +34,51 @@ function checkCreatedBeforeReplay(session: StudioSession, saveId: string): boole
   }
 }
 
+export function resolveAdoptionSpan(body: string, span: ExactSpan, sameFile: boolean): { readonly from: number; readonly to: number } | null {
+  // 私密批注会裁掉邻文，跨版本唯一匹配的也可能是另一处重句。
+  if (!sameFile) return null;
+  const range = locateSpan(body, span, true);
+  if (range === null || privateNoteRanges(body).some((note) => note.fromU16 < range.to && range.from < note.toU16)) return null;
+  return range;
+}
+
+export function preservesPrivateNoteLines(before: string, range: { readonly from: number; readonly to: number }, replacement: string): boolean {
+  const notes = privateNoteRanges(before);
+  if (!notes.length) return true;
+  const after = before.slice(0, range.from) + replacement + before.slice(range.to);
+  const delta = replacement.length - (range.to - range.from);
+  const lines = new Map(privateNoteRanges(after).map(({ fromU16, toU16 }) =>
+    [fromU16, after.slice(fromU16, toU16).replace(/(?:\r\n|[\r\n\u2028\u2029])$/u, "")]));
+  return notes.every(({ fromU16, toU16 }) => {
+    if (fromU16 < range.to && range.from < toU16) return false;
+    // 两端一起平移，光标在批注换行之后插入时，前一行的终点不动。
+    const shift = fromU16 >= range.to ? delta : 0;
+    const nextFrom = fromU16 + shift;
+    const nextTo = toU16 + shift;
+    const original = before.slice(fromU16, toU16);
+    const atLineStart = nextFrom === 0 || (/[\r\n\u2028\u2029]/u.test(after[nextFrom - 1]!) &&
+      !(after[nextFrom - 1] === "\r" && after[nextFrom] === "\n"));
+    return atLineStart && after.slice(nextFrom, nextTo) === original &&
+      lines.get(nextFrom) === original.replace(/(?:\r\n|[\r\n\u2028\u2029])$/u, "");
+  });
+}
+
 function adoptedBody(candidate: StudioCandidate, body: string, sameFile: boolean): string {
   if (candidate.target.kind === "append" || candidate.replacement === null) return candidate.text;
+  let range: { readonly from: number; readonly to: number } | null;
   if (candidate.target.span !== null) {
-    const range = locateSpan(body, candidate.target.span, sameFile);
-    if (range === null) return changed("原选区已变化或无法唯一定位，请重新比较。");
-    return body.slice(0, range.from) + candidate.replacement + body.slice(range.to);
+    if (!sameFile) return changed("原选区对应的正式稿基线已变化，请比较原文并重新圈选。");
+    range = resolveAdoptionSpan(body, candidate.target.span, sameFile);
+    if (range === null) return changed("原选区已变化、落入私密批注或无法唯一定位，请重新比较。");
+  } else {
+    const cursor = candidate.target.cursor;
+    if (!sameFile || cursor === undefined || cursor > body.length) return changed("正文光标周围已变化，请重新捕获续写位置。");
+    range = { from: cursor, to: cursor };
   }
-  const cursor = candidate.target.cursor;
-  if (!sameFile || cursor === undefined || cursor > body.length) return changed("正文光标周围已变化，请重新捕获续写位置。");
-  return body.slice(0, cursor) + candidate.replacement + body.slice(cursor);
+  if (!preservesPrivateNoteLines(body, range, candidate.replacement)) {
+    return changed("替换结果破坏了相邻私密批注的行首边界，请调整选区或保留换行。");
+  }
+  return body.slice(0, range.from) + candidate.replacement + body.slice(range.to);
 }
 
 /** 采纳元数据只停留在桌面层，书仓接到的是原有写入参数。 */
@@ -98,6 +134,9 @@ export function prepareAdoption(session: StudioSession, frame: Record<string, un
   }
   if (parsed.body !== adoptedBody(candidate, disk.body, target.kind === "chapter" && target.fileHashHex === disk.fileHashHex)) {
     return changed("保存快照含有采纳范围外的变化。请核对 CM6 中的实际稿件。");
+  }
+  if (intended.span !== null && resolveAdoptionSpan(disk.body, intended.span, true) === null) {
+    return changed("采纳选区已变化、落入私密批注或无法唯一定位，请重新比较。");
   }
   remember(session, { kind: "save", topicId: topic.id, candidate: candidate.ref, saveId: request.saveId, mountId: request.mountId,
     chapterId: request.chapterId, editSessionId: intended.editSessionId, editSeq: request.editSeq, targetHashHex: parsed.fileHashHex });

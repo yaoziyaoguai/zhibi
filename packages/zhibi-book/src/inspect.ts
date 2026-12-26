@@ -323,9 +323,12 @@ export function inspectBookDirectory(bookDir: string): DirectoryInspectionResult
       continue;
     }
     const issue = parsed.ok ? { field: `${at}.id`, message: "伏笔 ID 不唯一。" } : parsed;
+    const { note } = item;
     diagnostics.push({
       code: "INVALID_FORESHADOW", field: issue.field, message: `${issue.field}：${issue.message}`,
       diagnosticPath: "outline.yaml", category: "outline", previewable: true,
+      ...(typeof note === "string" && note.trim().length > 0 ? { protectedNote: note } : {}),
+      ...(note !== undefined && typeof note !== "string" ? { hasUnextractableNote: true } : {}),
     });
   }
 

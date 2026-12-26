@@ -1,8 +1,10 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { InkIcon } from "./InkIcon.js";
 import { manuscriptCount } from "./chapter-editor-state.js";
+import { analyzeProseQuality, createProseSpanBuilder, publicProseLines } from "../shared/prose-quality.js";
 import {
-  exactSpan, sameCandidate, sameChapter, targetLabel, type CandidateRef, type ExactSpan, type StudioCandidate, type StudioMaterial,
+  exactSpan, locateSpan, sameCandidate, sameChapter, targetLabel, type CandidateRef, type ExactSpan, type StudioCandidate, type StudioMaterial,
+  type ProseIssue, type ProseIssueKind, type StudioUsage,
   type WritingTarget, repeatedOpening,
 } from "../shared/studio-contract.js";
 
@@ -217,17 +219,80 @@ function Reader({ candidate, label, text, active, editing, jump, position, onCha
     onBlur={(event) => { remember(event.currentTarget); if (editing) onBlur(); }} />;
 }
 
-interface Props {
+const issueLabels: Record<ProseIssueKind, string> = {
+  cliche_phrase: "AI 套话", structural_template: "句式雷同", action_repetition: "动作雷同",
+  explain_over_action: "解释过满", tail_moralizing: "章末说理",
+};
+
+interface QualityProps {
   readonly candidate: StudioCandidate;
+  readonly busy: boolean;
+  readonly onLocateIssue: (span: ExactSpan) => void;
+  readonly onPolishIssue: (issue: ProseIssue) => void;
+}
+
+function QualityBar({ candidate, busy, onLocateIssue, onPolishIssue }: QualityProps) {
+  const issues = useMemo(() => analyzeProseQuality(candidate.text, { keep: candidate.keep }), [candidate.text, candidate.keep]);
+  const [expanded, setExpanded] = useState(false);
+  if (!issues.length) return null;
+  const counts = new Map<ProseIssueKind, number>();
+  for (const issue of issues) counts.set(issue.kind, (counts.get(issue.kind) ?? 0) + 1);
+  const summary = [...counts].map(([kind, count]) => `${issueLabels[kind]} ${count}`).join(" · ");
+  return <section className="zstudio-quality" data-testid="studio-quality-bar" aria-label="本机文字检查">
+    <div className="zstudio-inline">
+      <button type="button" className="zstudio-link zstudio-quality-summary" aria-expanded={expanded}
+        title={summary} onClick={() => setExpanded(!expanded)}>
+        {expanded ? "▴" : "▾"} 发现 {issues.length} 处可打磨 · {summary}
+      </button>
+      <button type="button" className="zstudio-link" data-testid="studio-quality-polish-btn"
+        title="选中第一处并准备返修指令，确认后再发送" disabled={busy} onClick={() => {
+          const first = issues.find(({ span }) => locateSpan(candidate.text, span, true));
+          if (!first) return;
+          setExpanded(false);
+          onPolishIssue(first);
+        }}>微创去 AI 味</button>
+    </div>
+    {expanded && <div className="zstudio-quality-list">
+      {issues.map(({ id, kind, span, message, suggestion }) =>
+        <button key={id} type="button" className="zstudio-segment" disabled={busy} onClick={() => onLocateIssue(span)}>
+          <span>{issueLabels[kind]} · <mark>{span.quote}</mark></span>
+          {message}{suggestion}
+        </button>)}
+    </div>}
+  </section>;
+}
+
+function formatManuscriptUsage(usage: StudioUsage): { readonly label: string; readonly title: string } {
+  const reasoningTokens = (usage as StudioUsage & { readonly reasoningTokens?: number }).reasoningTokens;
+  const parts = [
+    `输入 ${usage.inputTokens.toLocaleString()}`,
+    `输出 ${usage.outputTokens.toLocaleString()}`,
+  ];
+  if (typeof reasoningTokens === "number" && reasoningTokens > 0) {
+    parts.push(`思考 ${reasoningTokens.toLocaleString()}`);
+  }
+  parts.push(`缓存命中 ${usage.cacheReadTokens.toLocaleString()}`);
+  if (usage.cacheWriteTokens > 0) {
+    parts.push(`缓存写入 ${usage.cacheWriteTokens.toLocaleString()}`);
+  }
+  return {
+    label: `共 ${usage.totalTokens.toLocaleString()} tokens`,
+    title: `本次用量 · ${parts.join(" · ")}`,
+  };
+}
+
+interface Props extends QualityProps {
   readonly materials: readonly StudioMaterial[];
+  readonly warnings?: readonly string[];
+  readonly usage?: StudioUsage | null;
   readonly versions: readonly StudioCandidate[];
   readonly compare: ComparePair | null;
   readonly compareOptions: readonly StudioCandidate[];
+  readonly raceNames?: ReadonlyMap<string, string>;
   readonly chapterId: string | null;
   readonly positions: Map<string, ReaderPosition>;
   readonly jump: ReaderJump | null;
   readonly edit: { readonly text: string; readonly saving: boolean } | null;
-  readonly busy: boolean;
   readonly adoptedChapter?: string;
   readonly onPick: (candidate: StudioCandidate, keepCompare?: boolean) => void;
   readonly onAssignCompare: (side: 0 | 1, candidate: StudioCandidate) => void;
@@ -246,7 +311,8 @@ interface Props {
   readonly onAdopt: () => void;
 }
 
-export function StudioManuscript({ candidate, materials, versions, compare, compareOptions, chapterId, positions, jump, edit, busy,
+export function StudioManuscript({ candidate, materials, warnings, usage, versions, compare, compareOptions, raceNames, chapterId, positions, jump, edit, busy,
+  onLocateIssue, onPolishIssue,
   adoptedChapter, onPick, onAssignCompare, onCompare, onMerge, onSwap, onContinueRevision, onDiscard, onEdit, onChange, onSave, onVariant, onReview, onRevise, onReadChapter, onAdopt }: Props) {
   const label = candidateLabel(candidate.ref, versions);
   const offChapter = candidate.target.kind === "chapter" && chapterId !== candidate.target.chapterId ? candidate.target.chapterId : null;
@@ -293,6 +359,7 @@ export function StudioManuscript({ candidate, materials, versions, compare, comp
   );
   const hasOtherTargets = targetSplit !== null;
   const adopt = adoptMeta(candidate);
+  const usageDisplay = usage != null ? formatManuscriptUsage(usage) : null;
 
   return <article className="zstudio-manuscript" data-testid="studio-result" data-compare={compare !== null} data-candidate-id={candidate.ref.id} data-version={candidate.ref.version}
     onClickCapture={(event) => {
@@ -308,6 +375,11 @@ export function StudioManuscript({ candidate, materials, versions, compare, comp
       <div className="zstudio-manuscript-eyebrow">
         <span className="zstudio-kicker">{compare === null ? "候选稿" : "赛马审稿"} · {label}{adoptedChapter !== undefined && " · 已有正式采纳记录"}</span>
         <small className="zstudio-count" data-testid="studio-count" title="不计空白，含标点">{length} 字符</small>
+        {usageDisplay !== null && (
+          <small className="zstudio-usage-badge" data-testid="studio-usage-badge" title={usageDisplay.title}>
+            {usageDisplay.label}
+          </small>
+        )}
         {candidate.target.kind === "chapter" && <button className="zstudio-link" type="button" data-testid="studio-return-target"
           onClick={() => { if (candidate.target.kind === "chapter") onReadChapter(candidate.target.chapterId); }}>{targetLabel(candidate.target)} · 看正式原稿</button>}
         {candidate.target.kind === "append" && <p>{targetLabel(candidate.target)}</p>}
@@ -316,6 +388,7 @@ export function StudioManuscript({ candidate, materials, versions, compare, comp
         {candidate.keep && <small className="zstudio-picked" title={candidate.keep}>已核对 · {candidate.keep}</small>}
       </div>
       <h2 title={candidate.title}>{candidate.title}</h2>
+      {warnings && warnings.length > 0 && <p className="zstudio-muted" role="status" data-testid="studio-polish-warnings">{warnings.join(" ")}</p>}
     </header>
     <div className="zstudio-versionbar" ref={versionBar} role="group" aria-label="按稿版浏览">
       {versions.map((version, index) => {
@@ -375,7 +448,12 @@ export function StudioManuscript({ candidate, materials, versions, compare, comp
               if (next !== undefined) onAssignCompare(index === 0 ? 0 : 1, next);
             }}>
             {compareOptions.filter((item) => !sameCandidate(item.ref, compare[index === 0 ? 1 : 0].ref))
-              .map((item) => <option key={candidateKey(item.ref)} value={candidateKey(item.ref)}>{candidateLabel(item.ref, versions)} · {item.title}</option>)}
+              .map((item) => {
+                const name = raceNames?.get(item.runId);
+                return <option key={candidateKey(item.ref)} value={candidateKey(item.ref)}>
+                  {name && `${name} · `}{candidateLabel(item.ref, versions)} · {item.title}
+                </option>;
+              })}
           </select>
           {index === 0 ? <button className="zstudio-link zstudio-compare-action" type="button" data-testid="studio-swap"
             disabled={toolbarDisabled} onClick={onSwap}>交换 A/B</button> :
@@ -412,6 +490,8 @@ export function StudioManuscript({ candidate, materials, versions, compare, comp
         </div>;
       })}
     </div>
+    {edit === null && <QualityBar key={key} candidate={candidate} busy={busy}
+      onLocateIssue={onLocateIssue} onPolishIssue={onPolishIssue} />}
     {original !== null && insert !== null && <details className="zstudio-change" data-testid="studio-diff" open>
       <summary>看选区前后</summary>
       <div className="zstudio-change-lines">
@@ -429,18 +509,34 @@ export function StudioManuscript({ candidate, materials, versions, compare, comp
   </article>;
 }
 
-export function PassagePicker({ candidate, onPick }: { candidate: StudioCandidate; onPick: (span: ExactSpan) => void }) {
-  const [query, setQuery] = useState("");
-  const hits: ExactSpan[] = [];
-  for (const match of candidate.text.matchAll(/[^\n]+/gu)) {
+export function findPassages(text: string, query: string): readonly ExactSpan[] {
+  const proseSpan = createProseSpanBuilder(text);
+  // 同一组公开邻文出现多次就无法唯一定位，先排除再做全文查找。
+  const unique = new Map<string, ExactSpan | null>();
+  function collect(from: number, length: number) {
+    const span = proseSpan(from, from + length);
+    if (!span) return;
+    const key = span.prefix + "\0" + span.quote + "\0" + span.suffix;
+    unique.set(key, unique.has(key) ? null : span);
+  }
+  for (const match of publicProseLines(text)) {
     const paragraph = match[0];
-    if (query === "") hits.push(exactSpan(candidate.text, match.index, match.index + paragraph.length));
+    if (query === "") collect(match.index, paragraph.length);
     else for (let i = paragraph.indexOf(query); i !== -1; i = paragraph.indexOf(query, i + 1)) {
-      hits.push(exactSpan(candidate.text, match.index + i, match.index + i + query.length));
-      if (hits.length >= 100) break;
+      collect(match.index + i, query.length);
     }
+  }
+  const hits: ExactSpan[] = [];
+  for (const span of unique.values()) {
+    if (span && locateSpan(text, span, true)) hits.push(span);
     if (hits.length >= 100) break;
   }
+  return hits;
+}
+
+export function PassagePicker({ candidate, onPick }: { candidate: StudioCandidate; onPick: (span: ExactSpan) => void }) {
+  const [query, setQuery] = useState("");
+  const hits = useMemo(() => findPassages(candidate.text, query), [candidate.text, query]);
   return <div className="zstudio-field">
     <label>点一段，或输入要改的原句<input data-testid="studio-find-passage" value={query}
       onChange={(event) => setQuery(event.target.value)} /></label>

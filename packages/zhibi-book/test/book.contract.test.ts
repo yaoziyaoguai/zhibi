@@ -747,6 +747,41 @@ describe("@zhibi/book v1 文件仓契约", () => {
     expect(resolveBookQuote("á", { quote: "á" })).toBeNull();
   });
 
+  it("P0-R4-04 超长或重复 ID 的伏笔从有效列表移除，诊断保留私密备注与不可提取标记", () => {
+    const bookDir = makeTempRoot();
+    const plantedAt = { chapter: "ch_1", edge: "start" };
+    const valid = { id: "x".repeat(160_000), note: "合法伏笔", plantedAt };
+    fs.writeFileSync(path.join(bookDir, "outline.yaml"), JSON.stringify({
+      format: "zhibi-book", formatVersion: 1, id: "book_1", title: "茶寮", volumes: [{ id: "v_1", title: "卷" }],
+      foreshadows: [
+        valid,
+        { id: valid.id + "x", note: "红伞是暗号", plantedAt },
+        { id: "object", note: { text: "青灯是陷阱" }, plantedAt },
+        { id: "array", note: ["暗道在桥下"], plantedAt },
+        { id: "duplicate", note: "  私密原文  ", plantedAt },
+        { id: "duplicate", note: "另一条备注", plantedAt },
+        { id: "blank", note: "  ", plantedAt },
+        { id: "missing", plantedAt },
+      ],
+    }));
+    const result = inspectBookDirectory(bookDir);
+    if (result.kind !== "v1") throw new Error(result.diagnostic.detail);
+    expect(result.book.foreshadows).toEqual([valid]);
+    expect(result.diagnostics).toMatchObject([
+      { code: "INVALID_FORESHADOW", field: "foreshadows[1].id", protectedNote: "红伞是暗号" },
+      { code: "INVALID_FORESHADOW", field: "foreshadows[2].note", hasUnextractableNote: true },
+      { code: "INVALID_FORESHADOW", field: "foreshadows[3].note", hasUnextractableNote: true },
+      { code: "INVALID_FORESHADOW", field: "foreshadows[4].id", protectedNote: "  私密原文  " },
+      { code: "INVALID_FORESHADOW", field: "foreshadows[5].id", protectedNote: "另一条备注" },
+      { code: "INVALID_FORESHADOW", field: "foreshadows[6].note" },
+      { code: "INVALID_FORESHADOW", field: "foreshadows[7].note" },
+    ]);
+    for (const issue of result.diagnostics.slice(-2)) {
+      expect(issue).not.toHaveProperty("protectedNote");
+      expect(issue).not.toHaveProperty("hasUnextractableNote");
+    }
+  });
+
   it("逐项收敛正式事实、伏笔、场景和样章；损坏或重复的权限项只留下带源诊断与原件", () => {
     const bookDir = makeTempRoot();
     const chapter = "ch_letter";
@@ -793,7 +828,7 @@ describe("@zhibi/book v1 文件仓契约", () => {
     expect(list.book.foreshadows).toEqual([shadow]);
     expect(list.styles.profiles[0]?.examples).toEqual([source]);
     expect(list.diagnostics).toContainEqual(expect.objectContaining({
-      diagnosticPath: "outline.yaml", code: "INVALID_FORESHADOW", field: "foreshadows[1].dueAt",
+      diagnosticPath: "outline.yaml", code: "INVALID_FORESHADOW", field: "foreshadows[1].dueAt", protectedNote: shadow.note,
     }));
     expect(list.diagnostics).toContainEqual(expect.objectContaining({
       diagnosticPath: "styles.yaml", code: "INVALID_STYLE_EXAMPLE", field: "profiles[0].examples[1]",

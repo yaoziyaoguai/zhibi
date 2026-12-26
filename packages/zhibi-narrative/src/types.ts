@@ -11,7 +11,7 @@ import type {
 
 export type NarrativeChapter = Pick<BookChapterDocument,
   "id" | "volumeId" | "order" | "body" | "pov" | "worldAsOf" | "povChanges" | "fileHashHex" | "hasOrderConflict"
-> & Partial<Pick<BookChapterDocument, "note" | "diagnostics">>;
+> & Partial<Pick<BookChapterDocument, "title" | "note" | "diagnostics">>;
 
 export interface NarrativeSnapshot {
   readonly volumes: readonly Pick<BookVolumeItem, "id" | "index">[];
@@ -86,6 +86,8 @@ export type ViewResult = ({
   readonly world: NarrativePosition;
   readonly pov: BookPovSpec | null;
   readonly facts: readonly VisibleFact[];
+  /** 当前视角与时点可豁免批注字面量的规范化专名，不授予原文引用权限。 */
+  readonly publicTerms: ReadonlySet<string>;
 } & LocalResult) | ({ readonly kind: "blocked" } & LocalResult);
 
 export type SelectionResult = ({ readonly kind: "ready"; readonly segments: readonly TextRange[] } & LocalResult)
@@ -103,9 +105,22 @@ export type NarrativeTextSource = SourceOptions & {
 };
 
 export type NarrativeQuoteSource = SourceOptions & {
-  readonly role: "context" | "search" | "style-example" | "tool-result";
+  readonly role: "context" | "search" | "style-example" | "voice-example" | "state-evidence" | "tool-result";
   readonly evidence: QuoteEvidence;
 };
+
+export interface VisibleSpanSegment {
+  readonly visibleFrom: number;
+  readonly visibleTo: number;
+  readonly originalFrom: number;
+  readonly originalTo: number;
+}
+
+export interface VisibleTextProjection {
+  readonly visibleText: string;
+  readonly segments: readonly VisibleSpanSegment[];
+  readonly toOriginalRange: (visibleFrom: number, visibleTo: number) => TextRange | null;
+}
 
 export interface CandidateOrigin {
   readonly chapterId: string;
