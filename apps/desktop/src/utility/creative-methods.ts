@@ -131,6 +131,8 @@ export function isOpenTaskFrameDirective(text: string): boolean {
   return openTaskDesign.test(plain) || openTaskClueRequirement.test(plain);
 }
 
+const secretIdentity = /(?:真实身份|隐瞒身份|真实身世|隐瞒身世|其实是|暗中是|暗中乃|不能说|秘密|内鬼|内奸|卧底|叛徒|真凶|凶手|主谋|幕后|黑手|嫌疑人|间谍|细作|密探|线人|同伙|伪造|收买|顶包|冒充|假扮|替身|生父|生母|亲父|亲母|亲生|孪生|私生|遗孤)/u;
+
 // 受限时，未分级的旧作者消息只继承有公开依据的事件、规则和写法。其余仍可在原主题查看。
 function publicPremise(line: string): boolean {
   if (!visibleCondition(line)) return false;
@@ -139,10 +141,13 @@ function publicPremise(line: string): boolean {
   if (/^(?:别|不要|不必|无需)(?:替.{1,5})?(?:解释|说明|讲解|总结|说教)$/u.test(plain)) return true;
   if (/^[^，,]{0,18}(?:规|规定|公约|规矩|制度|规则)(?:是|为|要求|规定|[：:])[^是乃]+$/u.test(plain)) return true;
   return plain.split(/[，,]/u).every((part) => {
-    if (/[是乃]|身份|身世/u.test(part)) return false;
-    return projectedAction(part) || /^.{1,16}(?:刚到|抵达|到达|返回|发出|发布|宣布|公开|公布|通报).{0,32}$/u.test(part) ||
-      /(?:相距|距离|无法突破|每[天日月年周季]|每隔|每逢|至少需要|最多只能|不得超过)/u.test(part) ||
-      /^(?:按|用|以|从).{0,20}(?:第一人称|第三人称|视角|视点).{0,6}$/u.test(part);
+    const trimmed = part.trim();
+    if (!trimmed || secretIdentity.test(trimmed) || withheldLead.test(trimmed)) return false;
+    return projectedAction(trimmed) ||
+      (!trimmed.includes("的") && /^[\p{L}\p{N}· ]{1,16}是[\p{L}\p{N}· ]{1,12}$/u.test(trimmed)) ||
+      /^.{1,16}(?:刚到|抵达|到达|返回|发出|发布|宣布|公开|公布|通报).{0,32}$/u.test(trimmed) ||
+      /(?:相距|距离|无法突破|每[天日月年周季]|每隔|每逢|至少需要|最多只能|不得超过)/u.test(trimmed) ||
+      /^(?:按|用|以|从).{0,20}(?:第一人称|第三人称|视角|视点).{0,6}$/u.test(trimmed);
   });
 }
 
@@ -186,7 +191,7 @@ function allowedScenes(option: DirectionOption, restricted: boolean) {
 type IsCurrent = (text: string) => boolean;
 
 function formatScenes(scenes: readonly string[]): string {
-  return scenes.map((scene, index) => `场景${index + 1}：${scene}`).join("\n");
+  return scenes.join("\n");
 }
 
 export function directionBrief(option: DirectionOption, restricted = false, current: IsCurrent = () => true): string {

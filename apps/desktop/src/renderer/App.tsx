@@ -1227,6 +1227,39 @@ export function App() {
     void showStudioSource(source, revise).catch((error: unknown) => setReadError(errorMessage(error)));
   }
 
+  function handleOpenHunkDiff(cand: StudioCandidate, label: string): boolean {
+    const editor = chapterEditorRef.current;
+    const current = chapterRef.current;
+    if (
+      !editor?.openHunkReview ||
+      current === null ||
+      cand.target.kind !== "chapter" ||
+      cand.target.chapterId !== current.document.id
+    ) {
+      return false;
+    }
+    let proposedBody = cand.text;
+    if (cand.replacement !== null) {
+      const liveSelection = editor.readSelection();
+      const currentBody = liveSelection?.doc.toString() ?? current.document.body;
+      if (cand.target.span !== null) {
+        const range = locateSpan(currentBody, cand.target.span, false);
+        if (range === null) return false;
+        proposedBody = currentBody.slice(0, range.from) + cand.replacement + currentBody.slice(range.to);
+      } else if (cand.target.cursor !== undefined && cand.target.cursor <= currentBody.length) {
+        proposedBody = currentBody.slice(0, cand.target.cursor) + cand.replacement + currentBody.slice(cand.target.cursor);
+      } else {
+        return false;
+      }
+    }
+    const opened = editor.openHunkReview(proposedBody, label);
+    if (opened) {
+      setSplitStudio(true);
+      setStudioOpen(true);
+    }
+    return opened;
+  }
+
   async function traceSource(anchor: BookPoint | BookQuoteRef, discuss: boolean) {
     const binding = bindingRef.current;
     if (binding === null) return;
@@ -1879,6 +1912,7 @@ export function App() {
               chapterId={chapter?.document.id ?? null} visible={studioOpen}
               onShow={() => { setStudioOpen(true); setShowStudioChapters(false); }} onClose={closeStudio}
               captureTarget={captureWritingTarget} onAdopt={adoptWritingCandidate} onReadChapter={handleReadById}
+              onOpenHunkDiff={handleOpenHunkDiff}
               hasSelection={hasSelection} session={chapter} onDockChange={setDocked} onSplitChange={setSplitStudio}
               onPlant={() => beginMaintenance({ kind: "plant" })} maintenanceEpoch={maintenanceEpoch}
               onOpenSource={openSource} onFocusBody={() => chapterEditorRef.current?.focusBody(true)}

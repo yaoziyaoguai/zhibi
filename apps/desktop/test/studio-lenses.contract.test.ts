@@ -48,7 +48,10 @@ it("条件推算不是作者原话，失效的引用只撤相关走向，仍可�
   const altered = { ...source, text: source.text.replace("十五", "八") };
   const stale = sceneFilter([message], [altered], new Set());
   expect(stale).toEqual(new Set(signal.scenes));
-  expect(sceneFilter([{ ...message, options: [signal, two] }], [altered], new Set())).toEqual(new Set([...signal.scenes, ...two.scenes]));
+  // 无 sceneSources 时：不含计量单位的普通数字场景（如“一层湿泥”）不再误踢，含计量单位的场景仍按数值变更拦截。
+  expect(sceneFilter([{ ...message, options: [signal, two] }], [altered], new Set())).toEqual(new Set(signal.scenes));
+  const timed = { ...two, scenes: ["信号延迟十五年才抵达。"] };
+  expect(sceneFilter([{ ...message, options: [signal, timed] }], [altered], new Set())).toEqual(new Set([...signal.scenes, ...timed.scenes]));
   const excerpt = discussionExcerpt(message, false, (value) => !stale.has(value));
   expect(excerpt.text).toContain("2. 当前可见线索");
   expect(excerpt.text).not.toMatch(/等到交接|换第二班|交接簿|旧渠图纸/u);

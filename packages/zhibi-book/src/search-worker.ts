@@ -11,6 +11,7 @@ import {
   ftsQuery,
   locateMentions,
   makeMentionLexicon,
+  maskPrivateNoteLines,
   MAX_BOOK_TEXT_QUERY_U16,
   quoteForSpan,
   wordBoundaries,
@@ -284,7 +285,7 @@ function findText(query: string, activeCache: SearchCache): BookFindResult {
     return result([], "搜索词需为不超过 1024 个 UTF-16 码元的非空文本。");
   }
   const hits: BookQuoteHit[] = [];
-  const verified = new Map<string, { source: ChapterSource; boundaries: ReadonlySet<number> | null } | null>();
+  const verified = new Map<string, { source: ChapterSource; maskedBody: string; boundaries: ReadonlySet<number> | null } | null>();
   const seen = new Set<string>();
   const requiresWordBoundary = lexicon.characterTerms.has(text);
   let notice: string | null = null;
@@ -294,22 +295,30 @@ function findText(query: string, activeCache: SearchCache): BookFindResult {
     let checked = verified.get(chapter.id);
     if (checked === undefined) {
       const source = currentSource(chapter);
-      checked = source === null ? null : {
-        source, boundaries: requiresWordBoundary ? wordBoundaries(source.body) : null,
-      };
+      if (source === null) {
+        checked = null;
+      } else {
+        // 回查原文段落前先等长遮罩 %% 私密批注行，防止正文与批注含相同搜索词时把批注作为命中返回。
+        const maskedBody = maskPrivateNoteLines(source.body);
+        checked = {
+          source,
+          maskedBody,
+          boundaries: requiresWordBoundary ? wordBoundaries(maskedBody) : null,
+        };
+      }
       verified.set(chapter.id, checked);
     }
     if (checked === null) {
       notice = CHANGED_SOURCE;
       continue;
     }
-    const { source, boundaries } = checked;
-    if (candidate.to > source.body.length || candidate.from >= candidate.to) {
+    const { source, maskedBody, boundaries } = checked;
+    if (candidate.to > maskedBody.length || candidate.from >= candidate.to) {
       throw new Error("索引片段坐标与已核对的章节不一致，请重建缓存。");
     }
-    for (let from = source.body.indexOf(text, candidate.from);
+    for (let from = maskedBody.indexOf(text, candidate.from);
       from !== -1 && from + text.length <= candidate.to;
-      from = source.body.indexOf(text, from + 1)) {
+      from = maskedBody.indexOf(text, from + 1)) {
       const to = from + text.length;
       if (boundaries !== null && (!boundaries.has(from) || !boundaries.has(to))) continue;
       const hit = quoteForSpan(source, { from, to });
@@ -339,8 +348,9 @@ function findLastMention(entityId: string, cutoff: BookFindCutoff, activeCache: 
 
   let ambiguous = false;
   function lastInSource(doc: ChapterSource, before: number): BookQuoteHit | null {
+    const maskedBody = maskPrivateNoteLines(doc.body);
     let latest: { readonly from: number; readonly to: number } | null = null;
-    for (const mention of locateMentions(doc.body, lexicon)) {
+    for (const mention of locateMentions(maskedBody, lexicon)) {
       if (mention.to > before || !mention.entities.includes(entityId)) continue;
       if (mention.entities.length > 1) ambiguous = true;
       else latest = mention;

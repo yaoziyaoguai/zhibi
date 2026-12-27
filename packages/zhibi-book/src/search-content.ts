@@ -140,22 +140,41 @@ export function ftsQuery(text: string): string {
   return phrase.length === 0 ? literal : `words:${quote(phrase)} OR ${literal}`;
 }
 
+function privateNoteRanges(body: string): ReadonlyArray<TextSpan> {
+  const ranges: TextSpan[] = [];
+  for (const match of body.matchAll(PRIVATE_NOTE_LINE_MASK)) {
+    ranges.push({ from: match.index, to: match.index + match[0].length });
+  }
+  return ranges;
+}
+
 export function quoteForSpan(
   source: { readonly id: string; readonly title: string; readonly fileHashHex: string; readonly body: string },
   span: TextSpan,
 ): BookQuoteHit {
   const { body } = source;
+  const masked = maskPrivateNoteLines(body);
   let { from, to } = span;
-  while (from > 0 && !SENTENCE_BOUNDARY.test(body.charAt(from - 1))) from--;
-  while (to < body.length && !SENTENCE_BOUNDARY.test(body.charAt(to - 1)) && !LINE_BREAK.test(body.charAt(to))) to++;
+  while (from > 0 && !SENTENCE_BOUNDARY.test(masked.charAt(from - 1))) from--;
+  while (to < masked.length && !SENTENCE_BOUNDARY.test(masked.charAt(to - 1)) && !LINE_BREAK.test(masked.charAt(to))) to++;
   const quote = body.slice(from, to);
   let needsContext = false;
-  for (let other = body.indexOf(quote); other !== -1; other = body.indexOf(quote, other + 1)) {
+  for (let other = masked.indexOf(quote); other !== -1; other = masked.indexOf(quote, other + 1)) {
     const end = other + quote.length;
-    if (other === from || (other > 0 && !SENTENCE_BOUNDARY.test(body.charAt(other - 1)))) continue;
-    if (end < body.length && !LINE_BREAK.test(body.charAt(end)) && !SENTENCE_BOUNDARY.test(body.charAt(end - 1))) continue;
+    if (other === from || (other > 0 && !SENTENCE_BOUNDARY.test(masked.charAt(other - 1)))) continue;
+    if (end < masked.length && !LINE_BREAK.test(masked.charAt(end)) && !SENTENCE_BOUNDARY.test(masked.charAt(end - 1))) continue;
     needsContext = true;
     break;
+  }
+  // 邻文裁剪到私密批注边界，避免 prefix/suffix 泄漏 %% 内容，同时保持在原始正文中的精确前缀/后缀匹配。
+  let prefixStart = Math.max(0, from - CONTEXT_U16);
+  let suffixEnd = Math.min(body.length, to + CONTEXT_U16);
+  for (const note of privateNoteRanges(body)) {
+    if (note.to <= from && note.to > prefixStart) prefixStart = note.to;
+    if (note.from >= to && note.from < suffixEnd) {
+      suffixEnd = note.from;
+      break;
+    }
   }
   return {
     chapterId: source.id,
@@ -164,8 +183,8 @@ export function quoteForSpan(
     fromU16: from,
     toU16: to,
     quote,
-    prefix: body.slice(codePointBoundary(body, Math.max(0, from - CONTEXT_U16), -1), from),
-    suffix: body.slice(to, codePointBoundary(body, Math.min(body.length, to + CONTEXT_U16), 1)),
+    prefix: body.slice(codePointBoundary(body, prefixStart, -1), from),
+    suffix: body.slice(to, codePointBoundary(body, suffixEnd, 1)),
     needsContext,
   };
 }

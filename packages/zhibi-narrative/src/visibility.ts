@@ -18,6 +18,61 @@ interface Protection {
 const PRIVATE_NOTE_LINE_RE = /^[^\S\r\n\u2028\u2029]*%%[^\r\n\u2028\u2029]*(?:\r\n|[\r\n\u2028\u2029]|$)/gmu;
 const SECRET_CLAUSE_SPLIT = /[，,。！？!?；;、：:\r\n\u2028\u2029]+/u;
 
+// 常见停用短词与纯天气/时段环境背景词不作为跨章泛化封锁片段，避免误锁正常正文；
+// 整条备注字面量锁定、%% 独占行区间剥离与真实秘密/未公开实体防线仍完全生效。
+const GENERIC_BACKGROUND_PHRASES = new Set<string>([
+  // 常见虚词与日常应答停用短词
+  "但是", "然而", "不过", "可是", "所以", "因为", "如果", "虽然", "于是", "然后", "接着", "随后", "同时",
+  "已经", "正在", "还是", "或者", "只是", "没有", "不是", "是的", "好的", "可以", "不行", "不会", "不能",
+  "不要", "不用", "没事", "没关系", "不知道", "怎么了", "为什么", "什么", "怎么", "哪里", "这里", "那里",
+  "这样", "那样", "现在", "刚才", "刚刚", "后来", "之后", "之前", "以前", "以后", "此时", "此刻", "当时",
+  "片刻", "很快", "慢慢", "忽然", "突然", "终于", "依然", "依旧", "仍然", "继续", "开始", "结束", "等等",
+  "走吧", "进来", "出去", "回来", "回去", "过来", "过去", "谢谢", "抱歉", "对不起", "算了", "如此", "因此",
+  "并且", "而且", "以及", "还有", "另外", "此外", "待补", "待写", "待改", "待补充", "待修改", "待润色",
+  // 常见天气与自然环境背景词
+  "下雨", "下雪", "刮风", "起风", "起雾", "打雷", "闪电", "暴雨", "大雨", "中雨", "小雨", "细雨", "阵雨",
+  "雷雨", "阴雨", "春雨", "秋雨", "夜雨", "雨点", "雨滴", "雨声", "雨幕", "雨雾", "大雪", "小雪", "暴雪",
+  "风雪", "飞雪", "积雪", "雪花", "雪片", "霜雪", "寒风", "冷风", "微风", "大风", "狂风", "晚风", "夜风",
+  "秋风", "春风", "北风", "南风", "海风", "江风", "山风", "风声", "大雾", "浓雾", "薄雾", "晨雾", "夜雾",
+  "山雾", "江雾", "雾气", "乌云", "白云", "阴云", "云层", "晴天", "阴天", "雨天", "雪天", "天气", "气候",
+  "降温", "回暖", "闷热", "寒冷", "冰冷", "温暖", "凉爽", "湿冷", "干燥", "潮湿", "阳光", "日光", "月光",
+  "月色", "星光", "星空", "晚霞", "朝霞", "晨光", "暮色", "夜色", "天色",
+  // 常见时间段与季节背景词
+  "清晨", "早晨", "早上", "上午", "中午", "正午", "午后", "下午", "傍晚", "黄昏", "日落", "日出", "拂晓",
+  "黎明", "破晓", "天亮", "天黑", "入夜", "夜晚", "晚上", "夜间", "深夜", "半夜", "午夜", "凌晨", "子夜",
+  "三更", "五更", "今天", "今日", "明天", "明日", "昨天", "昨日", "昨晚", "今夜", "今晚", "明早", "次日",
+  "翌日", "第二天", "那天", "当日", "当晚", "当天", "春天", "夏天", "秋天", "冬天", "春日", "夏日", "秋日",
+  "冬日", "深秋", "寒冬", "初春", "盛夏",
+  // 常见四字/短句天气与天色背景短语
+  "风雪交加", "电闪雷鸣", "乌云密布", "万里无云", "晴空万里", "阳光明媚", "风和日丽", "倾盆大雨",
+  "细雨蒙蒙", "绵绵细雨", "大雨倾盆", "大雪纷飞", "鹅毛大雪", "寒风呼啸", "寒风凛冽", "北风呼啸",
+  "狂风大作", "风平浪静", "月黑风高", "夜色如墨", "夜色渐深", "夜色深沉", "夜幕降临", "夜幕低垂",
+  "华灯初上", "暮色四合", "暮色渐沉", "天色渐暗", "天色已晚", "天色昏暗", "天色微明", "天色大亮",
+  "天快亮了", "天快黑了", "雨停了", "雨小了", "雨大了", "雨下大了", "雨越下越大", "下雨了", "下雪了",
+  "雪停了", "雪下大了", "雪越下越大", "风停了", "起风了", "起雾了", "雾散了", "天亮了", "天黑了",
+  "夜深了", "天冷了", "变天了", "放晴了",
+  // 常见英文停用词与天气词
+  "the", "and", "but", "that", "this", "with", "from", "they", "there", "here", "then", "when", "what",
+  "where", "today", "tomorrow", "yesterday", "morning", "evening", "night", "rain", "snow", "wind",
+  "raining", "snowing", "weather",
+]);
+
+const GENERIC_WEATHER_CLAUSE_RE =
+  /^(?:窗外|门外|外面|外头|屋外|室外|空中|天上|今夜|今晚|今天|今日|明天|昨晚|清晨|傍晚|黄昏|深夜|午后|凌晨|此时|这时)?(?:已经|渐渐|正在|突然|忽然|还是|依然|依旧|还在|越来越)?(?:(?:下着|下了|飘着|吹着|起了|刮着)(?:大雨|小雨|细雨|暴雨|中雨|阵雨|大雪|小雪|暴雪|风雪|大雾|浓雾|薄雾|寒风|冷风|微风|大风|狂风|雨|雪|风|雾)|(?:雨|雪|风|雾|风雪|风雨|大雨|小雨|细雨|大雪|寒风|夜风|北风|大雾|浓雾|薄雾|乌云|天|天色|夜色|暮色|月色|天气|气温)(?:已经|渐渐|越来越|快|刚|还没|还没有|仍未|依然|依旧|很|太)?(?:停了|小了|大了|下大了|越下越大|下起来了|落了下来|渐暗|渐深|已晚|昏暗|微明|大亮|亮了|黑了|放晴了|转晴了|阴沉|阴冷|闷热|潮湿|寒冷|刺骨|凛冽|呼啸|交加|纷飞|降临|低垂|深沉|如墨|密布|散了|未散|没散|大|冷|凉|暗|黑|亮))了?$/u;
+
+function isGenericBackgroundPhrase(normalizedKey: string): boolean {
+  if (normalizedKey.length === 0) return true;
+  if (GENERIC_BACKGROUND_PHRASES.has(normalizedKey)) return true;
+  return normalizedKey.length <= 12 && GENERIC_WEATHER_CLAUSE_RE.test(normalizedKey);
+}
+
+function isGenericBackgroundFragment(rawText: string): boolean {
+  const key = normalized(rawText);
+  if (isGenericBackgroundPhrase(key)) return true;
+  const clauses = rawText.split(/[，,、]+/u).map(normalized).filter((part) => part.length > 0);
+  return clauses.length > 1 && clauses.every(isGenericBackgroundPhrase);
+}
+
 export function privateNoteRanges(body: string): readonly TextRange[] {
   const ranges: TextRange[] = [];
   for (const match of body.matchAll(PRIVATE_NOTE_LINE_RE)) {
@@ -97,6 +152,7 @@ export function protectedFragment(
     const fragment = normalized(value);
     if (fragment.length < 2) continue;
     if (knownPublicTerms?.has(fragment)) continue;
+    if (isGenericBackgroundFragment(value)) continue;
     for (const [literal, diagnostic] of protection.literals) {
       if (literal.includes(fragment)) return diagnostic;
     }
@@ -117,10 +173,11 @@ export function toolLiteralBlocked(
   if (protectedText(protection, query) !== undefined) return true;
   const whole = normalized(query);
   const parts = [whole, ...query.split(/[\p{White_Space}\p{P}|]+/u).map(normalized)];
+  const exempt = (part: string) => isPublic(part) || isGenericBackgroundPhrase(part);
   for (const literal of protection.literals.keys()) {
-    if (parts.some((part) => part.length >= 2 && literal.includes(part) && !isPublic(part))) return true;
+    if (parts.some((part) => part.length >= 2 && literal.includes(part) && !exempt(part))) return true;
     // 防止将受限摘句接在其他关键词后绕过分词。
-    if (overlapBlocked(whole, literal, isPublic)) return true;
+    if (overlapBlocked(whole, literal, exempt)) return true;
   }
   return false;
 }
@@ -325,15 +382,15 @@ export function privateFragmentCheck(notes: readonly string[], knownPublicTerms?
 function* secretClauses(text: string, knownPublicTerms?: ReadonlySet<string>): Generator<string> {
   for (const clause of text.split(SECRET_CLAUSE_SPLIT)) {
     const key = normalized(clause);
-    if (key.length >= 4 && !knownPublicTerms?.has(key)) yield clause;
+    if (key.length >= 4 && !knownPublicTerms?.has(key) && !isGenericBackgroundPhrase(key)) yield clause;
   }
 }
 
 function* noteLiterals(body: string, range: TextRange, knownPublicTerms: ReadonlySet<string>): Generator<string> {
   const payload = slice(body, range).replace(/^[^\S\r\n\u2028\u2029]*%%[^\S\r\n\u2028\u2029]*/u, "").trim();
-  // 单字标记和公开专名只隔离所在行。保留原文交给出站检查，避免重复归一化改变组合字符。
+  // 单字标记、公开专名和纯天气/停用背景词只隔离所在行。保留原文交给出站检查，避免重复归一化改变组合字符。
   const payloadKey = normalized(payload);
-  if (payloadKey.length >= 2 && !knownPublicTerms.has(payloadKey)) yield payload;
+  if (payloadKey.length >= 2 && !knownPublicTerms.has(payloadKey) && !isGenericBackgroundPhrase(payloadKey)) yield payload;
   yield* secretClauses(payload, knownPublicTerms);
 }
 

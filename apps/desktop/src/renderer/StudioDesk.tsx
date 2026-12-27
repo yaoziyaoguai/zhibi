@@ -1,16 +1,17 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type SetStateAction } from "react";
-import type { BookPovSpec, BookWorkspaceListing, WorkspacePortClient } from "@zhibi/book/client";
+import type { BookPovSpec, BookSaveFactRequest, BookWorkspaceListing, WorkspacePortClient } from "@zhibi/book/client";
+import { privateNoteRanges } from "@zhibi/narrative";
 import type { DesktopShellState } from "../shared/shell-contract.js";
 import { suggestLenses, type CreativeLens } from "../shared/creative-lenses.js";
 import { lensNames, StudioLensSettings, StudioPreviewLenses } from "./StudioLenses.js";
 import {
-  currentBrief, sameChapter, type DecisionDestination, type ChapterBrief, exactSpan, polishLabels, sameCandidate, targetLabel, type Polish, type CandidateRef, type DecisionRef, type ExactSpan, type OfficialTarget,
+  currentBrief, sameChapter, type ChapterSealBundle, type ChapterSealFactProposal, type DecisionDestination, type ChapterBrief, exactSpan, polishLabels, sameCandidate, targetLabel, type Polish, type CandidateRef, type DecisionRef, type ExactSpan, type OfficialTarget,
   type ReviewMode, type SceneChoice, type StudioCandidate, type StudioDecision, type StudioIntent, type StudioMaterial, type StudioMessage, type StudioOpinion,
   type StudioPreview, type StudioRun, type StudioTaskInput, type StudioTopic, type StudioTopicSummary, type WritingTarget,
 } from "../shared/studio-contract.js";
 import { errorMessage } from "./chapter-session.js";
 import { StudioRpcError, type StudioClient } from "./studio-client.js";
-import { StudioFactForm, StudioPointOptions, chapterPoint } from "./StudioFactForm.js";
+import { StudioFactForm, StudioPointOptions, chapterPoint, collectReservedEntityIds, suggestEntityId } from "./StudioFactForm.js";
 import { BriefEditor, LocalNote } from "./StudioBrief.js";
 import { PassagePicker, candidateKey, candidateLabel, StudioManuscript, type ComparePair, type ReaderJump, type ReaderPosition } from "./StudioManuscript.js";
 import { Handoff, handoffQuotes, latestMatrixMessage, MaterialList, reviewLabels, StudioDiscussion, StudioOpinions, type DirectionDraft, type StudioSource } from "./StudioNotes.js";
@@ -41,7 +42,36 @@ import "./editor-flow.css";
 
 type Scope = "append" | "chapter" | "selection" | "cursor";
 type Entrance = "draft" | "discuss";
-type Panel = "passages" | "materials" | "opinions" | "directions" | "settings" | "history" | "official" | "reference";
+type Panel = "passages" | "materials" | "opinions" | "directions" | "settings" | "history" | "official" | "reference" | "seal";
+
+const SEAL_AUTO_IDLE_KEY = "zhibi.sealAutoIdle.v1";
+
+function loadSealAutoIdle(): boolean {
+  try {
+    return typeof localStorage !== "undefined" && localStorage.getItem(SEAL_AUTO_IDLE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveSealAutoIdle(enabled: boolean): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(SEAL_AUTO_IDLE_KEY, enabled ? "1" : "0");
+    }
+  } catch {
+    // 无本地存储权限时静默跳过持久化
+  }
+}
+
+const SEAL_KIND_LABELS: Readonly<Record<ChapterSealFactProposal["entityKind"], string>> = {
+  character: "人物",
+  place: "地点",
+  item: "物件",
+  organization: "势力",
+  concept: "概念",
+  rule: "规则",
+};
 type SelectedSource = OfficialTarget & { readonly span: ExactSpan };
 export type StudioOpenSource = StudioSource & {
   readonly opinionId?: string;
@@ -92,6 +122,7 @@ interface Props {
   readonly onClose: () => void;
   readonly captureTarget: (scope: Scope, volumeId: string, title: string) => Promise<WritingTarget>;
   readonly onAdopt: (topicId: string, candidate: StudioCandidate) => Promise<string>;
+  readonly onOpenHunkDiff?: (candidate: StudioCandidate, label: string) => boolean;
   readonly onReadChapter: (chapterId: string) => void;
   readonly onFocusBody: () => void;
   readonly onOpenSource: (source: StudioOpenSource) => void;
@@ -299,6 +330,8 @@ function compactInstruction(text: string, maxChars = 22): { readonly snippet: st
 
 function runActionLabel(task: StudioTaskInput): string {
   if (task.raceVariant) return raceLabels[task.raceVariant];
+  if (task.rehearsal?.length) return "角色推演";
+  if (task.deepMode) return "深度精写";
   if (task.unstuck) return "反套路三选一";
   if (task.readerJury) return "三人读者团盲测";
   if (task.matrix) return "大纲矩阵";
@@ -618,7 +651,7 @@ export function resolveMatrixNavigation(input: MatrixNavigationInput): MatrixNav
   return { kind: "enter-matrix", ensureScope: true, clearInstruction: false };
 }
 
-export function StudioDesk({ client, listing, profiles, profileStates, profilesCorrupt, chapterId, hasSelection, session, onDockChange, onSplitChange, onPlant, maintenanceEpoch, visible, onShow, onClose, captureTarget, onAdopt,
+export function StudioDesk({ client, listing, profiles, profileStates, profilesCorrupt, chapterId, hasSelection, session, onDockChange, onSplitChange, onPlant, maintenanceEpoch, visible, onShow, onClose, captureTarget, onAdopt, onOpenHunkDiff,
   onReadChapter, onFocusBody, onOpenSource, onConfigure, factClient, onFactSaved, onQuickCreateChapter, launchRequest, onCritiqueAnchorsChange, focusOpinionRequest, onboardingEntry, showStarterExample, firstChapterIdea, firstChapterIntent, onExitFirstChapter }: Props) {
   const chapter = listing.chapters.find((item) => item.id === chapterId);
   const initialVolume = chapter === undefined ? listing.book.volumes[0] : listing.book.volumes.find((item) => item.id === chapter.volumeId);
@@ -645,6 +678,19 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   const [matrix, setMatrix] = useState(false);
   const [useCurrent, setUseCurrent] = useState(false);
   const [restricted, setRestricted] = useState(false);
+  const [deepMode, setDeepMode] = useState(false);
+  const [rehearsalEnabled, setRehearsalEnabled] = useState(false);
+  const [tasteOpen, setTasteOpen] = useState(false);
+  const [sealAutoIdle, setSealAutoIdle] = useState<boolean>(() => loadSealAutoIdle());
+  const [sealBundle, setSealBundle] = useState<ChapterSealBundle | null>(null);
+  const [sealBusy, setSealBusy] = useState(false);
+  const [sealError, setSealError] = useState<string | null>(null);
+  const [sealSelectedIds, setSealSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [sealCommitting, setSealCommitting] = useState(false);
+  const [sealedChapterIds, setSealedChapterIds] = useState<ReadonlySet<string>>(() => new Set());
+  const sealedChapterHashesRef = useRef<Map<string, string>>(new Map());
+  const prevChapterForSealRef = useRef<string | null>(chapterId);
+  const sealRequestSeqRef = useRef(0);
   const [polish, setPolish] = useState<Polish>();
   const [pinned, setPinned] = useState<{ id: string; body: string }>();
   const desk = useRef<HTMLElement>(null);
@@ -895,6 +941,16 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   const hasDraftChoice = intent === "discuss" && !reply?.samples && !matrix && optionReply !== undefined && optionReply.outline === undefined && scope !== "selection";
   const canUseLenses = intent !== "review" || taskFocus?.reviewMode === "continuity";
   const canWeave = (taskFocus !== null || scope !== "none") && (intent !== "review" || taskFocus?.reviewMode === "continuity");
+  const characterNames = useMemo(
+    () =>
+      listing.entities
+        .filter((item) => item.kind?.trim().toLowerCase() === "character")
+        .map((item) => item.name.trim())
+        .filter((name) => name.length > 0),
+    [listing.entities],
+  );
+  const activeDeepMode = deepMode && intent === "draft" ? true : undefined;
+  const activeRehearsal = rehearsalEnabled && intent === "discuss" && characterNames.length >= 2 ? characterNames : undefined;
   const destination: DecisionDestination | null = taskFocus !== null ? taskFocus.target : scope === "append" ?
     { kind: "append", volumeId, previous: preceding === undefined ? null : { chapterId: preceding.id } } :
     scope === "none" || chapter === undefined ? null : { kind: "chapter", chapterId: chapter.id };
@@ -1022,6 +1078,8 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         instruction,
         weaveForeshadowIds,
         readerJury: taskFocus?.readerJury,
+        deepMode: activeDeepMode,
+        rehearsal: activeRehearsal,
         title,
         profileId: selectedProfile?.id ?? "preview",
         profileVersion: selectedVersion,
@@ -1048,6 +1106,8 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       instruction,
       weaveForeshadowIds,
       taskFocus?.readerJury,
+      activeDeepMode,
+      activeRehearsal,
       title,
       selectedProfile?.id,
       selectedVersion,
@@ -1115,6 +1175,8 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         allowDraft,
         weaveForeshadowIds,
         readerJury: taskFocus?.readerJury,
+        deepMode: activeDeepMode,
+        rehearsal: activeRehearsal,
         matrix,
         restricted,
         polish,
@@ -1446,6 +1508,12 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     launchId.current = launchRequest.id;
     if (launchRequest.inlineMode) {
       invalidate();
+      setCompanion(null);
+      setPanel(null);
+      setMatrix(false);
+      setContinuing(false);
+      setExpanded(true);
+      setView("reading");
       onShow();
       if (launchRequest.inlineMode === "selection" && chapter !== undefined) {
         work(async () => {
@@ -1453,13 +1521,14 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
           changeTask({ intent: "revise", target });
           if (launchRequest.polish) setPolish(launchRequest.polish);
           if (launchRequest.instruction) setInstruction(launchRequest.instruction);
-          focusInput();
+          requestAnimationFrame(() => focusInput());
         });
       } else {
+        changeTask(null);
         setEntrance("draft");
         setScope(chapter !== undefined ? "cursor" : "append");
         if (launchRequest.instruction) setInstruction(launchRequest.instruction);
-        focusInput();
+        requestAnimationFrame(() => focusInput());
       }
       return;
     }
@@ -1971,6 +2040,8 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         readerJury: taskFocus?.readerJury,
         unstuck,
         raceVariant: mode === "race" ? "action" : undefined,
+        deepMode: requested === "draft" && deepMode ? true : undefined,
+        rehearsal: requested === "discuss" && rehearsalEnabled && characterNames.length >= 2 ? characterNames : undefined,
         matrix,
         restricted,
         polish,
@@ -2298,6 +2369,294 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     }
   }
 
+  function instantWriteDirection(draft: DirectionDraft) {
+    if (topic === null) return;
+    if (draft.scenes.some((scene) => scene.trim() === "")) {
+      setError("场景安排不能为空，请先补充或调整。");
+      return;
+    }
+    work(async () => {
+      if (selectedProfile === undefined) {
+        if (configured.length > 0) throw new Error("上次选择的档案已不可用，请明确选择另一个模型档案。");
+        await onConfigure();
+        if (!profilesCorrupt) setStatus("选好模型档案后，即可一键按此方向起草。");
+        return;
+      }
+      invalidate();
+      const targetScope: Scope = scope === "none" || scope === "selection" ? "append" : scope;
+      const target = await getTarget(targetScope);
+      if (target === null) throw new Error("请先选定写作目标。");
+      const fresh = await client.editTopic({
+        kind: "selectDirection",
+        topicId: topic.id,
+        expectedRevision: topic.revision,
+        messageId: draft.message.id,
+        optionId: draft.option.id,
+        scenes: draft.scenes,
+        target,
+        plot: draft.plot,
+      });
+      setScope(targetScope);
+      setEntrance("draft");
+      setAllowDraft(false);
+      setMatrix(false);
+      update(fresh);
+      const decisions = taskDecisions(fresh, target);
+      const text = resolveStudioInstruction({
+        instruction: "",
+        intent: "draft",
+        audition: false,
+        continuing: false,
+        polish: undefined,
+        hasBriefOrDecisions: true,
+        taskFocus: null,
+      });
+      const task = assembleStudioTask({
+        topic: fresh,
+        intent: "draft",
+        instruction: text,
+        target,
+        profileId: selectedProfile.id,
+        profileVersion: selectedVersion,
+        audition: false,
+        continuing: false,
+        allowDraft: false,
+        weaveForeshadowIds,
+        deepMode: deepMode ? true : undefined,
+        matrix: false,
+        restricted,
+        polish: undefined,
+        useCurrent: false,
+        changedDirection: false,
+        decisions,
+        taskFocus: null,
+        reply: draft.message,
+        optionReply: draft.message,
+        canUseLenses: true,
+        lensChoice,
+        sources,
+        scene: sceneChoice(),
+        omitted: [],
+      });
+      const data = await client.preview(fresh.id, task);
+      const readiness = evaluateSendReadiness({
+        showOnly: false,
+        firstGuideActive,
+        topicId: fresh.id,
+        freshTask: task,
+        freshPreview: data,
+        activeOmitted: [],
+        summary: null,
+      });
+      if (readiness.kind === "review") {
+        showPreview({
+          topicId: fresh.id,
+          task,
+          data,
+          omitted: [],
+          removed: [],
+          checkedKeys: computeCheckedMaterialKeys(data.materials, []),
+          syncLivePreview: false,
+        });
+        setPanel("materials");
+        return;
+      }
+      await send(task, data, readiness.omitted, readiness.checkedKeys);
+    });
+  }
+
+  async function requestSealChapter(targetChapterId: string, openPanelAfter: boolean) {
+    if (selectedProfile === undefined) {
+      if (!openPanelAfter) return;
+      if (configured.length > 0) {
+        setError("请先在底部选择一个可用的模型档案，再整理本章记忆。");
+      } else {
+        await onConfigure();
+      }
+      return;
+    }
+    const reqSeq = ++sealRequestSeqRef.current;
+    setSealBusy(true);
+    setSealError(null);
+    if (openPanelAfter) {
+      onShow();
+      setPanel("seal");
+    }
+    try {
+      const bundle = await client.sealChapter({ chapterId: targetChapterId, profileId: selectedProfile.id });
+      if (sealRequestSeqRef.current !== reqSeq) return;
+      setSealBundle(bundle);
+      sealedChapterHashesRef.current.set(bundle.chapterId, bundle.fileHashHex);
+      setSealedChapterIds((prev) => {
+        if (prev.has(bundle.chapterId)) return prev;
+        const next = new Set(prev);
+        next.add(bundle.chapterId);
+        return next;
+      });
+      setSealSelectedIds(new Set(bundle.factProposals.filter((p) => p.quoteVerified).map((p) => p.id)));
+      if (!openPanelAfter) {
+        setStatus(`已为《${bundle.chapterTitle}》准备好记忆草稿，点「整理本章记忆」核对后写入。`);
+      }
+    } catch (cause) {
+      if (sealRequestSeqRef.current !== reqSeq) return;
+      if (openPanelAfter) setSealError(errorMessage(cause));
+    } finally {
+      if (sealRequestSeqRef.current === reqSeq) setSealBusy(false);
+    }
+  }
+
+  // 切书时清空旧书封章哈希缓存，并从本机 StudioStore 同步当前书已存在的封章记录。
+  useEffect(() => {
+    let active = true;
+    sealedChapterHashesRef.current.clear();
+    setSealedChapterIds(new Set());
+    setSealBundle(null);
+    setSealError(null);
+    setSealSelectedIds(new Set());
+    void client.listChapterSeals?.().then((seals) => {
+      if (!active || !Array.isArray(seals)) return;
+      const ids = new Set<string>();
+      for (const item of seals) {
+        sealedChapterHashesRef.current.set(item.chapterId, item.fileHashHex);
+        ids.add(item.chapterId);
+      }
+      setSealedChapterIds(ids);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [client, listing.mountId]);
+
+  // 仅当作者显式开启 Opt-in（默认关闭）时，切章空闲 ≥30s 后才后台准备上一章记忆草稿，且绝不自动写入 YAML。
+  useEffect(() => {
+    const previousId = prevChapterForSealRef.current;
+    prevChapterForSealRef.current = chapterId;
+    if (!sealAutoIdle || previousId === null || previousId === chapterId) return;
+    if (selectedProfile === undefined || profilesCorrupt) return;
+    if (!listing.chapters.some((item) => item.id === previousId)) return;
+    if (sealedChapterHashesRef.current.has(previousId)) return;
+    const timer = setTimeout(() => {
+      void requestSealChapter(previousId, false);
+    }, 30_000);
+    return () => clearTimeout(timer);
+  }, [chapterId, sealAutoIdle, selectedProfile?.id, profilesCorrupt, listing.mountId]);
+
+  async function commitSelectedSealProposals() {
+    if (sealBundle === null || sealCommitting) return;
+    const picked = sealBundle.factProposals.filter((item) => sealSelectedIds.has(item.id));
+    if (picked.length === 0) return;
+    setSealCommitting(true);
+    setSealError(null);
+    try {
+      const chapterDoc = await factClient.read({ id: sealBundle.chapterId });
+      const chapterBody = chapterDoc.kind === "chapter" ? chapterDoc.body : null;
+      const chapterHash = chapterDoc.kind === "chapter" ? chapterDoc.fileHashHex : null;
+      const privateRanges = chapterBody !== null ? privateNoteRanges(chapterBody) : [];
+
+      const reserved = new Set(collectReservedEntityIds(listing));
+      const knownById = new Map<string, { id: string; fileHashHex: string }>();
+      const knownByName = new Map<string, string>();
+      for (const ent of listing.entities) knownByName.set(ent.name.trim(), ent.id);
+
+      let savedCount = 0;
+      const failures: string[] = [];
+      const savedIds = new Set<string>();
+
+      for (const proposal of picked) {
+        const entityName = proposal.entityName.trim();
+        const factText = proposal.text.trim();
+        if (!entityName || !factText) continue;
+
+        let targetEntityId =
+          (proposal.entityId && listing.entities.some((e) => e.id === proposal.entityId) ? proposal.entityId : undefined) ??
+          knownByName.get(entityName);
+        let expectedFileHash: string | null = null;
+
+        if (targetEntityId !== undefined) {
+          const cached = knownById.get(targetEntityId);
+          if (cached !== undefined) {
+            expectedFileHash = cached.fileHashHex;
+          } else {
+            const doc = await factClient.read({ id: targetEntityId });
+            if (doc.kind !== "entity") {
+              failures.push(`「${entityName}」实体文件暂不可读`);
+              continue;
+            }
+            expectedFileHash = doc.fileHashHex;
+            knownById.set(targetEntityId, { id: doc.id, fileHashHex: doc.fileHashHex });
+          }
+        } else {
+          const normalizedKind =
+            proposal.entityKind === "organization" ? "faction" :
+            proposal.entityKind === "concept" ? "rule" : proposal.entityKind;
+          targetEntityId = suggestEntityId(normalizedKind, reserved);
+          reserved.add(targetEntityId);
+        }
+
+        // 优先用原文核验后的精确引用，无法唯一定位或触及私密批注时诚实回退为作者确认来源。
+        let factSource: BookSaveFactRequest["fact"]["source"] = "author";
+        let sourceFileHash: string | undefined;
+        if (proposal.quoteVerified && chapterBody !== null && chapterHash !== null && proposal.quote.trim() !== "") {
+          const idx = chapterBody.indexOf(proposal.quote);
+          const unique = idx >= 0 && chapterBody.indexOf(proposal.quote, idx + 1) === -1;
+          const hitsPrivate = idx >= 0 && privateRanges.some((r) => idx < r.toU16 && idx + proposal.quote.length > r.fromU16);
+          if (unique && !hitsPrivate) {
+            const span = exactSpan(chapterBody, idx, idx + proposal.quote.length);
+            factSource = {
+              chapter: sealBundle.chapterId,
+              quote: span.quote,
+              ...(span.prefix ? { prefix: span.prefix } : {}),
+              ...(span.suffix ? { suffix: span.suffix } : {}),
+            };
+            sourceFileHash = chapterHash;
+          }
+        }
+
+        const anchorPoint = { chapter: sealBundle.chapterId, edge: "end" as const };
+        const req: BookSaveFactRequest = {
+          mountId: listing.mountId,
+          entityId: targetEntityId,
+          expectedFileHash,
+          ...(expectedFileHash === null ? { newEntity: { name: entityName, kind: proposal.entityKind } } : {}),
+          ...(sourceFileHash !== undefined ? { sourceFileHash } : {}),
+          fact: {
+            id: `f_${crypto.randomUUID()}`,
+            ...(proposal.slot?.trim() ? { slot: proposal.slot.trim() } : {}),
+            text: factText,
+            validFrom: anchorPoint,
+            readerFrom: proposal.quoteVerified ? anchorPoint : null,
+            knowledge: {
+              learned: [],
+              ...(proposal.quoteVerified ? { commonFrom: anchorPoint } : {}),
+            },
+            source: factSource,
+          },
+        };
+
+        const res = await factClient.saveFact(req);
+        if (res.status === "saved" && res.fileHashHex !== null) {
+          savedCount += 1;
+          savedIds.add(proposal.id);
+          knownById.set(targetEntityId, { id: targetEntityId, fileHashHex: res.fileHashHex });
+          knownByName.set(entityName, targetEntityId);
+        } else {
+          failures.push(`「${entityName}」${res.message}`);
+        }
+      }
+
+      if (savedCount > 0) {
+        setSealSelectedIds((prev) => new Set([...prev].filter((id) => !savedIds.has(id))));
+        onFactSaved();
+        setStatus(`已存入 ${savedCount} 条人物与设定，可在左侧「设定」查看。`);
+      }
+      if (failures.length > 0) {
+        setSealError(`部分设定未写入：${failures.join("；")}`);
+      }
+    } catch (cause) {
+      setSealError(errorMessage(cause));
+    } finally {
+      setSealCommitting(false);
+    }
+  }
+
   function toggleDecision(item: StudioDecision) {
     if (topic === null) return;
     const decisions = topic.selectedDecisions.some((ref) => sameDecision(ref, item.ref)) ?
@@ -2500,6 +2859,18 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       {(companion || topic !== null || instruction !== "" || fact !== null || pending !== null) && <button type="button" className="zstudio-link zstudio-resume-pill" data-testid="studio-resume" onClick={onShow}>{companionSide ? "回到伴写" : "继续对话"}</button>}
       {adopted !== null && adopted.chapterId === chapterId && <span className="zstudio-success zstudio-adopted-pill" data-testid="studio-adopted"
         data-chapter-id={adopted.chapterId} title={adopted.title} role="status"><InkIcon name="check" size={14} />已采纳 {adopted.label} · {adopted.title}</span>}
+      {chapter !== undefined && (
+        <button
+          type="button"
+          className="zstudio-link zstudio-seal-trigger"
+          data-testid="studio-seal-chapter"
+          disabled={busy || sealBusy}
+          title="用模型提炼本章摘要、经原文核验的设定变更与角色声纹（仍需确认才写入设定）"
+          onClick={() => void requestSealChapter(chapter.id, true)}
+        >
+          {sealBusy ? "整理记忆中…" : "整理本章记忆"}
+        </button>
+      )}
       <div className="zstudio-launcher-end">
         {chapter && referenceButton()}
         <button type="button" className="zstudio-link zstudio-launch-history" data-testid="studio-topics" onClick={() => { if (!visible) setWide(false); onShow(); setHistoryOpen(true); }}><InkIcon name="history" size={14} />对话记录</button>
@@ -2698,7 +3069,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
 
   const rightPanel = panel === null ? null : <aside className="zstudio-panel" data-testid="studio-panel">
     <header className="zstudio-section-head">
-      <h2>{{ passages: "定位返修范围", materials: "本次带入参考", settings: "视角与范围", history: "运行记录", opinions: "审稿意见", directions: "前提、方向与便签", official: "正式稿对照", reference: "分屏参考" }[panel]}</h2>
+      <h2>{{ passages: "定位返修范围", materials: "本次带入参考", settings: "视角与范围", history: "运行记录", opinions: "审稿意见", directions: "前提、方向与便签", official: "正式稿对照", reference: "分屏参考", seal: "本章记忆变更单" }[panel]}</h2>
       <button className="zstudio-link" type="button" aria-label="收起侧栏" title="Esc 收起" data-testid="studio-hide-panel"
         onClick={() => panel === "reference" ? returnToDraft() : setPanel(null)}>{panel === "reference" ? "回到当前稿" : "收起"}</button>
     </header>
@@ -2714,9 +3085,133 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
           {listing.chapters.map((row) => <option value={row.id} key={row.id}>{row.title}</option>)}
         </select><p data-testid="studio-pinned-text">{pinned.body}</p>
       </article>}
+      {panel === "seal" && (
+        <div className="zstudio-seal-sheet" data-testid="studio-seal-sheet">
+          {sealBusy && <p className="zstudio-muted">正在整理本章摘要、原文核验设定与角色声纹…</p>}
+          {sealError !== null && <div className="zstudio-notice" role="alert">{sealError}</div>}
+          {!sealBusy && sealBundle === null && sealError === null && (
+            <p className="zstudio-muted">点击「整理本章记忆」为当前章节生成可核对的白话变更单。</p>
+          )}
+          {sealBundle !== null && (
+            <>
+              <section className="zstudio-seal-summary">
+                <div className="zstudio-inline zstudio-spread">
+                  <strong>《{sealBundle.chapterTitle}》</strong>
+                  <span className="zstudio-kicker">张力 {sealBundle.tensionScore}</span>
+                </div>
+                <p>{sealBundle.oneLiner}</p>
+                {sealBundle.storyTimeSpan && (
+                  <p className="zstudio-muted" data-testid="studio-seal-timespan">时间跨度：{sealBundle.storyTimeSpan}</p>
+                )}
+                {sealBundle.chapterEndState && (
+                  <p className="zstudio-muted" data-testid="studio-seal-endstate">章末定格：{sealBundle.chapterEndState}</p>
+                )}
+                {sealBundle.sceneBeats.trim() !== "" && (
+                  <p className="zstudio-muted">{sealBundle.sceneBeats}</p>
+                )}
+                {sealBundle.activeCharacters.length > 0 && (
+                  <p className="zstudio-muted">出场人物：{sealBundle.activeCharacters.join("、")}</p>
+                )}
+              </section>
+
+              {sealBundle.timelineEvents && sealBundle.timelineEvents.length > 0 && (
+                <section className="zstudio-seal-voiceprints" aria-label="本章时间线节点" data-testid="studio-seal-timeline">
+                  <h3>本章时间线节点（{sealBundle.timelineEvents.length}）</h3>
+                  {sealBundle.timelineEvents.map((ev) => (
+                    <article key={ev.id} className="zstudio-seal-voice">
+                      <div className="zstudio-inline zstudio-spread">
+                        <strong>{ev.when}</strong>
+                        <span className="zstudio-seal-verify" data-verified={ev.quoteVerified}>
+                          {ev.quoteVerified ? "原文已核验" : "原句未精确命中"}
+                        </span>
+                      </div>
+                      <p>{ev.event}</p>
+                      {ev.quote.trim() !== "" && <blockquote>{ev.quote}</blockquote>}
+                    </article>
+                  ))}
+                </section>
+              )}
+
+              <section className="zstudio-seal-proposals" aria-label="设定变更提案">
+                <h3>可写入设定提案（{sealBundle.factProposals.length}）</h3>
+                {sealBundle.factProposals.length === 0 ? (
+                  <p className="zstudio-muted">本章暂未提炼出需要登记的新设定变更。</p>
+                ) : (
+                  <>
+                    {sealBundle.factProposals.map((item) => {
+                      const checked = sealSelectedIds.has(item.id);
+                      return (
+                        <label key={item.id} className="zstudio-decision zstudio-seal-proposal" data-testid="studio-seal-proposal">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={sealCommitting}
+                            onChange={(event) => {
+                              setSealSelectedIds((prev) => {
+                                const next = new Set(prev);
+                                if (event.target.checked) next.add(item.id);
+                                else next.delete(item.id);
+                                return next;
+                              });
+                            }}
+                          />
+                          <span>
+                            <strong>
+                              {item.entityName} · {SEAL_KIND_LABELS[item.entityKind] ?? item.entityKind}
+                              {item.slot ? ` · ${item.slot}` : ""}
+                            </strong>
+                            <span
+                              className="zstudio-seal-verify"
+                              data-verified={item.quoteVerified}
+                            >
+                              {item.quoteVerified ? "原文已核验" : "原句未精确命中 · 请核对"}
+                            </span>
+                            <p>{item.text}</p>
+                            {item.quote.trim() !== "" && <blockquote>{item.quote}</blockquote>}
+                          </span>
+                        </label>
+                      );
+                    })}
+                    <div className="zstudio-confirm">
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        data-testid="studio-seal-commit"
+                        disabled={sealCommitting || sealSelectedIds.size === 0}
+                        onClick={() => void commitSelectedSealProposals()}
+                      >
+                        {sealCommitting ? "正在写入设定…" : `写入选中设定（${sealSelectedIds.size}）`}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </section>
+
+              {sealBundle.voiceprints.length > 0 && (
+                <section className="zstudio-seal-voiceprints" aria-label="角色声纹">
+                  <h3>本章角色声纹（{sealBundle.voiceprints.length}）</h3>
+                  {sealBundle.voiceprints.map((vp, idx) => (
+                    <article key={`${vp.speaker}-${idx}`} className="zstudio-seal-voice">
+                      <strong>{vp.speaker}</strong>
+                      <blockquote>{vp.quote}</blockquote>
+                      <p className="zstudio-muted">{vp.styleNote}</p>
+                    </article>
+                  ))}
+                </section>
+              )}
+            </>
+          )}
+        </div>
+      )}
       {panel === "settings" && <div className="zstudio-settings" onChangeCapture={invalidate}>
         <label className="zstudio-decision"><input type="checkbox" data-testid="studio-restricted" checked={restricted}
           onChange={(event) => setRestricted(event.target.checked)} />仅带可见线索，幕后计划留在本机</label>
+        <label className="zstudio-decision"><input type="checkbox" data-testid="studio-seal-auto-idle" checked={sealAutoIdle}
+          onChange={(event) => {
+            const next = event.target.checked;
+            setSealAutoIdle(next);
+            saveSealAutoIdle(next);
+          }} />切章空闲自动准备本章记忆草稿（仍需确认才写入）</label>
         {canUseLenses ? <StudioLensSettings active={activeLenses} automatic={lensChoice === undefined} recommended={suggested} busy={busy}
           onChange={(next) => { setLensChoice(next); invalidate(); }} /> : <p className="zstudio-muted">{taskFocus?.reviewMode === "facts" ? "事实提议" : "盲读"}不载入专业辅助。</p>}
         {scope === "append" && taskFocus === null && <>
@@ -2905,6 +3400,22 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       {topic && !continuing && !matrix && !taskFocus && (scope === "append" || scope === "chapter" || scope === "none") &&
         <button type="button" className="zstudio-link" data-testid="studio-audition" disabled={busy || !!stream} onClick={() => submit(false, false, "audition")}>试两种写法</button>}
       {continuing && <button type="button" className="zstudio-link" data-testid="studio-handoff" disabled={busy} onClick={() => submit(true)}>上章衔接</button>}
+      {continuing && (() => {
+        const prevForNext = volume === undefined ? undefined : listing.chapters.findLast((item) => item.volumeIndex <= volume.index);
+        if (prevForNext === undefined || sealedChapterIds.has(prevForNext.id)) return null;
+        return (
+          <button
+            type="button"
+            className="zstudio-link"
+            data-testid="studio-seal-prev-btn"
+            disabled={busy || sealBusy}
+            title="整理上一章的时间跨度、章末定格位置与角色记忆，防止下一章时间线吃书"
+            onClick={() => void requestSealChapter(prevForNext.id, true)}
+          >
+            {sealBusy ? "正在整理上章记忆…" : "先整理上章时间线与记忆"}
+          </button>
+        );
+      })()}
       {visible && !continuing && taskFocus === null && topic?.adoptions.some((record) => record.chapterId === chapterId) && <button className="zstudio-link" type="button"
         data-testid="studio-next" title="只按正式稿继续，不带旧计划" onClick={startNext}>从正式稿写下一章</button>}
       {sources.length > 0 && <button className="zstudio-link" type="button" onClick={() => togglePanel("settings")}>圈选原文 {sources.length}</button>}
@@ -2918,14 +3429,6 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
           const target = await captureTarget(scope, volumeId, title);
           changeTask({ intent: "review", target, reviewMode: "blind" });
         })}>审读正式稿</button>}
-      {chapter !== undefined && !companionSide && <button className="zstudio-link" type="button"
-        data-testid="quick-extract-facts-btn" disabled={busy} title="从当前章节自动提炼新人物与状态变化确认卡"
-        onClick={() => work(async () => {
-          const target = await captureTarget(hasSelection ? "selection" : "chapter", volumeId, title);
-          changeTask({ intent: "review", target, reviewMode: "facts" });
-          setInstruction("只从本章提取新出现的人物、关系或可核对的状态变化提议。每条指明对应原句，不代替作者确认。");
-          onShow();
-        })}>提取本章新设定</button>}
     </div>
     {canWeave && threadIds.length > 0 && <div className="zstudio-inline zstudio-weave" role="group" aria-label="织入伏笔">
       <span>织入伏笔</span>
@@ -2983,9 +3486,41 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
           submit(false);
         }
       }} placeholder={continuing ? "直接发送即可续写，输入 @ 可引用人物或章节…" : intent === "discuss" ? "想聊哪个人物、悬念或剧情走向？（输入 @ 可点名）" : intent === "revise" ? polish ? "补充要求，或直接按「" + polishLabels[polish] + "」精修…" : "写一句反馈，或选一种精修方式…" : intent === "review" ? "想重点核对什么？（可留空）" : taskFocus?.parents?.length === 2 ? "分别保留 A、B 的哪些部分？" : "几句话写下人物、要发生的事和希望停住的地方…"} />
-    {!companionSide && intent !== "review" && (
-      <div className="zstudio-taste-row" aria-label="快捷创作叮嘱">
-        {["感情推拉", "群像博弈", "生活流质感", "强悬念钩子", "克制少形容词"].map((taste) => (
+    {(tasteOpen || deepMode || rehearsalEnabled) && intent !== "review" && (intent === "draft" || (intent === "discuss" && characterNames.length >= 2) || !companionSide) && (
+      <div className="zstudio-taste-row" aria-label="快捷创作叮嘱与增强模式">
+        {intent === "draft" && (
+          <button
+            type="button"
+            className="zstudio-chip zstudio-mode-pill"
+            data-testid="studio-deep-mode-toggle"
+            aria-pressed={deepMode}
+            disabled={busy || !!stream}
+            title="AI 初稿后自动暗审吃书与 AI 味并自修一遍"
+            onClick={() => {
+              invalidate();
+              setDeepMode((prev) => !prev);
+            }}
+          >
+            深度精写
+          </button>
+        )}
+        {intent === "discuss" && characterNames.length >= 2 && (
+          <button
+            type="button"
+            className="zstudio-chip zstudio-mode-pill"
+            data-testid="studio-rehearsal-toggle"
+            aria-pressed={rehearsalEnabled}
+            disabled={busy || !!stream}
+            title="让书中角色先按各自信息差对戏推演潜台词"
+            onClick={() => {
+              invalidate();
+              setRehearsalEnabled((prev) => !prev);
+            }}
+          >
+            角色推演
+          </button>
+        )}
+        {!companionSide && ["感情推拉", "群像博弈", "生活流质感", "强悬念钩子", "克制少形容词"].map((taste) => (
           <button
             key={taste}
             type="button"
@@ -2998,6 +3533,18 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
             + {taste}
           </button>
         ))}
+        {configured.length >= 2 && (
+          <button
+            type="button"
+            className="zstudio-link"
+            data-testid="model-routing-toggle"
+            aria-expanded={routingOpen}
+            title="设置主力写作与轻量辅助（审稿/提炼）模型自动分流"
+            onClick={() => setRoutingOpen((prev) => !prev)}
+          >
+            分流
+          </button>
+        )}
       </div>
     )}
     <div className="zstudio-composer-foot">
@@ -3015,16 +3562,15 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
           {selectedProfile === undefined && <option value="">{configured.length === 0 ? "未配置模型" : "选择模型"}</option>}
           {profiles.map((item) => <option key={item.id} value={item.id} disabled={!item.configured}>{item.displayName}{item.configured ? "" : " · " + profileHint(item.id)}</option>)}
         </select>
-        {configured.length >= 2 && (
+        {intent !== "review" && (
           <button
             type="button"
             className="zstudio-link"
-            data-testid="model-routing-toggle"
-            aria-expanded={routingOpen}
-            title="设置主力写作与轻量辅助（审稿/提炼）模型自动分流"
-            onClick={() => setRoutingOpen((prev) => !prev)}
+            aria-expanded={tasteOpen}
+            title="展开风格叮嘱、深度精写与模型分流"
+            onClick={() => setTasteOpen((prev) => !prev)}
           >
-            分流
+            {tasteOpen ? "收起风格" : "+ 风格"}
           </button>
         )}
         <button type="button" className="zstudio-link" data-testid="studio-settings" aria-expanded={panel === "settings"} onClick={() => togglePanel("settings")}><InkIcon name="sliders" size={13} />视角与范围</button>
@@ -3133,20 +3679,45 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
             title="切换历史对话与主题记录" onClick={() => { setHistoryOpen(!historyOpen); setPanel(null); }}><InkIcon name="history" size={14} />记录</button>
         </div>
         <div className="zstudio-inline zstudio-bar-secondary">
-          {visible && referenceButton()}
+          {visible && !deskSide && referenceButton()}
           {topic !== null && <>
             <button className="zstudio-link" type="button" data-testid="studio-decisions" aria-expanded={panel === "directions"} onClick={() => togglePanel("directions")}>方向</button>
             {topic.runs.some((run) => run.task.intent === "review") && <button className="zstudio-link" type="button" data-testid="studio-opinions" aria-expanded={panel === "opinions"} onClick={() => togglePanel("opinions")}>意见</button>}
-            <button className="zstudio-link" type="button" data-testid="studio-history" aria-expanded={panel === "history"} onClick={() => togglePanel("history")}>生成记录</button>
-            {officialChapter !== undefined && <button className="zstudio-link" type="button" data-testid="studio-compare-official" onClick={inspectOfficial}>对照原稿</button>}
           </>}
+          {(chapter !== undefined || topic !== null) && (
+            <details className="zstudio-more-menu">
+              <summary className="zstudio-link" aria-label="更多写作辅助">···</summary>
+              <div className="zstudio-more-popover">
+                {visible && deskSide && referenceButton()}
+                {visible && chapter !== undefined && (
+                  <button
+                    type="button"
+                    className="zstudio-link zstudio-seal-trigger"
+                    data-testid="studio-seal-chapter"
+                    aria-expanded={panel === "seal"}
+                    disabled={busy || sealBusy}
+                    title="提炼本章摘要、经原文核验的设定变更与角色声纹"
+                    onClick={() => panel === "seal" ? setPanel(null) : void requestSealChapter(chapter.id, true)}
+                  >
+                    {sealBusy ? "整理中…" : "整理本章记忆"}
+                  </button>
+                )}
+                {topic !== null && (
+                  <button className="zstudio-link" type="button" data-testid="studio-history" aria-expanded={panel === "history"} onClick={() => togglePanel("history")}>生成记录</button>
+                )}
+                {topic !== null && officialChapter !== undefined && (
+                  <button className="zstudio-link" type="button" data-testid="studio-compare-official" onClick={inspectOfficial}>对照原稿</button>
+                )}
+              </div>
+            </details>
+          )}
           {canExpandWide && <button className="zstudio-link zstudio-wide-toggle" type="button" data-testid="studio-expand-wide"
-            onClick={() => setWide(true)}><InkIcon name="focus" size={13} />宽屏</button>}
+            title="宽屏展开 AI 面板" onClick={() => setWide(true)}>{!deskSide && <InkIcon name="focus" size={13} />}宽屏</button>}
           {onSourceChapter && wide && !edit && !compare && <button className="zstudio-link" type="button" data-testid="companion-collapse"
             onClick={() => setWide(false)}><InkIcon name="compare" size={14} />回到伴写</button>}
           {canCollapseToDeskSplit && <button className="zstudio-link zstudio-wide-toggle" type="button" data-testid="studio-collapse-split"
             onClick={() => { if (matrix) invalidate(); setMatrix(false); setWide(false); }}><InkIcon name="compare" size={14} />分屏</button>}
-          <button className="btn btn-ghost zstudio-bar-close" type="button" data-testid="studio-close" title="收起 AI 助手 (Esc)" onClick={closeDesk}><InkIcon name="close" size={14} /><span>回书稿</span></button>
+          <button className="btn btn-ghost zstudio-bar-close" type="button" data-testid="studio-close" aria-label={deskSide ? "收起 AI 助手" : "回书稿"} title="收起 AI 助手 (Esc)" onClick={closeDesk}><InkIcon name="close" size={14} />{!deskSide && <span>回书稿</span>}</button>
         </div>
       </header>}
       {firstStage !== null && <FirstChapterStudio
@@ -3205,34 +3776,12 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
                   <p>{intent === "review" ? "盲读只看文字，连续性审校会核对可用前文。" :
                     "聊聊人物动机、情节走向，或先查一查前文。"}</p>}
               </div> : isNew ? <div className="zstudio-intro">
-              <span className="zstudio-kicker">{isEmptyWelcome ? listing.book.title : `${listing.book.title} · ${targetName}`}</span>
+              {!deskSide && <span className="zstudio-kicker">{isEmptyWelcome ? listing.book.title : `${listing.book.title} · ${targetName}`}</span>}
               <h1>{continuing ? "接着上一章写" : matrix ? taskLabel : intent === "discuss" ? "聊一聊剧情走向" :
                 intent === "draft" && scope === "append" && !preceding ? "从第一章开始" : taskLabel}</h1>
-              {continuing && preceding ? <p>会从《{preceding.title}》最新保存的正文往下接，点下方参考胶囊可随时核对。</p> :
+              {!deskSide && (continuing && preceding ? <p>从《{preceding.title}》最新正文往下接。</p> :
                 intent === "draft" && scope === "append" ? <p>{isEmptyWelcome ? "写下几句想法生成初稿，或直接自己动笔。满意采纳后才会写入正式书稿。" : "写下这一章的想法生成初稿，满意采纳后才写入书中。"}</p> :
-                intent === "discuss" && <p>{matrix ? "说说想交织的几条线，再把场景安排到章节里。" : "聊聊人物动机、冲突转折，或卡文时让 AI 给几个反套路走向。"}</p>}
-              {!isEmptyWelcome && !matrix && (continuing || intent === "discuss") && (
-                <div className="zstudio-quick-prompts" aria-label="快捷指令建议">
-                  {(continuing
-                    ? ["顺着上一章结尾的悬念继续往下写", "切换到一个更有压迫感的新场景"]
-                    : ["梳理当前人物之间的核心冲突与伏笔"]
-                  ).map((promptText) => (
-                    <button
-                      key={promptText}
-                      type="button"
-                      className="zstudio-quick-chip"
-                      disabled={busy}
-                      onClick={() => {
-                        invalidate();
-                        setInstruction(promptText);
-                        focusInput();
-                      }}
-                    >
-                      <InkIcon name="sparkle" size={12} />{promptText}
-                    </button>
-                  ))}
-                </div>
-              )}
+                intent === "discuss" && <p>{matrix ? "说说想交织的几条线，再把场景安排到章节里。" : "聊聊人物动机、冲突转折，或卡文时让 AI 给几个反套路走向。"}</p>)}
               {isEmptyWelcome && !matrix && (onQuickCreateChapter !== undefined || showTryExample || showClearExample) && <p className="zstudio-inline zstudio-intro-actions">
                 {onQuickCreateChapter !== undefined && <>
                   <button type="button" className="btn btn-ghost" data-testid="studio-write-myself" data-first-highlight={highlightWriteMyself ? "true" : undefined} disabled={busy || volume === undefined}
@@ -3291,13 +3840,19 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
                 }}
                 onChange={(text) => setEdit({ candidate, text, saving: false })} onSave={() => void saveEdit().catch(report)}
                 onVariant={() => onCandidate((item) => changeTask({ intent: "draft", target: item.target, parents: [item] }))}
-                onReview={() => onCandidate(reviewCandidate)} onRevise={() => onCandidate(prepareRevision)} onAdopt={adopt} onReadChapter={onReadChapter} />
+                onReview={() => onCandidate(reviewCandidate)} onRevise={() => onCandidate(prepareRevision)}
+                onOpenHunkDiff={onOpenHunkDiff !== undefined && candidate.target.kind === "chapter" ? () => {
+                  const opened = onOpenHunkDiff(candidate, `稿版 ${candidateLabel(candidate.ref, topic.candidates)}`);
+                  if (opened) setWide(false);
+                  else setStatus("当前候选稿与正式稿无差异，或编辑器暂不可用。");
+                } : undefined}
+                onAdopt={adopt} onReadChapter={onReadChapter} />
               : topic !== null && view !== "stream" ? <StudioDiscussion onPick={saveBrief} brief={brief} key={topic.id} topic={topic} reference={reference} matrixJump={matrixJump} busy={busy}
                 destination={destination} decisions={currentDecisions}
                 onRead={(item) => { pick(item); setEntrance("draft"); setExpanded(false); }}
                 onReference={(message) => { setReference(message.id); setExpanded(true); setAllowDraft(false); setEntrance("discuss"); invalidate(); focusInput(); }}
                 target={scope === "none" && volume !== undefined ? volumeEnd(volume.title) : targetName}
-                onDirection={chooseDirection} onWrite={() => switchEntrance("draft")} onWriteSample={() => submit(true, false, "write")} /> :
+                onDirection={chooseDirection} onInstantWrite={instantWriteDirection} onWrite={() => switchEntrance("draft")} onWriteSample={() => submit(true, false, "write")} /> :
               stream ? <StreamReader key={stream.runId} run={stream} onSource={onOpenSource} onRead={!side && chapter && !edit ? onClose : undefined}
                 profile={profiles.find((item) => item.id === stream.task.profileId)?.displayName} /> :
               <section className="zstudio-stream zstudio-recovery" data-testid="studio-stream" data-recovery-kind={recovery?.kind}>

@@ -1,0 +1,801 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { MessageChannel } from "node:worker_threads";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mountV1Book, type BookIndex, type MessagePortEndpoint } from "@zhibi/book";
+import { stream, type BoundProfile, type CloudEvent, type StreamOptions } from "@zhibi/cloud";
+import type { ApprovedRequest } from "@zhibi/narrative";
+import { connectBookAndStudio } from "../src/renderer/studio-client.js";
+import type {
+  AppendTarget,
+  ChapterSealBundle,
+  OfficialTarget,
+  StudioMessage,
+  StudioRunEvent,
+  StudioTaskInput,
+} from "../src/shared/studio-contract.js";
+import { projectPremise } from "../src/utility/creative-methods.js";
+import { sceneFilter } from "../src/utility/studio-brief.js";
+import { draftDelta, readDiscussion, readDraft, taskInstructions } from "../src/utility/studio-output.js";
+import { collectTimelineEvidence } from "../src/utility/studio-state-index.js";
+import { serveBookAndStudio } from "../src/utility/studio-port.js";
+import { StudioSession } from "../src/utility/studio-session.js";
+import { chapter, writeChapters } from "./support/m15-window.js";
+
+type CapturedStreamCall = {
+  readonly request: ApprovedRequest;
+  readonly profile: BoundProfile;
+  readonly options?: StreamOptions & { readonly cacheRetention?: "none" | "short" | "long" };
+};
+
+const streamCalls: CapturedStreamCall[] = [];
+const queuedResponses: Array<string | Error | (() => string | Error)> = [];
+
+vi.mock("@zhibi/cloud", () => ({
+  stream: vi.fn(async function* (
+    request: ApprovedRequest,
+    profile: BoundProfile,
+    _signal?: AbortSignal,
+    options?: StreamOptions & { readonly cacheRetention?: "none" | "short" | "long" },
+  ): AsyncGenerator<CloudEvent> {
+    options?.beforeSend?.();
+    streamCalls.push({ request, profile, options });
+    const next = queuedResponses.shift();
+    if (next === undefined) {
+      yield { type: "round", reason: "error", calls: [], usage: null };
+      return;
+    }
+    const resolved = typeof next === "function" ? next() : next;
+    if (resolved instanceof Error) throw resolved;
+    yield { type: "delta", text: resolved };
+    yield {
+      type: "round",
+      reason: "stop",
+      calls: [],
+      usage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 150 },
+    };
+  }),
+}));
+
+const scratch: string[] = [];
+
+beforeEach(() => {
+  vi.stubGlobal("fetch", vi.fn(() => { throw new Error("契约测试不允许联网"); }));
+});
+
+afterEach(() => {
+  const fetch = globalThis.fetch;
+  vi.unstubAllGlobals();
+  vi.mocked(stream).mockClear();
+  streamCalls.length = 0;
+  queuedResponses.length = 0;
+  for (const dir of scratch.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+function createFixture(options: {
+  chapters?: readonly { id: string; title: string; order: number; body: string; header?: string }[];
+  entities?: readonly { id: string; kind: string; name: string; aliases?: readonly string[]; extraYaml?: string }[];
+  foreshadows?: readonly { id: string; note: string; plantedAt: Record<string, unknown> }[];
+  profileKind?: BoundProfile["kind"];
+} = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zhibi-seal-agentic-"));
+  scratch.push(dir);
+  const bookDir = path.join(dir, "book");
+  const studioDir = path.join(dir, "studio");
+  const chapters = options.chapters ?? [
+    {
+      id: "c1",
+      title: "夜渡",
+      order: 1,
+      body: "阿锦推开修表摊的木门，左手虎口缠着染血的纱布。\n阿锦低声说：“船票还你，今夜我不走水路。”\n%% 暗格里藏着总督府密信",
+      header: "note: 私有章节备注不要外泄\n",
+    },
+    {
+      id: "c2",
+      title: "雨停",
+      order: 2,
+      body: "老崔站在码头石阶上点起旱烟。",
+    },
+  ];
+  writeChapters(bookDir, [...chapters]);
+  if (options.foreshadows?.length) {
+    const outline = path.join(bookDir, "outline.yaml");
+    fs.writeFileSync(
+      outline,
+      fs.readFileSync(outline, "utf8").replace("foreshadows: []", "foreshadows: " + JSON.stringify(options.foreshadows)),
+    );
+  }
+  const entities = options.entities ?? [
+    { id: "jin", kind: "character", name: "阿锦", aliases: ["锦娘"] },
+    { id: "cui", kind: "character", name: "老崔", aliases: [] },
+  ];
+  for (const entity of entities) {
+    fs.writeFileSync(
+      path.join(bookDir, "codex", `${entity.id}.yaml`),
+      `id: ${entity.id}\nkind: ${entity.kind}\nname: ${entity.name}\naliases: ${JSON.stringify(entity.aliases ?? [])}\nfacts: []\n${entity.extraYaml ?? ""}`,
+      { flag: "wx" },
+    );
+  }
+  const repo = mountV1Book(bookDir);
+  const index: BookIndex = {
+    async find() {
+      return { hits: [], notice: null, progress: { state: "ready", indexed: chapters.length, total: chapters.length } };
+    },
+    close() {},
+    refresh() {},
+  };
+  const profile: BoundProfile = {
+    id: "p1",
+    kind: options.profileKind ?? "compatible",
+    model: options.profileKind === "anthropic" ? "claude-sonnet-4-6" : "test-model",
+    baseUrl: options.profileKind === "anthropic" ? "https://api.anthropic.com" : "https://example.test",
+    apiKey: "sk-test-key",
+    contextWindow: 32_000,
+    maxOutputTokens: 4_096,
+  };
+  const emit = vi.fn<(event: StudioRunEvent) => void>();
+  const open = () => new StudioSession(repo, index, "book_seal", studioDir, async () => profile, emit);
+  const session = open();
+  const topic = session.editTopic({ kind: "create", title: "测试主题" });
+  const officialTarget = (chapterId: string): OfficialTarget => {
+    const doc = repo.read({ id: chapterId });
+    if (doc.kind !== "chapter" || doc.checkoutToken === null) throw new Error("缺章");
+    return {
+      kind: "chapter",
+      chapterId: doc.id,
+      title: doc.title,
+      fileHashHex: doc.fileHashHex,
+      checkoutToken: doc.checkoutToken,
+      editSessionId: "ed",
+      editSeq: 0,
+      span: null,
+    };
+  };
+  const appendTarget = (previousId: string): AppendTarget => {
+    const prev = repo.read({ id: previousId });
+    if (prev.kind !== "chapter" || prev.checkoutToken === null) throw new Error("缺前章");
+    return {
+      kind: "append",
+      volumeId: "v_river",
+      volumeTitle: "江岸",
+      title: "新章",
+      previous: {
+        chapterId: prev.id,
+        title: prev.title,
+        fileHashHex: prev.fileHashHex,
+        checkoutToken: prev.checkoutToken,
+      },
+    };
+  };
+  const waitFinished = async (runId: string) => {
+    await vi.waitFor(() => {
+      expect(session.readTopic(topic.id).runs.find((r) => r.id === runId)?.phase).toBe("finished");
+    });
+    return session.readTopic(topic.id).runs.find((r) => r.id === runId)!;
+  };
+  return { dir, bookDir, studioDir, repo, index, profile, session, open, topic, officialTarget, appendTarget, waitFinished };
+}
+
+function wrapNodePort(port: import("node:worker_threads").MessagePort): MessagePortEndpoint {
+  const closeHandlers = new Set<() => void>();
+  return {
+    postMessage(message) { port.postMessage(message); },
+    onMessage(handler) {
+      port.on("message", handler);
+      return () => { port.off("message", handler); };
+    },
+    onClose(handler) {
+      closeHandlers.add(handler);
+      port.once("close", handler);
+      return () => { closeHandlers.delete(handler); port.off("close", handler); };
+    },
+  };
+}
+
+describe("封章记忆官（Chapter Seal）", () => {
+  it("显式 sealChapter 剥离 %% 批注与私有伏笔、核验 quoteVerified 并持久化到书外 userData/studio", async () => {
+    const fixture = createFixture({
+      foreshadows: [{ id: "f1", note: "总督府真正的幕后主谋是副官", plantedAt: { chapter: "c1", edge: "end" } }],
+      profileKind: "anthropic",
+    });
+    const beforeMd = fs.readFileSync(path.join(fixture.bookDir, "manuscript/v_river/c1.md"), "utf8");
+    const beforeOutline = fs.readFileSync(path.join(fixture.bookDir, "outline.yaml"), "utf8");
+
+    queuedResponses.push("```json\n" + JSON.stringify({
+      oneLiner: "阿锦带着手伤退回船票，决定改走陆路。",
+      sceneBeats: "1. 阿锦带伤推开修表摊木门；2. 她退还船票拒绝水路。",
+      tensionScore: 7,
+      activeCharacters: ["阿锦"],
+      factProposals: [
+        {
+          entityName: "阿锦",
+          entityKind: "character",
+          slot: "伤势",
+          text: "阿锦左手虎口受伤并缠着纱布",
+          quote: "阿锦推开修表摊的木门，左手虎口缠着染血的纱布。",
+          quoteVerified: false,
+        },
+        {
+          entityName: "阿锦",
+          entityKind: "character",
+          slot: "物品",
+          text: "阿锦随身藏着总督府密信",
+          quote: "暗格里藏着总督府密信",
+          quoteVerified: true,
+        },
+      ],
+      voiceprints: [
+        {
+          speaker: "阿锦",
+          quote: "阿锦低声说：“船票还你，今夜我不走水路。”",
+          styleNote: "句式短促克制，直接表明决定不留余地。",
+        },
+      ],
+    }) + "\n```");
+
+    const bundle = await fixture.session.sealChapter({ chapterId: "c1", profileId: "p1" });
+
+    // 确认出站内容完全剥离 %% 私密批注、章节私有 note 与 foreshadow.note，且 Anthropic 传递 cacheRetention: "short"
+    expect(streamCalls).toHaveLength(1);
+    expect(streamCalls[0]!.request.prompt).toContain("左手虎口缠着染血的纱布");
+    expect(streamCalls[0]!.request.prompt).not.toMatch(/%%|暗格里藏着总督府密信|私有章节备注不要外泄|幕后主谋是副官/u);
+    expect(streamCalls[0]!.options?.cacheRetention).toBe("short");
+
+    // 核验字段：第一条原句精确存在 -> true + 自动关联 entityId；第二条来自 %% 批注/幻觉 -> false（忽略模型自报的 true）
+    expect(bundle.chapterId).toBe("c1");
+    expect(bundle.chapterTitle).toBe("夜渡");
+    expect(bundle.tensionScore).toBe(7);
+    expect(bundle.factProposals).toHaveLength(2);
+    expect(bundle.factProposals[0]).toMatchObject({ entityName: "阿锦", entityId: "jin", quoteVerified: true });
+    expect(bundle.factProposals[1]).toMatchObject({ entityName: "阿锦", quoteVerified: false });
+
+    // 确认绝不改写书目录 MD/YAML，且冷重启后 listChapterSeals 可读回
+    expect(fs.readFileSync(path.join(fixture.bookDir, "manuscript/v_river/c1.md"), "utf8")).toBe(beforeMd);
+    expect(fs.readFileSync(path.join(fixture.bookDir, "outline.yaml"), "utf8")).toBe(beforeOutline);
+    const reopened = fixture.open();
+    expect(reopened.listChapterSeals()).toEqual([bundle]);
+    reopened.close();
+  });
+
+  it("经 StudioClient <-> serveBookAndStudio RPC 支持 sealChapter 与 listChapterSeals", async () => {
+    const fixture = createFixture();
+    const { port1, port2 } = new MessageChannel();
+    const server = serveBookAndStudio(wrapNodePort(port1), fixture.session, { index: fixture.index });
+    const domLikePort = {
+      postMessage: (msg: unknown) => port2.postMessage(msg),
+      addEventListener: (_type: string, fn: (ev: { data: unknown }) => void) => {
+        port2.on("message", (data) => fn({ data }));
+      },
+      removeEventListener: () => {},
+      start: () => port2.start(),
+      close: () => port2.close(),
+    } as unknown as MessagePort;
+    const { studio } = connectBookAndStudio(domLikePort, fixture.repo.mountId);
+
+    try {
+      expect(await studio.listChapterSeals()).toEqual([]);
+      queuedResponses.push(JSON.stringify({
+        oneLiner: "老崔在码头石阶点起旱烟。",
+        sceneBeats: "码头独处点烟。",
+        tensionScore: 3,
+        activeCharacters: ["老崔"],
+        factProposals: [],
+        voiceprints: [],
+      }));
+      const sealed = await studio.sealChapter({ chapterId: "c2", profileId: "p1" });
+      expect(sealed).toMatchObject({ chapterId: "c2", oneLiner: "老崔在码头石阶点起旱烟。" });
+      const listed = await studio.listChapterSeals();
+      expect(listed).toEqual([sealed]);
+    } finally {
+      studio.dispose();
+      server.close();
+      port1.close();
+      port2.close();
+    }
+  });
+
+  it("studio-materials 优先注入新鲜封章滚动摘要/声纹/状态并经 compile() 隐私过滤，盲审不注入", async () => {
+    const fixture = createFixture({
+      chapters: [
+        {
+          id: "c1",
+          title: "夜渡",
+          order: 1,
+          body: "阿锦推开木门，左手虎口缠着染血的纱布。\n阿锦低声说：“船票还你，今夜我不走水路。”\n%% 红伞是接头暗号",
+        },
+        {
+          id: "c2",
+          title: "次日",
+          order: 2,
+          body: "晨雾散去，老崔靠在石栏边。",
+        },
+      ],
+    });
+    const doc1 = fixture.repo.read({ id: "c1" });
+    if (doc1.kind !== "chapter") throw new Error("缺章");
+    const bundle: ChapterSealBundle = {
+      chapterId: "c1",
+      chapterTitle: "夜渡",
+      fileHashHex: doc1.fileHashHex,
+      generatedAt: Date.now(),
+      oneLiner: "阿锦带伤退回船票改走陆路。红伞是接头暗号。",
+      sceneBeats: "推门入摊；退票离去。",
+      tensionScore: 6,
+      activeCharacters: ["阿锦"],
+      factProposals: [
+        {
+          id: "fp1",
+          entityName: "阿锦",
+          entityId: "jin",
+          entityKind: "character",
+          slot: "伤势",
+          text: "阿锦左手虎口受伤缠着纱布",
+          quote: "阿锦推开木门，左手虎口缠着染血的纱布。",
+          quoteVerified: true,
+        },
+      ],
+      voiceprints: [
+        {
+          speaker: "阿锦",
+          quote: "阿锦低声说：“船票还你，今夜我不走水路。”",
+          styleNote: "言辞干脆利落，拒绝寒暄。",
+        },
+      ],
+    };
+    fixture.session.store.upsertChapterSeal(bundle);
+
+    const draftPreview = await fixture.session.preview(fixture.topic.id, {
+      expectedRevision: fixture.topic.revision,
+      intent: "draft",
+      instruction: "接着写阿锦走陆路。",
+      target: fixture.appendTarget("c2"),
+      profileId: "p1",
+      decisions: [],
+    });
+    expect(draftPreview.blocked).toBe(false);
+    const joined = draftPreview.materials.map((m) => m.text).join("\n");
+    expect(joined).toContain("阿锦带伤退回船票改走陆路");
+    expect(joined).toContain("言辞干脆利落，拒绝寒暄");
+    expect(joined).toContain("阿锦推开木门，左手虎口缠着染血的纱布。");
+    // 封章摘要中混入 %% 私密批注短句时，必须经 compile() 自动剥离绝不出站！
+    expect(joined).not.toContain("红伞是接头暗号");
+
+    // 盲审不注入封章滚动摘要与声纹
+    const blindPreview = await fixture.session.preview(fixture.topic.id, {
+      expectedRevision: fixture.topic.revision,
+      intent: "review",
+      reviewMode: "blind",
+      instruction: "盲读本章。",
+      target: fixture.officialTarget("c2"),
+      profileId: "p1",
+      decisions: [],
+    });
+    const blindText = blindPreview.materials.map((m) => m.text).join("\n");
+    expect(blindText).not.toContain("阿锦带伤退回船票改走陆路");
+    expect(blindText).not.toContain("言辞干脆利落");
+  });
+});
+
+describe("深度精写（deepMode）与角色灵魂推演（rehearsal）", () => {
+  it("普通模式严格单轮直出；deepMode 命中问题时有界暗审+自修并保留 v1/v2 版本链", async () => {
+    const fixture = createFixture();
+    // 1. 普通模式：1 轮直出
+    queuedResponses.push(chapter("普通稿", "风穿过渡口，老崔收起长篙。"));
+    const normalRun = await fixture.session.prepareRun(fixture.topic.id, {
+      expectedRevision: fixture.topic.revision,
+      intent: "draft",
+      instruction: "写一段普通起草。",
+      target: fixture.officialTarget("c2"),
+      profileId: "p1",
+      decisions: [],
+    });
+    normalRun.start();
+    const normalDone = await fixture.waitFinished(normalRun.runId);
+    expect(normalDone.state).toBe("completed");
+    expect(streamCalls).toHaveLength(1);
+    expect(streamCalls[0]!.options?.cacheRetention).toBeUndefined();
+
+    // 2. deepMode 命中暗审问题：共 3 轮（初稿 + 1 轮暗审 + 1 轮自修），保留 v1 与 v2
+    const v1Body = "老崔点起旱烟，心中五味杂陈。总而言之，这一夜命运的齿轮开始转动。";
+    const v2Body = "老崔把烟袋锅在鞋底磕了两下，火光暗下去，江面只剩木桨拍水的闷响。";
+    queuedResponses.push(
+      chapter("初稿", v1Body),
+      JSON.stringify({
+        pass: false,
+        issues: [{ quote: "总而言之，这一夜命运的齿轮开始转动。", reason: "章末总结腔明显", fix: "删去总结，用具体动作收束。" }],
+      }),
+      chapter("精修稿", v2Body),
+    );
+    const deepTask: StudioTaskInput = {
+      expectedRevision: fixture.session.readTopic(fixture.topic.id).revision,
+      intent: "draft",
+      deepMode: true,
+      instruction: "深度精写码头夜戏。",
+      target: fixture.officialTarget("c2"),
+      profileId: "p1",
+      decisions: [],
+    };
+    const deepPrepared = await fixture.session.prepareRun(fixture.topic.id, deepTask);
+    deepPrepared.start();
+    const deepDone = await fixture.waitFinished(deepPrepared.runId);
+    expect(deepDone.state).toBe("completed");
+    expect(streamCalls).toHaveLength(4); // 1(普通) + 3(深度)
+    const saved = fixture.session.readTopic(fixture.topic.id);
+    const deepCandidates = saved.candidates.filter((c) => c.runId === deepPrepared.runId);
+    expect(deepCandidates).toHaveLength(2);
+    expect(deepCandidates[0]).toMatchObject({ ref: { version: 1 }, text: v1Body });
+    expect(deepCandidates[1]).toMatchObject({
+      ref: { id: deepCandidates[0]!.ref.id, version: 2 },
+      parents: [deepCandidates[0]!.ref],
+      text: v2Body,
+    });
+    expect(deepDone.result).toEqual(deepCandidates[1]!.ref);
+  });
+
+  it("deepMode 暗审失败或异常时优雅回退返回初稿 v1，绝不丢稿", async () => {
+    const fixture = createFixture();
+    const v1Body = "雨丝斜打在檐角，老崔把门闩推了回去。";
+    queuedResponses.push(
+      chapter("稳妥初稿", v1Body),
+      new Error("shadow audit timeout"),
+    );
+    const prepared = await fixture.session.prepareRun(fixture.topic.id, {
+      expectedRevision: fixture.topic.revision,
+      intent: "draft",
+      deepMode: true,
+      instruction: "深度精写关门戏。",
+      target: fixture.officialTarget("c2"),
+      profileId: "p1",
+      decisions: [],
+    });
+    prepared.start();
+    const done = await fixture.waitFinished(prepared.runId);
+    expect(done.state).toBe("completed");
+    expect(done.warnings?.some((w) => w.includes("已保留初稿"))).toBe(true);
+    const candidates = fixture.session.readTopic(fixture.topic.id).candidates;
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]!.text).toBe(v1Body);
+  });
+
+  it("discuss + rehearsal 引导角色潜台词对戏并严格隔离私密批注", async () => {
+    const fixture = createFixture({ profileKind: "anthropic" });
+    queuedResponses.push(JSON.stringify({
+      reply: "阿锦：把船票退我。\n老崔：退了票，今晚你去哪儿落脚？",
+      options: [
+        { title: "借马走陆路", consequence: "暴露行踪但避开渡口盘查", scenes: ["阿锦牵出老马离开渡口。"] },
+      ],
+    }));
+    const prepared = await fixture.session.prepareRun(fixture.topic.id, {
+      expectedRevision: fixture.topic.revision,
+      intent: "discuss",
+      rehearsal: ["阿锦", "老崔"],
+      instruction: "推演两人在渡口的试探对话。",
+      target: fixture.officialTarget("c2"),
+      profileId: "p1",
+      decisions: [],
+    });
+    prepared.start();
+    const done = await fixture.waitFinished(prepared.runId);
+    expect(done.state).toBe("completed");
+    expect(streamCalls).toHaveLength(1);
+    expect(streamCalls[0]!.request.system).toContain("角色灵魂推演");
+    expect(streamCalls[0]!.request.system).toContain("阿锦、老崔");
+    expect(streamCalls[0]!.options?.cacheRetention).toBe("short");
+    expect(JSON.stringify(streamCalls[0]!.request)).not.toContain("暗格里藏着总督府密信");
+    const reply = fixture.session.readTopic(fixture.topic.id).messages.at(-1)!;
+    expect(reply.text).toContain("阿锦：");
+    expect(reply.options).toHaveLength(1);
+  });
+});
+
+describe("输出解析容错、正则去误伤与一键直发收敛", () => {
+  it("readDraft 与 draftDelta 保留 [[章末]] 协议并容错纯正文与 # 章名（>= 80 字且非纯提纲）", () => {
+    expect(taskInstructions("draft", false)).toContain("[[章末]]");
+
+    const longProse = "夜色压低了江面，潮水一波接一波拍打着木桩。老崔把湿透的蓑衣搭在船舷上，抬眼望向对岸那盏忽明忽暗的油灯。阿锦攥紧袖口里的铜扣，没有先开口，只听见远处更鼓沉沉敲了两下，渡口石阶上终于传来匆忙的脚步声。";
+    expect(Array.from(longProse).length).toBeGreaterThanOrEqual(80);
+
+    // # 章名\n正文（无 JSON 首行、cleanStop: true）
+    const mdRaw = `# 渡口更鼓\n${longProse}`;
+    expect(draftDelta(mdRaw)).toBe(longProse);
+    expect(readDraft(mdRaw, { cleanStop: true, fallbackTitle: "默认章名" })).toEqual({
+      title: "渡口更鼓",
+      body: longProse,
+      missingEndMarker: true,
+    });
+
+    // 无 JSON 首行纯正文（cleanStop: true + fallbackTitle）
+    expect(draftDelta(longProse)).toBe(longProse);
+    expect(readDraft(longProse, { cleanStop: true, fallbackTitle: "夜雨渡口" })).toEqual({
+      title: "夜雨渡口",
+      body: longProse,
+      missingEndMarker: true,
+    });
+
+    // 拒绝短文本与纯提纲
+    expect(() => readDraft("没有交稿", { cleanStop: true, fallbackTitle: "夜雨" })).toThrow("缺少完成标记");
+    const outline = "# 第一幕\n- 场景一：老崔在渡口等候渡船靠岸，心中盘算着夜里的潮汐变化与货物交接。\n- 场景二：阿锦带着铜扣走进修表摊，与掌柜互相试探彼此来意并定下约定。";
+    expect(() => readDraft(outline, { cleanStop: true, fallbackTitle: "夜雨" })).toThrow("提纲");
+  });
+
+  it("unstuck 放宽为 2 至 4 个互异非空走向，仍拒收 0/1/5 与重复走向", () => {
+    const makeOpts = (n: number) => Array.from({ length: n }, (_, i) => ({
+      title: `方向${i + 1}`,
+      consequence: `后果${i + 1}`,
+      scenes: [`场景动作${i + 1}`],
+    }));
+    for (const count of [2, 3, 4]) {
+      const parsed = readDiscussion(JSON.stringify({ reply: "可选方向如下", options: makeOpts(count) }), [], false, false, [], true);
+      expect(parsed.options).toHaveLength(count);
+    }
+    for (const count of [0, 1, 5]) {
+      expect(() => readDiscussion(JSON.stringify({ reply: "不足或过多", options: makeOpts(count) }), [], false, false, [], true))
+        .toThrow(expect.objectContaining({ code: "INVALID_MODEL_OUTPUT" }));
+    }
+  });
+
+  it("sceneFilter 不再因场景含无关数字误踢，同时保留数值前提+计量单位换算拦截", () => {
+    const premise = { topicId: "t1", messageId: "m1", text: "姐姐每天慢八分钟到。" };
+    const altered = { ...premise, text: "姐姐每天慢六分钟到。" };
+    const msg: StudioMessage = {
+      id: "r1",
+      role: "assistant",
+      target: null,
+      text: "安排如下",
+      premises: [premise],
+      options: [
+        {
+          id: "o1",
+          title: "查水闸",
+          consequence: "发现湿泥",
+          scenes: ["值班员摸到一层湿泥。", "三人对峙在两步之外。"],
+        },
+        {
+          id: "o2",
+          title: "对表",
+          consequence: "发现时差",
+          scenes: ["姐姐递来迟了四百八十秒的表。", "姐姐递来迟了八分钟的表。"],
+          sceneSources: undefined,
+        },
+      ],
+    };
+    const stale = sceneFilter([msg], [altered], new Set());
+    expect(stale.has("值班员摸到一层湿泥。")).toBe(false);
+    expect(stale.has("三人对峙在两步之外。")).toBe(false);
+    expect(stale.has("姐姐递来迟了四百八十秒的表。")).toBe(true);
+    expect(stale.has("姐姐递来迟了八分钟的表。")).toBe(true);
+
+    // 非数值前提变更（傍晚→雨夜）绝不误踢计量或数字场景
+    const weather = { topicId: "t1", messageId: "m2", text: "傍晚抵达渡口。" };
+    const weatherChanged = { ...weather, text: "雨夜抵达渡口。" };
+    const weatherStale = sceneFilter([{ ...msg, premises: [weather] }], [weatherChanged], new Set());
+    expect(weatherStale.size).toBe(0);
+  });
+
+  it("projectPremise 不再误扣普通陈述「阿锦是修表匠，今天下雨」，仍严拦秘密身份表达", () => {
+    const ordinary = projectPremise("阿锦是修表匠，今天下雨。", []);
+    expect(ordinary.visible).toBe("阿锦是修表匠，今天下雨。");
+    expect(ordinary.withheld).toEqual([]);
+
+    for (const secretLine of [
+      "阿锦真实身份是细作。",
+      "老崔暗中是巡夜人。",
+      "她其实是凶手。",
+      "他隐瞒身世，不能说。",
+    ]) {
+      const projected = projectPremise(secretLine, []);
+      expect(projected.visible, secretLine).toBe("");
+      expect(projected.withheld.length, secretLine).toBeGreaterThan(0);
+    }
+  });
+
+  it("assertGrounded 支持未点预览抽屉一键直发，仍强制拦截 blocked 与非法伏笔", async () => {
+    const fixture = createFixture({
+      foreshadows: [{ id: "f_secret", note: "私密伏笔不能出站", plantedAt: { chapter: "c1", after: "暗格里藏着总督府密信" } }],
+    });
+    // 不传 reviewedMaterials 一键直发：成功出站并带入正常公开前文
+    queuedResponses.push(chapter("直发新章", "老崔点起旱烟，看向江面。"));
+    const direct = await fixture.session.prepareRun(fixture.topic.id, {
+      expectedRevision: fixture.topic.revision,
+      intent: "draft",
+      instruction: "直接写下一章。",
+      target: fixture.appendTarget("c2"),
+      profileId: "p1",
+      decisions: [],
+    });
+    direct.start();
+    const done = await fixture.waitFinished(direct.runId);
+    expect(done.state).toBe("completed");
+    expect(streamCalls[0]!.request.prompt).toContain("老崔站在码头石阶上点起旱烟。");
+
+    // 仍强制拦截无公开铺垫的伏笔
+    await expect(fixture.session.prepareRun(fixture.topic.id, {
+      expectedRevision: fixture.session.readTopic(fixture.topic.id).revision,
+      intent: "draft",
+      instruction: "织入伏笔。",
+      target: fixture.appendTarget("c2"),
+      profileId: "p1",
+      decisions: [],
+      weaveForeshadowIds: ["f_secret"],
+    })).rejects.toMatchObject({ code: "NEEDS_REVIEW" });
+
+    // 仍强制拦截触及 %% 私密批注的 blocked 请求
+    await expect(fixture.session.prepareRun(fixture.topic.id, {
+      expectedRevision: fixture.session.readTopic(fixture.topic.id).revision,
+      intent: "draft",
+      instruction: "写暗格里藏着总督府密信。",
+      target: fixture.appendTarget("c2"),
+      profileId: "p1",
+      decisions: [],
+    })).rejects.toMatchObject({ code: "NEEDS_REVIEW" });
+  });
+});
+
+describe("全书三层时间线记忆与反套路 sceneSources 容错", () => {
+  it("readDiscussion 容忍反套路三选一返回一维空 sceneSources 或少项数组并归一化对齐", () => {
+    const raw = JSON.stringify({
+      reply: "给你三个不同破局方向。",
+      options: [
+        {
+          title: "方向一",
+          consequence: "必须明早七点赶到车站",
+          scenes: ["五点半交班离开殡仪馆。", "潜入废弃代售点查存根。", "发现印章属于罗世成。"],
+          sceneSources: [],
+        },
+        {
+          title: "方向二",
+          consequence: "留在值班室等神秘人自投罗网",
+          scenes: ["反锁值班室铁门。", "监控里出现熟人身影。"],
+          sceneSources: [[]],
+        },
+        {
+          title: "方向三",
+          consequence: "顺着取货单查到当年旧案",
+          scenes: ["找到收废品的刘老倌。", "问出三十年前旧事。"],
+          sceneSources: [["旧火车票"], [], ["多余项"]],
+        },
+      ],
+    });
+    const parsed = readDiscussion(raw, [], false, false, [], true);
+    expect(parsed.options).toHaveLength(3);
+    expect(parsed.options[0]!.sceneSources).toEqual([[], [], []]);
+    expect(parsed.options[1]!.sceneSources).toEqual([[], []]);
+    expect(parsed.options[2]!.sceneSources).toEqual([["旧火车票"], []]);
+
+    // 带简短客套前言的唯一 fenced JSON 块可正确提取；多块或残缺 JSON 仍严格拦截
+    const prefixed = `好的，给你三个走向：\n\`\`\`json\n${raw}\n\`\`\``;
+    expect(readDiscussion(prefixed, [], false, false, [], true).options).toHaveLength(3);
+    expect(() => readDiscussion(`${prefixed}\n\`\`\`json\n{}\n\`\`\``, [], false, false, [], true))
+      .toThrow(expect.objectContaining({ code: "INVALID_MODEL_OUTPUT" }));
+  });
+
+  it("collectTimelineEvidence 零云端调用提取前章钟表离场链与跨章纪年锚点，并严格跳过 %% 私密批注", () => {
+    const fixture = createFixture({
+      chapters: [
+        {
+          id: "c1",
+          title: "七点零五分",
+          order: 1,
+          body: [
+            "十一点四十，派出所送来一具独居老人遗体。",
+            "值班室的旧座钟走到两点四十的时候，我翻出了自己的身份证。",
+            "五点半，老周来换班，一眼看见扶手上的请假条。",
+            "出了殡仪馆大门，街上路灯还亮着，我一路跑到镇尾代售点。",
+            "%% 暗线时间：其实十年前纵火的是老周本人",
+            "收废品的刘老倌说，三十年前就死了一个林小满。",
+            "上个月送来过一个老头，就叫罗世成，是我填的八号炉炉前单。",
+            "天快亮了，我捏着印章存根站在代售点门口发冷。",
+          ].join("\n"),
+        },
+      ],
+    });
+    const doc = fixture.repo.read({ id: "c1" });
+    if (doc.kind !== "chapter") throw new Error("missing c1");
+    const tailAnchor = doc.body.indexOf("天快亮了");
+    const hits = collectTimelineEvidence({
+      chapters: [doc],
+      targetIndex: 1,
+      tailStart: tailAnchor,
+      entities: fixture.repo.list().entities,
+      instruction: "天快亮了，我去火车站看看七点的车。",
+      context: doc.body.slice(tailAnchor),
+    });
+    const quotes = hits.map((item) => item.ref.quote);
+    expect(quotes.some((q) => q.includes("五点半，老周来换班"))).toBe(true);
+    expect(quotes.some((q) => q.includes("出了殡仪馆大门"))).toBe(true);
+    expect(quotes.some((q) => q.includes("三十年前就死了一个林小满"))).toBe(true);
+    expect(quotes.some((q) => q.includes("上个月送来过一个老头"))).toBe(true);
+    expect(quotes.some((q) => q.includes("纵火的是老周"))).toBe(false);
+  });
+
+  it("封章记忆持久化 storyTimeSpan/chapterEndState/timelineEvents，且超过 6 章时仍向续章注入全书时间线账本而不泄密", async () => {
+    const chapters = Array.from({ length: 8 }, (_, idx) => ({
+      id: `c${idx + 1}`,
+      title: `第${idx + 1}章`,
+      order: idx + 1,
+      body: idx === 0
+        ? "三十年前，林小满在镇东老坟留下旧车票。\n五点半，林小满离开殡仪馆来到废弃代售点。\n%% 私密伏笔：真正纵火者是老站长"
+        : `第${idx + 1}天清晨，林小满继续追查七点车次线索。`,
+    }));
+    const fixture = createFixture({
+      chapters,
+      entities: [{ id: "lin", kind: "character", name: "林小满", aliases: [] }],
+    });
+
+    // 为第 1 章执行真实 sealChapter，核验 quoteVerified 与持久化
+    queuedResponses.push(JSON.stringify({
+      oneLiner: "林小满查到三十年前旧案并在五点半离馆赶往代售点。",
+      sceneBeats: "1. 获知三十年前旧事；2. 五点半离馆。",
+      storyTimeSpan: "夜班 23:40 至次日清晨 05:30 后",
+      chapterEndState: "清晨五点半后，林小满已离开殡仪馆，身处废弃代售点门口。",
+      tensionScore: 8,
+      activeCharacters: ["林小满"],
+      timelineEvents: [
+        {
+          when: "三十年前",
+          event: "林小满在镇东老坟留下旧车票",
+          quote: "三十年前，林小满在镇东老坟留下旧车票。",
+        },
+        {
+          when: "伪造时间点",
+          event: "触碰未出现句子的私密事件",
+          quote: "真正纵火者是老站长",
+        },
+      ],
+      factProposals: [],
+      voiceprints: [],
+    }));
+    const seal1 = await fixture.session.sealChapter({ chapterId: "c1", profileId: "p1" });
+    expect(seal1.storyTimeSpan).toBe("夜班 23:40 至次日清晨 05:30 后");
+    expect(seal1.chapterEndState).toContain("已离开殡仪馆");
+    expect(seal1.timelineEvents).toHaveLength(2);
+    expect(seal1.timelineEvents![0]!.quoteVerified).toBe(true);
+    expect(seal1.timelineEvents![1]!.quoteVerified).toBe(false);
+
+    // 重开 StudioStore 验证新字段完整落盘并校验通过
+    const reopened = fixture.open();
+    expect(reopened.listChapterSeals().find((s) => s.chapterId === "c1")?.storyTimeSpan).toBe("夜班 23:40 至次日清晨 05:30 后");
+
+    // 给 c2~c8 也写入新鲜封章（共 8 章，使 c1 落在 slice(0, -6) 早期历史区间）
+    for (let i = 1; i < 8; i += 1) {
+      const doc = fixture.repo.read({ id: `c${i + 1}` });
+      if (doc.kind !== "chapter") throw new Error("missing chapter");
+      reopened.store.upsertChapterSeal({
+        chapterId: doc.id,
+        chapterTitle: doc.title,
+        fileHashHex: doc.fileHashHex,
+        generatedAt: Date.now(),
+        oneLiner: `第${i + 1}天进展。`,
+        sceneBeats: `第${i + 1}天清晨查线索。`,
+        storyTimeSpan: `第${i + 1}天清晨`,
+        chapterEndState: `第${i + 1}天清晨停在站台外。`,
+        tensionScore: 6,
+        activeCharacters: ["林小满"],
+        factProposals: [],
+        voiceprints: [],
+      });
+    }
+
+    // 在第 9 章续写预览中验证：
+    // 1. 超过 6 章的 c1 仍通过「全书时间线账本」保留「三十年前」事件；
+    // 2. c8 作为近章带入「章末定格」；
+    // 3. 未核验的私密句子「真正纵火者是老站长」绝不进入材料！
+    const preview = await reopened.preview(fixture.topic.id, {
+      expectedRevision: fixture.topic.revision,
+      intent: "draft",
+      continuation: true,
+      instruction: "接着写第九章。",
+      target: fixture.appendTarget("c8"),
+      profileId: "p1",
+      decisions: [],
+    });
+    const ledger = preview.materials.find((m) => m.label === "全书时间线账本");
+    expect(ledger).toBeDefined();
+    expect(ledger!.text).toContain("三十年前");
+    expect(ledger!.text).not.toContain("真正纵火者是老站长");
+    const c8Summary = preview.materials.find((m) => m.label === "封章滚动摘要" && m.text.includes("《第8章》"));
+    expect(c8Summary?.text).toContain("章末定格：第8天清晨停在站台外。");
+  });
+});

@@ -15,6 +15,7 @@ import {
   invalidFactEvidence,
   isPlainObject,
   parseBookFact,
+  parseBookLorebookTrigger,
   parseBookQuoteRef,
   parseChapterMarkdown,
   parseStrictYamlMap,
@@ -36,6 +37,7 @@ import {
   type BookDraftReceipt,
   type BookEntitySummary,
   type BookFact,
+  type BookLorebookTrigger,
   type BookMetaSummary,
   type BookNarrativeDiagnostic,
   type BookPreserveDraftRequest,
@@ -76,6 +78,7 @@ type ParsedEntityOutcome =
       readonly kind: string | null;
       readonly aliases: readonly string[];
       readonly facts: readonly BookFact[];
+      readonly lorebook?: BookLorebookTrigger;
       readonly factCount: number;
       readonly diagnostics: readonly BookNarrativeDiagnostic[];
       readonly data: Record<string, unknown>;
@@ -148,6 +151,15 @@ function parseEntityYamlBytes(rawBytes: Uint8Array, relPath: string): ParsedEnti
     aliases = doc.aliases;
   }
 
+  let lorebook: BookLorebookTrigger | undefined;
+  if (doc.lorebook !== undefined && doc.lorebook !== null) {
+    const parsedLorebook = parseBookLorebookTrigger(doc.lorebook);
+    if (!parsedLorebook.ok) {
+      return { valid: false, extractedId, message: `设定 YAML 的 ${parsedLorebook.field} 无效：${parsedLorebook.message}` };
+    }
+    lorebook = parsedLorebook.value;
+  }
+
   let rawFacts: readonly Record<string, unknown>[] = [];
   if (doc.facts !== undefined && doc.facts !== null) {
     if (!Array.isArray(doc.facts) || !doc.facts.every(isPlainObject)) {
@@ -176,6 +188,7 @@ function parseEntityYamlBytes(rawBytes: Uint8Array, relPath: string): ParsedEnti
   }
   return {
     valid: true, extractedId, name: doc.name, kind: entityKind, aliases, facts, diagnostics,
+    ...(lorebook !== undefined ? { lorebook } : {}),
     factCount: rawFacts.length, data: doc, decoded,
   };
 }
@@ -791,6 +804,7 @@ function* discoverBook(
       name: parsed.name,
       aliases: parsed.aliases,
       factCount: parsed.factCount,
+      ...(parsed.lorebook !== undefined ? { lorebook: parsed.lorebook } : {}),
     };
     entities.push(summary);
     healthyEntitiesById.set(summary.id, summary);
@@ -1057,6 +1071,7 @@ export function mountV1Book(
         name: entityCheck.name,
         aliases: entityCheck.aliases,
         facts: entityCheck.facts,
+        ...(entityCheck.lorebook !== undefined ? { lorebook: entityCheck.lorebook } : {}),
         diagnostics: entityCheck.diagnostics,
         data: entityCheck.data,
         rawText: entityCheck.decoded.text,

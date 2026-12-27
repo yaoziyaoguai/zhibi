@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { defaultKeymap, historyKeymap, isolateHistory, redo, undo } from "@codemirror/commands";
-import { Compartment, EditorSelection, EditorState, Prec, RangeSetBuilder, StateEffect, StateField, Transaction, type Text } from "@codemirror/state";
-import { Decoration, EditorView, keymap, placeholder, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import { Annotation, Compartment, EditorSelection, EditorState, Prec, RangeSetBuilder, StateEffect, StateField, Transaction, type Range, type Text } from "@codemirror/state";
+import { Decoration, EditorView, keymap, placeholder, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { privateNoteRanges } from "@zhibi/narrative";
 import {
   BookReadError,
@@ -29,6 +29,7 @@ import {
   loadEditorErgonomics,
   type EditorErgonomics,
 } from "./editor-ergonomics.js";
+import { computeParagraphHunks, resolveHunkRange, type ParagraphDiffHunk } from "./editor-hunk-diff.js";
 import { comparisonExternalVersions, readComparison, RecoveryComparison, type Comparison } from "./RecoveryComparison.js";
 import "./editor-flow.css";
 
@@ -83,6 +84,7 @@ export interface ChapterEditorAccess {
   selectSpan(span: ExactSpan, options?: SpanSelectionOptions): string | null;
   acceptNewOrder(doc: BookChapterDocument): void;
   applyWritingChange(change: { readonly from: number; readonly to: number; readonly insert: string }): void;
+  openHunkReview?(proposedBody: string, label?: string): boolean;
 }
 
 export interface InlineAiCommandPayload {
@@ -208,6 +210,308 @@ export function resolveChapterSpan(state: EditorState, span: ExactSpan, version:
   }
   return locatePublicSpan(state.doc.toString(), span, exact === true);
 }
+
+export interface ActiveHunkReview {
+  readonly label?: string;
+  readonly hunks: readonly ParagraphDiffHunk[];
+}
+
+const hunkReviewActionAnnotation = Annotation.define<"accept" | "reject" | "accept-all">();
+export const setHunkReviewEffect = StateEffect.define<ActiveHunkReview | null>();
+export const removeHunkEffect = StateEffect.define<string>();
+
+function stripSingleEdgeBreak(text: string): string {
+  let out = text;
+  if (out.startsWith("\r\n")) out = out.slice(2);
+  else if (out.startsWith("\n") || out.startsWith("\r")) out = out.slice(1);
+  if (out.endsWith("\r\n")) out = out.slice(0, -2);
+  else if (out.endsWith("\n") || out.endsWith("\r")) out = out.slice(0, -1);
+  return out;
+}
+
+function safeHunkTargetRange(docText: string, hunk: ParagraphDiffHunk): { readonly from: number; readonly to: number } | null {
+  const resolved = resolveHunkRange(docText, hunk);
+  if (resolved !== null) return resolved;
+  // 若文中存在重复段落导致上下文消歧失败，仍允许使用 CM6 事务精确跟踪到的未污染坐标。
+  if (hunk.from < 0 || hunk.to > docText.length || hunk.from > hunk.to) return null;
+  if (hunk.kind === "insert") {
+    if (hunk.from !== hunk.to) return null;
+    const touches = privateNoteRanges(docText).some((note) => note.fromU16 < hunk.from && hunk.from < note.toU16);
+    return touches ? null : { from: hunk.from, to: hunk.to };
+  }
+  if (docText.slice(hunk.from, hunk.to) !== hunk.original) return null;
+  if (overlapsPrivateNoteLine(docText, hunk.from, hunk.to)) return null;
+  return { from: hunk.from, to: hunk.to };
+}
+
+export function dispatchAcceptHunk(view: EditorView, hunkId: string): boolean {
+  if (view.state.readOnly || view.compositionStarted) return false;
+  const review = view.state.field(hunkDiffField, false);
+  if (!review) return false;
+  const hunk = review.hunks.find((item) => item.id === hunkId);
+  if (!hunk) return false;
+  const target = safeHunkTargetRange(view.state.doc.toString(), hunk);
+  if (target === null) {
+    view.dispatch({
+      effects: removeHunkEffect.of(hunk.id),
+      annotations: [Transaction.addToHistory.of(false), hunkReviewActionAnnotation.of("reject")],
+    });
+    return false;
+  }
+  view.dispatch({
+    changes: { from: target.from, to: target.to, insert: hunk.proposed },
+    effects: removeHunkEffect.of(hunk.id),
+    annotations: [isolateHistory.of("full"), hunkReviewActionAnnotation.of("accept")],
+  });
+  return true;
+}
+
+export function dispatchRejectHunk(view: EditorView, hunkId: string): boolean {
+  const review = view.state.field(hunkDiffField, false);
+  if (!review || !review.hunks.some((item) => item.id === hunkId)) return false;
+  view.dispatch({
+    effects: removeHunkEffect.of(hunkId),
+    annotations: [Transaction.addToHistory.of(false), hunkReviewActionAnnotation.of("reject")],
+  });
+  return true;
+}
+
+export function dispatchAcceptAllHunks(view: EditorView): boolean {
+  if (view.state.readOnly || view.compositionStarted) return false;
+  const review = view.state.field(hunkDiffField, false);
+  if (!review || review.hunks.length === 0) return false;
+  const docText = view.state.doc.toString();
+  const resolvedChanges: { from: number; to: number; insert: string }[] = [];
+  for (const hunk of review.hunks) {
+    const target = safeHunkTargetRange(docText, hunk);
+    if (target === null) continue;
+    resolvedChanges.push({ from: target.from, to: target.to, insert: hunk.proposed });
+  }
+  resolvedChanges.sort((a, b) => a.from - b.from || a.to - b.to);
+  const nonOverlapping: { from: number; to: number; insert: string }[] = [];
+  let cursor = 0;
+  for (const change of resolvedChanges) {
+    if (change.from < cursor) continue;
+    nonOverlapping.push(change);
+    cursor = change.to;
+  }
+  if (nonOverlapping.length === 0) {
+    view.dispatch({
+      effects: setHunkReviewEffect.of(null),
+      annotations: [Transaction.addToHistory.of(false), hunkReviewActionAnnotation.of("reject")],
+    });
+    return false;
+  }
+  view.dispatch({
+    changes: nonOverlapping,
+    effects: setHunkReviewEffect.of(null),
+    annotations: [isolateHistory.of("full"), hunkReviewActionAnnotation.of("accept-all")],
+  });
+  return true;
+}
+
+class HunkPreviewWidget extends WidgetType {
+  constructor(readonly hunk: ParagraphDiffHunk) {
+    super();
+  }
+
+  override eq(other: WidgetType): boolean {
+    if (!(other instanceof HunkPreviewWidget)) return false;
+    return (
+      this.hunk.id === other.hunk.id &&
+      this.hunk.kind === other.hunk.kind &&
+      this.hunk.from === other.hunk.from &&
+      this.hunk.to === other.hunk.to &&
+      this.hunk.proposed === other.hunk.proposed
+    );
+  }
+
+  override toDOM(view: EditorView): HTMLElement {
+    const card = document.createElement("div");
+    card.className = "cm-hunk-card";
+    card.dataset.testid = "cm6-hunk-card";
+    card.dataset.hunkId = this.hunk.id;
+    card.dataset.hunkKind = this.hunk.kind;
+
+    if (this.hunk.kind === "delete") {
+      const whitespaceOnly = this.hunk.original.trim().length === 0;
+      if (whitespaceOnly) card.classList.add("cm-hunk-card-whitespace");
+      const badge = document.createElement("div");
+      badge.className = "cm-hunk-delete-label";
+      badge.textContent = whitespaceOnly ? "建议清理多余空行" : "建议删除此段";
+      card.appendChild(badge);
+    } else {
+      const body = document.createElement("div");
+      body.className = "cm-hunk-proposed";
+      const displayText = this.hunk.kind === "insert" ? stripSingleEdgeBreak(this.hunk.proposed) : this.hunk.proposed;
+      body.textContent = displayText.length > 0 ? displayText : "（空段）";
+      card.appendChild(body);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "cm-hunk-actions";
+
+    const acceptBtn = document.createElement("button");
+    acceptBtn.type = "button";
+    acceptBtn.className = "cm-hunk-btn cm-hunk-btn-accept";
+    acceptBtn.dataset.testid = "cm6-hunk-accept";
+    acceptBtn.textContent = "✓ 采纳此段";
+    acceptBtn.addEventListener("mousedown", (event) => event.preventDefault());
+    acceptBtn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      dispatchAcceptHunk(view, this.hunk.id);
+    });
+
+    const rejectBtn = document.createElement("button");
+    rejectBtn.type = "button";
+    rejectBtn.className = "cm-hunk-btn cm-hunk-btn-reject";
+    rejectBtn.dataset.testid = "cm6-hunk-reject";
+    rejectBtn.textContent = "✕ 保留原段";
+    rejectBtn.addEventListener("mousedown", (event) => event.preventDefault());
+    rejectBtn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      dispatchRejectHunk(view, this.hunk.id);
+    });
+
+    actions.append(acceptBtn, rejectBtn);
+    card.appendChild(actions);
+    return card;
+  }
+
+  override ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+function mapHunkThroughTransaction(tr: Transaction, hunk: ParagraphDiffHunk, nextDocText: string): ParagraphDiffHunk | null {
+  let overlapped = false;
+  tr.changes.iterChangedRanges((start, end) => {
+    if (hunk.kind === "insert") {
+      if (start < hunk.from && end > hunk.from) overlapped = true;
+    } else if (start < hunk.to && end > hunk.from) {
+      overlapped = true;
+    }
+  });
+  if (overlapped) return null;
+
+  const from = tr.changes.mapPos(hunk.from, 1);
+  const to = hunk.kind === "insert" ? from : tr.changes.mapPos(hunk.to, -1);
+  if (from < 0 || to > nextDocText.length || from > to) return null;
+
+  if (hunk.kind !== "insert") {
+    if (to - from !== hunk.original.length || nextDocText.slice(from, to) !== hunk.original) return null;
+    if (overlapsPrivateNoteLine(nextDocText, from, to)) return null;
+  } else {
+    const insidePrivate = privateNoteRanges(nextDocText).some((note) => note.fromU16 < from && from < note.toU16);
+    if (insidePrivate) return null;
+  }
+
+  return { ...hunk, from, to };
+}
+
+function hunkDecorations(review: ActiveHunkReview | null, doc: Text): DecorationSet {
+  if (!review || review.hunks.length === 0) return Decoration.none;
+  const ranges: Range<Decoration>[] = [];
+  for (const hunk of review.hunks) {
+    if (hunk.from < 0 || hunk.to > doc.length || hunk.from > hunk.to) continue;
+    if (hunk.kind === "replace") {
+      if (hunk.from < hunk.to) {
+        ranges.push(
+          Decoration.mark({
+            class: "cm-hunk-removed",
+            attributes: { "data-hunk-id": hunk.id },
+          }).range(hunk.from, hunk.to),
+        );
+      }
+      ranges.push(
+        Decoration.widget({
+          widget: new HunkPreviewWidget(hunk),
+          side: 1,
+          block: true,
+        }).range(hunk.to),
+      );
+    } else if (hunk.kind === "delete") {
+      const markFrom = hunk.original.startsWith("\n") && hunk.to - hunk.from > 1 ? hunk.from + 1 : hunk.from;
+      const markTo = hunk.original.endsWith("\n") && hunk.to - markFrom > 1 ? hunk.to - 1 : hunk.to;
+      if (markFrom < markTo) {
+        ranges.push(
+          Decoration.mark({
+            class: "cm-hunk-removed",
+            attributes: { "data-hunk-id": hunk.id },
+          }).range(markFrom, markTo),
+        );
+      }
+      ranges.push(
+        Decoration.widget({
+          widget: new HunkPreviewWidget(hunk),
+          side: 1,
+          block: true,
+        }).range(markTo),
+      );
+    } else {
+      ranges.push(
+        Decoration.widget({
+          widget: new HunkPreviewWidget(hunk),
+          side: hunk.from === doc.length ? 1 : -1,
+          block: true,
+        }).range(hunk.from),
+      );
+    }
+  }
+  return Decoration.set(ranges, true);
+}
+
+export const hunkDiffField = StateField.define<ActiveHunkReview | null>({
+  create: () => null,
+  update(value, tr) {
+    for (const effect of tr.effects) {
+      if (effect.is(setHunkReviewEffect)) {
+        return effect.value && effect.value.hunks.length > 0 ? effect.value : null;
+      }
+    }
+    if (value === null) return null;
+
+    const action = tr.annotation(hunkReviewActionAnnotation);
+    let nextHunks = value.hunks;
+    const removedIds = new Set<string>();
+    for (const effect of tr.effects) {
+      if (effect.is(removeHunkEffect)) removedIds.add(effect.value);
+    }
+    if (removedIds.size > 0) {
+      nextHunks = nextHunks.filter((hunk) => !removedIds.has(hunk.id));
+    }
+    if (nextHunks.length === 0) return null;
+
+    if (!tr.docChanged) {
+      return removedIds.size > 0 ? { ...value, hunks: nextHunks } : value;
+    }
+
+    // 手动撤销/重做或大段手工编辑时自动安全退出原位对比，避免视图与正文脱节。
+    if (!action) {
+      if (tr.isUserEvent("undo") || tr.isUserEvent("redo")) return null;
+      let changedChars = 0;
+      tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+        changedChars += (toA - fromA) + inserted.length;
+      });
+      if (changedChars > 48) return null;
+    }
+
+    const nextDocText = tr.newDoc.toString();
+    const mapped: ParagraphDiffHunk[] = [];
+    for (const hunk of nextHunks) {
+      const next = mapHunkThroughTransaction(tr, hunk, nextDocText);
+      if (next !== null) {
+        mapped.push(next);
+      } else if (!action) {
+        return null;
+      }
+    }
+    return mapped.length > 0 ? { ...value, hunks: mapped } : null;
+  },
+  provide: (field) => EditorView.decorations.compute([field], (state) => hunkDecorations(state.field(field), state.doc)),
+});
 
 /** 按当前阅读章与回溯时点（worldAsOf）保守过滤人物悬停卡事实，杜绝跨章剧透或展示已过期设定。 */
 export function filterEntityFactsAtChapter(
@@ -431,6 +735,17 @@ export function ChapterEditor({
     readonly left: number;
     readonly top: number;
   } | null>(null);
+  const [activeCritique, setActiveCritique] = useState<{
+    readonly opinionId: string;
+    readonly text: string;
+    readonly quote: string;
+    readonly left: number;
+    readonly top: number;
+  } | null>(null);
+  const critiqueCardRef = useRef<HTMLDivElement>(null);
+  const activeCritiqueIdRef = useRef<string | null>(null);
+  activeCritiqueIdRef.current = activeCritique?.opinionId ?? null;
+  const [hunkBar, setHunkBar] = useState<{ readonly label?: string; readonly count: number } | null>(null);
   const hoverCacheRef = useRef<Map<string, BookEntityDocument>>(new Map());
   const titleHost = useRef<HTMLInputElement>(null);
   const editorHost = useRef<HTMLDivElement>(null);
@@ -466,6 +781,53 @@ export function ChapterEditor({
     setHoverEntity(null);
     setInlineAi(null);
   }, [doc.id, entities]);
+
+  useEffect(() => {
+    setActiveCritique(null);
+    setHunkBar(null);
+  }, [doc.id]);
+
+  useEffect(() => {
+    if (!activeCritique) return;
+    const latest = critiqueAnchors.find((item) => item.opinionId === activeCritique.opinionId);
+    if (!latest) {
+      setActiveCritique(null);
+      return;
+    }
+    if (latest.text !== activeCritique.text) {
+      setActiveCritique((prev) => (prev ? { ...prev, text: latest.text } : null));
+    }
+  }, [activeCritique, critiqueAnchors]);
+
+  useEffect(() => {
+    if (!activeCritique) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setActiveCritique(null);
+        editor.current?.view.focus();
+      }
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (
+        event.target instanceof HTMLElement &&
+        !critiqueCardRef.current?.contains(event.target) &&
+        !event.target.closest("[data-opinion-id]")
+      ) {
+        setActiveCritique(null);
+      }
+    };
+    const stage = editor.current?.view.dom.closest(".formal-stage");
+    const onScroll = () => setActiveCritique(null);
+    window.addEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onPointerDown);
+    stage?.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown);
+      stage?.removeEventListener("scroll", onScroll);
+    };
+  }, [activeCritique]);
 
   useEffect(() => {
     wordCountCallback.current?.(doc.id, counts.total);
@@ -553,6 +915,7 @@ export function ChapterEditor({
           passage.of([]),
           mentionComp.of(buildEntityMentionPlugin(entities, ergonomicsRef.current.entityHighlight)),
           critiqueAnchorField,
+          hunkDiffField,
           Prec.high(keymap.of([
             {
               key: "Mod-k",
@@ -607,12 +970,30 @@ export function ChapterEditor({
             return false;
           }),
           EditorView.domEventHandlers({
-            click(event) {
+            click(event, cmView) {
               const target = event.target instanceof HTMLElement ? event.target : null;
               if (!target) return false;
               const critiqueEl = target.closest<HTMLElement>("[data-opinion-id]");
-              if (critiqueEl?.dataset.opinionId && selectCritiqueCallback.current) {
-                selectCritiqueCallback.current(critiqueEl.dataset.opinionId);
+              const opinionId = critiqueEl?.dataset.opinionId;
+              if (opinionId) {
+                selectCritiqueCallback.current?.(opinionId);
+                const fieldState = cmView.state.field(critiqueAnchorField);
+                const anchor = fieldState.anchors.find((item) => item.opinionId === opinionId);
+                const tracked = fieldState.tracked.get(opinionId);
+                if (anchor && tracked?.range) {
+                  const rect = critiqueEl.getBoundingClientRect();
+                  const left = Math.max(16, Math.min(rect.left, window.innerWidth - 360));
+                  const top = Math.max(56, Math.min(rect.bottom + 8, window.innerHeight - 210));
+                  setHoverEntity(null);
+                  setInlineAi(null);
+                  setActiveCritique({
+                    opinionId,
+                    text: anchor.text,
+                    quote: cmView.state.sliceDoc(tracked.range.from, tracked.range.to),
+                    left,
+                    top,
+                  });
+                }
                 return false;
               }
               const entityEl = target.closest<HTMLElement>("[data-entity-id]");
@@ -671,6 +1052,14 @@ export function ChapterEditor({
                 }
               }
             }
+            if (update.startState.field(hunkDiffField) !== update.state.field(hunkDiffField)) {
+              const nextReview = update.state.field(hunkDiffField);
+              setHunkBar(nextReview ? { label: nextReview.label, count: nextReview.hunks.length } : null);
+            }
+            if (update.docChanged && activeCritiqueIdRef.current !== null) {
+              const tracked = update.state.field(critiqueAnchorField).tracked.get(activeCritiqueIdRef.current);
+              if (!tracked?.range) setActiveCritique(null);
+            }
             if (update.startState.selection.main.empty !== update.state.selection.main.empty) {
               onSelectionChange(!update.state.selection.main.empty);
             }
@@ -689,12 +1078,15 @@ export function ChapterEditor({
       view,
       replace(text) {
         view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: normalizedBody(text) },
-          effects: [changeRawBody.of(text.rawBody), changeTitle.of(text.title), setChapterFormat.of(text.format)],
+          effects: [changeRawBody.of(text.rawBody), changeTitle.of(text.title), setChapterFormat.of(text.format), setHunkReviewEffect.of(null)],
           annotations: isolateHistory.of("full") });
+        setActiveCritique(null);
       },
       reset(text) {
         view.setState(makeState(text));
         setCounts({ total: view.state.field(characterCount), selection: 0 });
+        setHunkBar(null);
+        setActiveCritique(null);
         onSelectionChange(false);
         emitQuote(undefined);
         title.value = text.title;
@@ -803,6 +1195,22 @@ export function ChapterEditor({
           effects: EditorView.scrollIntoView(cursorPos, { y: "nearest" }),
           annotations: isolateHistory.of("full"),
         });
+      },
+      openHunkReview(proposedBody, label) {
+        if (isComposing() || frozen) return false;
+        const hunks = computeParagraphHunks(view.state.doc.toString(), proposedBody);
+        if (hunks.length === 0) return false;
+        setInlineAi(null);
+        setActiveCritique(null);
+        setHoverEntity(null);
+        view.dispatch({
+          effects: [
+            setHunkReviewEffect.of({ label, hunks }),
+            EditorView.scrollIntoView(hunks[0]!.from, { y: "center" }),
+          ],
+          annotations: Transaction.addToHistory.of(false),
+        });
+        return true;
       },
     });
     return () => {
@@ -1072,12 +1480,118 @@ export function ChapterEditor({
           onUseExternal={canUseExternal ? () => void adoptCompared(comparison, archivedExternal) : undefined}
           onClose={closeComparison} />
       )}
+      {hunkBar && (
+        <div className="cm-hunk-bar" data-testid="cm6-hunk-bar" role="region" aria-label="原位对比操作条">
+          <span className="cm-hunk-bar-title">
+            {hunkBar.label ? `${hunkBar.label} · ` : ""}原位对比 · 剩余 {hunkBar.count} 处修改
+          </span>
+          <div className="cm-hunk-bar-actions">
+            <button
+              type="button"
+              className="btn btn-primary cm-hunk-bar-btn"
+              data-testid="cm6-hunk-accept-all"
+              disabled={state.frozen || state.composing}
+              onClick={() => {
+                const view = editor.current?.view;
+                if (view) dispatchAcceptAllHunks(view);
+              }}
+            >
+              全部采纳
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost cm-hunk-bar-btn"
+              data-testid="cm6-hunk-close"
+              onClick={() => {
+                const view = editor.current?.view;
+                if (!view) return;
+                view.dispatch({
+                  effects: setHunkReviewEffect.of(null),
+                  annotations: Transaction.addToHistory.of(false),
+                });
+              }}
+            >
+              退出对比
+            </button>
+          </div>
+        </div>
+      )}
       <div
         className="chapter-writing-sheet"
         data-testid="chapter-body"
         data-indent={ergonomics.firstLineIndent ? "2em" : undefined}
         ref={editorHost}
       />
+      {activeCritique && (
+        <div
+          ref={critiqueCardRef}
+          className="inline-critique-card"
+          data-testid="cm6-inline-critique-card"
+          style={{ left: activeCritique.left, top: activeCritique.top }}
+          role="dialog"
+          aria-label="行内审稿批注"
+        >
+          <div className="inline-critique-head">
+            <span className="inline-critique-badge">审稿批注</span>
+            <button
+              type="button"
+              className="inline-critique-close-icon"
+              aria-label="关闭批注"
+              onClick={() => setActiveCritique(null)}
+            >
+              ✕
+            </button>
+          </div>
+          {activeCritique.quote && (
+            <blockquote className="inline-critique-quote">
+              {activeCritique.quote.length > 72 ? `${activeCritique.quote.slice(0, 72)}…` : activeCritique.quote}
+            </blockquote>
+          )}
+          <p className="inline-critique-body">{activeCritique.text}</p>
+          <div className="inline-critique-actions">
+            {onInlineAiCommand && (
+              <button
+                type="button"
+                className="btn btn-primary inline-critique-btn"
+                data-testid="cm6-inline-critique-polish"
+                disabled={state.frozen || state.composing}
+                onClick={() => {
+                  const cm = editor.current;
+                  if (!cm || state.frozen || state.composing || cm.view.compositionStarted) return;
+                  const tracked = cm.view.state.field(critiqueAnchorField).tracked.get(activeCritique.opinionId);
+                  const range = tracked?.range;
+                  if (!range || overlapsPrivateNoteLine(cm.view.state.doc.toString(), range.from, range.to)) {
+                    setActiveCritique(null);
+                    return;
+                  }
+                  const selection = EditorSelection.single(range.from, range.to);
+                  cm.view.dispatch({
+                    selection,
+                    effects: EditorView.scrollIntoView(selection.main, { y: "center" }),
+                    annotations: Transaction.addToHistory.of(false),
+                  });
+                  const critiqueText = activeCritique.text;
+                  setActiveCritique(null);
+                  onInlineAiCommand({
+                    mode: "selection",
+                    instruction: `请结合以下审稿意见原位精修当前选中句子：${critiqueText}`,
+                  });
+                }}
+              >
+                原位精修此句
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-ghost inline-critique-btn"
+              data-testid="cm6-inline-critique-close"
+              onClick={() => setActiveCritique(null)}
+            >
+              关闭
+            </button>
+          </div>
+        </div>
+      )}
       {inlineAi && (
         <div
           ref={inlineBarRef}

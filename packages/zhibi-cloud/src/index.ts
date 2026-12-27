@@ -5,7 +5,7 @@ import { stream as completions } from "@earendil-works/pi-ai/api/openai-completi
 import { stream as responses } from "@earendil-works/pi-ai/api/openai-responses";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import {
-  defaultStreamTimeoutMs, resolveReasoningDispatch, type ReasoningDispatch, type ReasoningEffort,
+  clampAnthropicCacheBreakpoints, defaultStreamTimeoutMs, resolveReasoningDispatch, type ReasoningDispatch, type ReasoningEffort,
 } from "./provider-capabilities.js";
 import { resolveEndpoint, scopedFetch } from "./transport.js";
 
@@ -31,6 +31,8 @@ export interface StreamOptions {
   readonly beforeSend?: () => void;
   /** 模型输出思考增量时回调，用于刷新等待态心跳，不产出额外 CloudEvent。 */
   readonly onThinking?: () => void;
+  /** 可选前缀断点缓存策略；缺省为 "none"，仅对 Anthropic 原生消息生效。 */
+  readonly cacheRetention?: "none" | "short" | "long";
   fetch?: typeof globalThis.fetch;
   ttftTimeoutMs?: number;
   idleChunkTimeoutMs?: number;
@@ -295,7 +297,19 @@ export async function* stream(
         return next;
       },
     };
-    const events = model.api === "anthropic-messages" ? anthropic(model, context, { ...providerOptions, ...dispatch.anthropicOptions })
+    const anthropicCacheRetention: "none" | "short" | "long" = model.api === "anthropic-messages"
+      && (options?.cacheRetention === "short" || options?.cacheRetention === "long")
+      ? options.cacheRetention
+      : "none";
+    const anthropicOptions = {
+      ...providerOptions,
+      ...dispatch.anthropicOptions,
+      cacheRetention: anthropicCacheRetention,
+      ...(anthropicCacheRetention === "none" ? {} : {
+        onPayload: (payload: unknown) => clampAnthropicCacheBreakpoints(payload),
+      }),
+    };
+    const events = model.api === "anthropic-messages" ? anthropic(model, context, anthropicOptions)
       : model.api === "openai-responses" ? responses(model, context, openAiOptions) : completions(model, context, completionsOptions);
     const calls: { id: string; query: string }[] = [];
     const usedIds = new Set(request.turns.flatMap((turn) => turn.calls.map(({ id }) => id)));

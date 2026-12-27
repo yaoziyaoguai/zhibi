@@ -48,15 +48,17 @@ import {
   resolveMatrixNavigation,
   shouldSuppressTopError,
 } from "../src/renderer/StudioDesk.js";
-import { PassagePicker } from "../src/renderer/StudioManuscript.js";
-import { evaluateSendReadiness, isEmptyContinuationPreview } from "../src/renderer/studio-preview-state.js";
+import { PassagePicker, StudioManuscript } from "../src/renderer/StudioManuscript.js";
+import { assembleStudioTask, evaluateSendReadiness, isEmptyContinuationPreview } from "../src/renderer/studio-preview-state.js";
 import {
   directionCardState,
   handoffQuotes,
   latestMatrixMessage,
   partitionHandoffTail,
   resolveDiscussionScrollTarget,
+  StudioDiscussion,
 } from "../src/renderer/StudioNotes.js";
+import { computeBookRadar, createImpactModalState, StudioImpactDialogBody } from "../src/renderer/StudioImpact.js";
 import { formatUsageBrief, formatUsageDetail, hasKnownUsage } from "../src/renderer/StudioProgress.js";
 import { writeChapters } from "./support/m15-window.js";
 
@@ -227,6 +229,93 @@ describe("手动预览的确认与续章提示", () => {
       showOnly: false, firstGuideActive: false, topicId: null, freshTask: task, freshPreview: data,
       activeOmitted: [], summary: { topicId: null, task, data, omitted: [], removed: [], checkedKeys: [] },
     })).toEqual({ kind: "review", reason: "race-dual-send" });
+  });
+
+  it("Q1=A：正常未阻断态一律一键直发（含无摘要/切档案/新材料/未等去抖），仅 6 种真实风险态停在核对面板", () => {
+    const m1 = makeMaterial("tail:1", 10, "灯灭了。");
+    const m2 = makeMaterial("tail:2", 30, "门开了。");
+    const normalTask = makeTask({ intent: "draft", target: appendNextTarget, expectedRevision: 2, profileVersion: 5 });
+
+    // 1) 正常未阻断态即使 summary === null、有材料与普通提示，一律直接发送
+    expect(evaluateSendReadiness({
+      showOnly: false, firstGuideActive: false, topicId: "t1", freshTask: normalTask,
+      freshPreview: { materials: [m1, m2], notices: ["已按视角过滤"], blocked: false },
+      activeOmitted: ["removed:1"], summary: null,
+    })).toEqual({ kind: "send", checkedKeys: ["tail:1", "tail:2"], omitted: ["removed:1"] });
+
+    // 2) 全部 6 种真实需拍板/排障态严格返回 review
+    expect(evaluateSendReadiness({
+      showOnly: true, firstGuideActive: false, topicId: null, freshTask: normalTask,
+      freshPreview: { materials: [m1], notices: [], blocked: false }, activeOmitted: [], summary: null,
+    })).toEqual({ kind: "review", reason: "explicit-preview" });
+
+    expect(evaluateSendReadiness({
+      showOnly: false, firstGuideActive: false, topicId: null, freshTask: { ...normalTask, raceVariant: "action" },
+      freshPreview: { materials: [m1], notices: [], blocked: false }, activeOmitted: [], summary: null,
+    })).toEqual({ kind: "review", reason: "race-dual-send" });
+
+    expect(evaluateSendReadiness({
+      showOnly: false, firstGuideActive: false, topicId: null, freshTask: normalTask,
+      freshPreview: { materials: [m1], notices: ["命中保护边界"], blocked: true }, activeOmitted: [], summary: null,
+    })).toEqual({ kind: "review", reason: "blocked" });
+
+    expect(evaluateSendReadiness({
+      showOnly: false, firstGuideActive: false, topicId: null, freshTask: normalTask,
+      freshPreview: { materials: [m1], notices: [], blocked: false, segments: [exactSpan("灯灭了。", 0, 4)] },
+      activeOmitted: [], summary: null,
+    })).toEqual({ kind: "review", reason: "segments" });
+
+    expect(evaluateSendReadiness({
+      showOnly: false, firstGuideActive: false, topicId: null,
+      freshTask: makeTask({ continuation: true, target: appendNextTarget }),
+      freshPreview: { materials: [], notices: ["上一章没有可带入的原句"], blocked: false },
+      activeOmitted: [], summary: null,
+    })).toEqual({ kind: "review", reason: "empty-continuation" });
+
+    expect(evaluateSendReadiness({
+      showOnly: false, firstGuideActive: false, topicId: null, freshTask: normalTask,
+      freshPreview: { materials: [m1, m2], notices: [], blocked: false },
+      activeOmitted: ["tail:2"], summary: null,
+    })).toEqual({ kind: "review", reason: "omitted-leaked" });
+  });
+
+  it("assembleStudioTask 按模式精确携带 deepMode 与 rehearsal 字段", () => {
+    const base = {
+      topic: null,
+      instruction: "开场对峙",
+      target: appendFirstTarget,
+      profileId: "openai-1",
+      profileVersion: 1,
+      audition: false,
+      continuing: false,
+      allowDraft: false,
+      matrix: false,
+      restricted: false,
+      polish: undefined,
+      useCurrent: false,
+      changedDirection: false,
+      decisions: [],
+      taskFocus: null,
+      reply: undefined,
+      optionReply: undefined,
+      canUseLenses: false,
+      lensChoice: undefined,
+      sources: [],
+      scene: {},
+    } as const;
+    const draftTask = assembleStudioTask({ ...base, intent: "draft", deepMode: true, rehearsal: ["阿乔", "沈砚"] }) as StudioTaskInput & {
+      readonly deepMode?: true;
+      readonly rehearsal?: readonly string[];
+    };
+    expect(draftTask.deepMode).toBe(true);
+    expect(draftTask.rehearsal).toBeUndefined();
+
+    const discussTask = assembleStudioTask({ ...base, intent: "discuss", deepMode: true, rehearsal: ["阿乔", "沈砚"] }) as StudioTaskInput & {
+      readonly deepMode?: true;
+      readonly rehearsal?: readonly string[];
+    };
+    expect(discussTask.deepMode).toBeUndefined();
+    expect(discussTask.rehearsal).toEqual(["阿乔", "沈砚"]);
   });
 
   it("无章尾句时，上章状态原句仍能衔接，其他章的证据不能代替", () => {
@@ -1298,5 +1387,172 @@ describe("BookShelf 无目录新建主按钮文案契约", () => {
     expect(createNewButtonLabel("   \t  ")).toBe("选择新书目录");
     expect(createNewButtonLabel("/tmp/books/new-novel")).toBe("新建一本书");
     expect(createNewButtonLabel("  C:\\novels\\渡口  ")).toBe("新建一本书");
+  });
+});
+
+describe("走向卡一键直写、逐段原位对比与 0 Token 伏笔节奏雷达", () => {
+  it("讨论走向卡同时渲染「就按这个写」与原有展开调序按钮", () => {
+    const html = renderToStaticMarkup(createElement(StudioDiscussion, {
+      target: "第一卷末",
+      destination: null,
+      decisions: [],
+      onRead: () => {},
+      onPick: () => {},
+      reference: undefined,
+      busy: false,
+      onReference: () => {},
+      onDirection: async () => true,
+      onInstantWrite: () => {},
+      onWrite: () => {},
+      onWriteSample: () => {},
+      topic: {
+        id: "t1",
+        title: "走向讨论",
+        revision: 1,
+        chapterIds: [],
+        updatedAt: 1,
+        messages: [
+          makeMessage({
+            id: "m1",
+            options: [{ id: "opt-1", title: "暗渡陈仓", consequence: "借雾夜过江", scenes: ["码头碰头", "偷换货单"] }],
+          }),
+        ],
+        decisions: [],
+        selectedDecisions: [],
+        candidates: [],
+        opinions: [],
+        runs: [],
+        adoptions: [],
+      },
+    }));
+    expect(html).toContain('data-testid="studio-direction-instant-write"');
+    expect(html).toContain("就按这个写");
+    expect(html).toContain('data-testid="studio-direction"');
+    expect(html).toContain("选择此方向");
+  });
+
+  it("审阅现有章节候选稿时提供「逐段原位对比」入口", () => {
+    const candidate: StudioCandidate = {
+      ref: { id: "cand-1", version: 1 },
+      title: "封仓夜",
+      target: chapterTarget,
+      text: "新一段正文。",
+      replacement: null,
+      parents: [],
+      decisions: [],
+      runId: "run-1",
+      scene: {},
+      at: 1,
+    };
+    const html = renderToStaticMarkup(createElement(StudioManuscript, {
+      candidate,
+      materials: [],
+      versions: [candidate],
+      compare: null,
+      compareOptions: [candidate],
+      chapterId: chapterTarget.chapterId,
+      positions: new Map(),
+      jump: null,
+      edit: null,
+      busy: false,
+      onLocateIssue: () => {},
+      onPolishIssue: () => {},
+      onPick: () => {},
+      onAssignCompare: () => {},
+      onCompare: () => {},
+      onMerge: () => {},
+      onSwap: () => {},
+      onContinueRevision: () => {},
+      onDiscard: () => {},
+      onEdit: () => {},
+      onChange: () => {},
+      onSave: () => {},
+      onVariant: () => {},
+      onReview: () => {},
+      onRevise: () => {},
+      onOpenHunkDiff: () => {},
+      onReadChapter: () => {},
+      onAdopt: () => {},
+    }));
+    expect(html).toContain('data-testid="studio-open-hunk-diff"');
+    expect(html).toContain("逐段原位对比");
+  });
+
+  it("伏笔与节奏雷达纯本机计算冷置超 10 章伏笔、人物缺席与对白占比，绝不暴露私有备注与 %% 行", () => {
+    const chapters = Array.from({ length: 12 }, (_, idx) => ({
+      id: `c${idx + 1}`,
+      volumeId: "v1",
+      volumeTitle: "第一卷",
+      volumeIndex: 0,
+      order: idx + 1,
+      title: `第${idx + 1}章`,
+      relPath: `manuscript/v1/c${idx + 1}.md`,
+      pov: null,
+      styleId: null,
+      hasOrderConflict: false,
+      orderConflictPaths: [],
+    }));
+    const SECRET_NOTE = "绝密幕后真相绝对不能展示";
+    const listing = {
+      mountId: "m1",
+      bookDir: "/virtual/book",
+      book: {
+        id: "b1",
+        title: "长篇测试",
+        formatVersion: 1 as const,
+        volumes: [{ id: "v1", title: "第一卷", index: 0 }],
+        foreshadows: [
+          { id: "fs1", note: SECRET_NOTE, plantedAt: { chapter: "c1", edge: "start" as const } },
+          { id: "fs2", note: "已回收备注", plantedAt: { chapter: "c2", edge: "start" as const }, resolvedAt: { chapter: "c3", edge: "end" as const } },
+        ],
+      },
+      chapters,
+      entities: [
+        { id: "e_lin", relPath: "codex/e_lin.yaml", kind: "character", name: "林知远", aliases: [], factCount: 0 },
+        { id: "e_shen", relPath: "codex/e_shen.yaml", kind: "character", name: "沈秋", aliases: [], factCount: 0 },
+      ],
+      styles: { present: false, healthy: true, profiles: [] },
+      diagnostics: [],
+      pausedChapterIds: [],
+      pausedEntityIds: [],
+    };
+    const bodies = new Map<string, string>();
+    for (const ch of chapters) {
+      bodies.set(
+        ch.id,
+        ch.id === "c1"
+          ? "林知远推开门。\n“你来了。”沈秋说。\n%% 私密批注含沈秋"
+          : ch.id === "c12"
+            ? "林知远独坐窗前。\n%% 沈秋躲在暗处"
+            : "夜雨落满渡口。",
+      );
+    }
+    const radar = computeBookRadar(listing, bodies);
+    expect(radar.openForeshadows).toHaveLength(1);
+    expect(radar.openForeshadows[0]).toMatchObject({ id: "fs1", chaptersElapsed: 11, overdue: true });
+    expect(radar.overdueForeshadowCount).toBe(1);
+    const shen = radar.characterAbsences.find((item) => item.entityId === "e_shen");
+    const lin = radar.characterAbsences.find((item) => item.entityId === "e_lin");
+    expect(shen).toMatchObject({ absentChapters: 11, warning: true });
+    expect(lin).toMatchObject({ absentChapters: 0, warning: false });
+    expect(radar.chapterRhythms[0]!.dialogueChars).toBeGreaterThan(0);
+
+    const html = renderToStaticMarkup(createElement(StudioImpactDialogBody, {
+      listing,
+      state: { ...createImpactModalState("m1\0b1"), open: true, activeTab: "radar", radar },
+      onClose: () => {},
+      onTabChange: () => {},
+      onChoiceChange: () => {},
+      onTermChange: () => {},
+      onProposalChange: () => {},
+      onSubmit: () => {},
+      onPickQuick: () => {},
+      onToggleThreadNote: () => {},
+      onOpenRow: () => {},
+    }));
+    expect(html).toContain('data-testid="impact-tab-radar"');
+    expect(html).toContain('data-testid="impact-radar-panel"');
+    expect(html).toContain('data-testid="radar-overdue-count"');
+    expect(html).not.toContain(SECRET_NOTE);
   });
 });

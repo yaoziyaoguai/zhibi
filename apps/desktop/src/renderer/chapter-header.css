@@ -53,7 +53,7 @@
   min-height: 28px;
   padding: 0 9px;
   border-radius: 6px;
-  border: 1px solid var(--line-hair);
+  border: 1px solid transparent;
   background: transparent;
   color: var(--ink-3);
   font-size: var(--type-xs);
@@ -128,15 +128,16 @@
   min-height: 28px;
   padding: 0 9px;
   font-size: var(--type-xs);
-  color: var(--ink-2);
-  border-color: var(--line-hair);
+  color: var(--ink-3);
+  background: transparent;
+  border-color: transparent;
   white-space: nowrap;
 }
 
 .chapter-editor-header.chapter-header-enhanced .chapter-tool-btn:hover:not(:disabled) {
-  color: var(--accent);
-  background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  color: var(--ink-1);
+  background: var(--bg-hover);
+  border-color: var(--line-hair);
 }
 
 .chapter-editor-header.chapter-header-enhanced .chapter-copy-toast {

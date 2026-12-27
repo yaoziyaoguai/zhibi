@@ -307,13 +307,14 @@ interface Props extends QualityProps {
   readonly onVariant: () => void;
   readonly onReview: () => void;
   readonly onRevise: () => void;
+  readonly onOpenHunkDiff?: () => void;
   readonly onReadChapter: (chapterId: string) => void;
   readonly onAdopt: () => void;
 }
 
 export function StudioManuscript({ candidate, materials, warnings, usage, versions, compare, compareOptions, raceNames, chapterId, positions, jump, edit, busy,
   onLocateIssue, onPolishIssue,
-  adoptedChapter, onPick, onAssignCompare, onCompare, onMerge, onSwap, onContinueRevision, onDiscard, onEdit, onChange, onSave, onVariant, onReview, onRevise, onReadChapter, onAdopt }: Props) {
+  adoptedChapter, onPick, onAssignCompare, onCompare, onMerge, onSwap, onContinueRevision, onDiscard, onEdit, onChange, onSave, onVariant, onReview, onRevise, onOpenHunkDiff, onReadChapter, onAdopt }: Props) {
   const label = candidateLabel(candidate.ref, versions);
   const offChapter = candidate.target.kind === "chapter" && chapterId !== candidate.target.chapterId ? candidate.target.chapterId : null;
   const original = candidate.revision === undefined ? (candidate.target.kind === "chapter" ? candidate.target.span : null) : candidate.revision.span;
@@ -419,6 +420,18 @@ export function StudioManuscript({ candidate, materials, warnings, usage, versio
         <button className="btn btn-ghost" type="button" data-testid="studio-review" disabled={toolbarDisabled} onClick={onReview}>审稿</button>
         <button className="btn btn-ghost" type="button" data-testid="studio-revise" data-selected={selected > 0}
           disabled={toolbarDisabled} onClick={onRevise}>{selected ? `返修已选 ${selected} 字符` : "返修选区"}</button>
+        {candidate.target.kind === "chapter" && onOpenHunkDiff !== undefined && (
+          <button
+            className="btn btn-ghost"
+            type="button"
+            data-testid="studio-open-hunk-diff"
+            disabled={toolbarDisabled || offChapter !== null || edit !== null}
+            title={offChapter !== null ? "回到原章后即可在正文区逐段对比" : "在左侧正文区拉起逐段原位对比，可逐段采纳或保留"}
+            onClick={onOpenHunkDiff}
+          >
+            逐段原位对比
+          </button>
+        )}
       </div>
       <div className="zstudio-inline zstudio-adopt-wrap">
         {offChapter !== null && <span className="zstudio-muted zstudio-off-chapter" title="回到结果所指的原章核对后，才可采用。">回原章核对后才可采用</span>}

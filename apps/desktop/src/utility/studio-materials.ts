@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { resolveBookQuote, type BookChapterDocument, type BookEntityDocument, type BookIndex, type BookPoint,
   type BookQuoteHit, type BookRepository, type BookWorkspaceListing } from "@zhibi/book";
-import { comparePositions, compile, isObservableAction, observationRanges, privateFragmentCheck, privateNoteRanges, resolvePoint, resolveQuote, selectionBoundaries, stripPrivateNoteLines, viewAt, type CompileResult, type NarrativeDiagnostic,
+import { comparePositions, compile, isObservableAction, observationRanges, privateFragmentCheck, privateNoteRanges, resolvePoint, resolveQuote, selectLorebookEntities, selectionBoundaries, stripPrivateNoteLines, viewAt, type CompileResult, type LorebookCandidateEntry, type NarrativeDiagnostic,
   type CompileInput, type NarrativeQuoteSource, type NarrativeSnapshot, type NarrativeSource, type NarrativeTarget, type NarrativeToolTurn,
   type QuoteEvidence, type SceneObservation, type TaskObject, type TextRange } from "@zhibi/narrative";
-import { exactSpan, locateSpan, sameCandidate, type AppendTarget, type AuthorPremise, type BriefRevision, type StudioCandidate, type StudioDecision,
+import { exactSpan, locateSpan, sameCandidate, type AppendTarget, type AuthorPremise, type BriefRevision, type ChapterSealBundle, type StudioCandidate, type StudioDecision,
   type OpenThreadItem, type Polish, type StudioMaterial, type StudioMessage, type StudioOpinion, type StudioPreview, type StudioTaskInput } from "../shared/studio-contract.js";
 import { StudioError } from "./studio-input.js";
 import { normalizedClue, noteSafeExactSpan } from "./studio-output.js";
@@ -12,7 +12,7 @@ import { directionBrief, discussionExcerpt, projectPremise, specialistInstructio
 import { changedNarrator, changedSources, checkLock, sceneFilter, type sampleFor } from "./studio-brief.js";
 import { withdrawnParts } from "./studio-premises.js";
 import { signalLimit } from "./signal-limit.js";
-import { collectPriorStateEvidence, observationEvidence, priorObservationRanges } from "./studio-state-index.js";
+import { collectPriorStateEvidence, collectTimelineEvidence, observationEvidence, priorObservationRanges } from "./studio-state-index.js";
 import { collectCharacterVoiceAnchors } from "./studio-voice.js";
 import { buildStyleRhythmGuidance, resolveEffectiveStyleId } from "./studio-style-evidence.js";
 
@@ -429,9 +429,59 @@ function tailSentences(document: BookChapterDocument, expanded = false): QuoteEv
   return [...picked].sort((a, b) => a - b).map((i) => eligible[i]!);
 }
 
-async function relatedMentions(index: BookIndex, listing: BookWorkspaceListing, document: BookChapterDocument, instruction: string) {
+function selectActiveEntityIds(
+  listing: BookWorkspaceListing,
+  entitiesWithFacts: readonly BookEntityDocument[],
+  scanText: string,
+  recentHistoryTexts: readonly string[],
+  explicitEntityIds: readonly string[],
+): readonly string[] {
+  if (listing.entities.length === 0) return [];
+  const docById = new Map(entitiesWithFacts.map((doc) => [doc.id, doc]));
+  const entries: LorebookCandidateEntry[] = listing.entities.map((entity) => {
+    const doc = docById.get(entity.id);
+    const factChars = doc ? doc.facts.reduce((sum, fact) => sum + fact.text.length, 0) : 0;
+    const trigger = entity.lorebook;
+    return {
+      entityId: entity.id,
+      name: entity.name,
+      aliases: entity.aliases,
+      ...(trigger === undefined ? {} : { trigger }),
+      estimatedChars: Math.max(20, entity.name.length + factChars),
+    };
+  });
+  return selectLorebookEntities({ entries, scanText, recentHistoryTexts, explicitEntityIds, maxBudgetChars: 12_000 });
+}
+
+function locateSealQuoteEvidence(chapter: BookChapterDocument, quoteText: string): QuoteEvidence | null {
+  const needle = quoteText.trim();
+  if (!needle) return null;
+  let exactRange: TextRange | null = null;
+  const containing: TextRange[] = [];
+  for (const range of priorObservationRanges(chapter.body)) {
+    const unit = chapter.body.slice(range.fromU16, range.toU16).trim();
+    if (unit === needle) {
+      if (exactRange !== null) return null;
+      exactRange = range;
+    } else if (unit.includes(needle)) {
+      containing.push(range);
+    }
+  }
+  const chosen = exactRange ?? (containing.length === 1 ? containing[0]! : null);
+  return chosen === null ? null : observationEvidence(chapter, chosen);
+}
+
+async function relatedMentions(
+  index: BookIndex,
+  listing: BookWorkspaceListing,
+  entitiesWithFacts: readonly BookEntityDocument[],
+  document: BookChapterDocument,
+  instruction: string,
+  recentHistoryTexts: readonly string[],
+) {
   const context = `${instruction}\n${stripPrivateNoteLines(document.body).slice(-3_000)}`;
-  const relevant = listing.entities.filter((entity) => [entity.name, ...entity.aliases].some((name) => context.includes(name))).slice(0, 4);
+  const activeIds = new Set(selectActiveEntityIds(listing, entitiesWithFacts, context, recentHistoryTexts, []));
+  const relevant = listing.entities.filter((entity) => activeIds.has(entity.id)).slice(0, 4);
   const cutoff = { chapterId: document.id, fileHashHex: document.fileHashHex, offsetU16: document.body.length };
   const found = await Promise.all(relevant.map((entity) => entity.kind === "character"
     ? index.find({ kind: "lastMention", entityId: entity.id, cutoff })
@@ -496,6 +546,7 @@ export interface GroundingInput {
   readonly turns?: readonly NarrativeToolTurn[];
   readonly finalRound?: boolean;
   readonly strict: boolean;
+  readonly chapterSeals?: readonly ChapterSealBundle[];
 }
 
 export interface Grounded {
@@ -821,6 +872,8 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
     quote(source, "search", true);
   }
 
+  const recentSealHistoryTexts: string[] = [];
+  const lorebookOmit = new Set<string>();
   if (!blind) {
     for (const { id, evidence } of plants) {
       if (task.weaveForeshadowIds?.includes(id) && publicPlants.has(id)) quote(evidence, "state-evidence", true);
@@ -831,10 +884,167 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
       const currentBody = targetCandidate?.text ?? official?.body ?? "";
       const end = target?.kind === "chapter" && !targetCandidate ? target.cursor ?? target.span?.to : undefined;
       const anchorContextBody = tailCutoff === undefined ? anchorChapter.body : anchorChapter.body.slice(0, tailCutoff);
+      const sceneContext = [stripPrivateNoteLines(anchorContextBody).slice(-3000), stripPrivateNoteLines(currentBody.slice(0, end)).slice(-3000)].join("\n");
+      const povEntity = view.kind === "ready" ? view.pov?.entity : undefined;
+      const currentPov = view.kind === "ready" ? view.pov : null;
+      const isPovCompatible = (chapter: BookChapterDocument): boolean => {
+        if (!restricted && (currentPov === null || currentPov.mode === "omniscient")) return true;
+        if (chapter.povChanges.length > 0) return false;
+        if (chapter.pov === null) return !restricted;
+        if (chapter.pov.mode === "omniscient") return true;
+        return currentPov !== null && currentPov.mode !== "omniscient" && currentPov.entity === chapter.pov.entity;
+      };
+
+      // 优先从新鲜且版本匹配的先前封章记忆注入滚动摘要、时间线账本、声纹与已核验状态；无封章时无缝降级至本地确定性时间线与正则兜底。
+      const sealByChapterId = new Map((input.chapterSeals ?? []).map((seal) => [seal.chapterId, seal]));
+      const eligibleSealed: { readonly chapter: BookChapterDocument; readonly seal: ChapterSealBundle }[] = [];
+      for (let i = 0; i < targetIndex; i += 1) {
+        const chapter = rawBook.chapters[i]!;
+        if (chapter.hasOrderConflict) continue;
+        const seal = sealByChapterId.get(chapter.id);
+        if (seal && seal.fileHashHex === chapter.fileHashHex) {
+          eligibleSealed.push({ chapter, seal });
+        }
+      }
+      const isPrivateSealText = privateFragmentCheck(book.privateNotes, publicTerms);
+      const sealedTimelineChapters = new Set<string>();
+      const recentSealed = eligibleSealed.slice(-6);
+      const earlierSealed = eligibleSealed.slice(0, -6);
+      // 更早历史章（超过近 6 章）保留经原文核验的时间线账本，避免长篇连载早期纪年与时间锚点丢失。
+      if (earlierSealed.length > 0 && !removed.has("seal-timeline-ledger")) {
+        const ledgerLines: string[] = [];
+        for (const { chapter, seal } of earlierSealed) {
+          if (!isPovCompatible(chapter)) continue;
+          const verifiedEvents = (seal.timelineEvents ?? []).filter((ev) =>
+            ev.quoteVerified && locateSealQuoteEvidence(chapter, ev.quote) !== null,
+          );
+          if (verifiedEvents.length > 0) sealedTimelineChapters.add(chapter.id);
+          const spanPart = seal.storyTimeSpan?.trim() ? `[${seal.storyTimeSpan.trim()}] ` : "";
+          const eventParts = verifiedEvents.slice(0, 3).map((ev) => `${ev.when}：${ev.event}`);
+          if (!spanPart && eventParts.length === 0) continue;
+          const line = `《${seal.chapterTitle}》${spanPart}${eventParts.join("；") || seal.oneLiner}`.trim();
+          if (!isPrivateSealText(line) && current(line)) ledgerLines.push(line);
+        }
+        if (ledgerLines.length > 0) {
+          const ledgerText = ledgerLines.slice(-24).join("\n");
+          recentSealHistoryTexts.push(ledgerText);
+          sources.push({ id: "seal-timeline-ledger", role: "history", priority: 33, required: false, text: ledgerText });
+        }
+      }
+      for (const { chapter, seal } of recentSealed) {
+        if (!isPovCompatible(chapter)) continue;
+        const summaryLines = [`《${seal.chapterTitle}》摘要：${seal.oneLiner}`];
+        if (seal.storyTimeSpan?.trim()) summaryLines.push(`时间跨度：${seal.storyTimeSpan.trim()}`);
+        if (seal.chapterEndState?.trim()) summaryLines.push(`章末定格：${seal.chapterEndState.trim()}`);
+        if (seal.sceneBeats.trim()) summaryLines.push(`节拍：${seal.sceneBeats}`);
+        const verifiedEvents = (seal.timelineEvents ?? []).filter((ev) =>
+          ev.quoteVerified && locateSealQuoteEvidence(chapter, ev.quote) !== null,
+        );
+        if (verifiedEvents.length > 0) {
+          sealedTimelineChapters.add(chapter.id);
+          const safeTimeline = verifiedEvents
+            .map((ev) => `${ev.when}：${ev.event}`)
+            .filter((line) => !isPrivateSealText(line) && current(line));
+          if (safeTimeline.length > 0) summaryLines.push(`关键时间线：${safeTimeline.join("；")}`);
+        }
+        if (seal.activeCharacters.length) summaryLines.push(`出场人物：${seal.activeCharacters.join("、")}`);
+        const summaryText = summaryLines.join("\n");
+        recentSealHistoryTexts.push(summaryText);
+        const summaryId = `seal-summary:${seal.chapterId}`;
+        if (!removed.has(summaryId)) {
+          sources.push({ id: summaryId, role: "history", priority: 34, required: false, text: summaryText });
+        }
+      }
+
+      const activeLorebookIds = new Set(selectActiveEntityIds(
+        listing,
+        rawBook.entities,
+        `${task.instruction}\n${sceneContext}`,
+        recentSealHistoryTexts,
+        povEntity ? [povEntity] : [],
+      ));
+      // 仅对显式配置了 lorebook 触发条件的实体应用按需裁剪；W/R/POV 与保密过滤仍 100% 由 compile() 执行。
+      for (const entity of listing.entities) {
+        if (entity.lorebook !== undefined && !activeLorebookIds.has(entity.id)) {
+          const doc = rawBook.entities.find((item) => item.id === entity.id);
+          if (doc) for (const fact of doc.facts) lorebookOmit.add(`fact:${entity.id}:${fact.id}`);
+        }
+      }
+
+      const coveredSpeakers = new Set<string>();
+      const speakerQuoteCount = new Map<string, number>();
+      const activeCharacterTerms = new Set<string>();
+      for (const entity of listing.entities) {
+        if (entity.kind !== "character") continue;
+        const terms = [entity.name, ...entity.aliases].filter(Boolean);
+        const isRelevant = entity.id === povEntity || activeLorebookIds.has(entity.id) ||
+          terms.some((term) => task.instruction.includes(term) || sceneContext.includes(term));
+        if (isRelevant) for (const term of terms) activeCharacterTerms.add(term);
+      }
+      for (let i = eligibleSealed.length - 1; i >= 0 && speakerQuoteCount.size < 2; i -= 1) {
+        const { chapter, seal } = eligibleSealed[i]!;
+        for (const [vpIdx, vp] of seal.voiceprints.entries()) {
+          const speaker = vp.speaker.trim();
+          if (!speaker) continue;
+          const isRelevant = activeCharacterTerms.size > 0
+            ? activeCharacterTerms.has(speaker)
+            : task.instruction.includes(speaker) || sceneContext.includes(speaker);
+          if (!isRelevant) continue;
+          const used = speakerQuoteCount.get(speaker) ?? 0;
+          if (used >= 2) continue;
+          if (used === 0 && speakerQuoteCount.size >= 2) continue;
+          const ev = locateSealQuoteEvidence(chapter, vp.quote);
+          if (ev !== null) {
+            quote(ev, "voice-example");
+            speakerQuoteCount.set(speaker, used + 1);
+            coveredSpeakers.add(speaker);
+            const matchedEntity = listing.entities.find((entity) =>
+              entity.kind === "character" && (entity.name === speaker || entity.aliases.includes(speaker)));
+            if (matchedEntity) coveredSpeakers.add(matchedEntity.id);
+            if (isPovCompatible(chapter) && vp.styleNote.trim()) {
+              const voiceId = `seal-voice:${seal.chapterId}:${vpIdx}`;
+              if (!removed.has(voiceId)) {
+                sources.push({ id: voiceId, role: "style", priority: 22, required: false, text: `${speaker}声纹特征：${vp.styleNote}` });
+              }
+            }
+          }
+        }
+      }
+
+      const sealedStateChapters = new Set<string>();
+      let sealedStateCount = 0;
+      for (const { chapter, seal } of eligibleSealed) {
+        if (sealedStateCount >= 6) break;
+        for (const proposal of seal.factProposals) {
+          if (sealedStateCount >= 6) break;
+          if (!proposal.quoteVerified) continue;
+          const ev = locateSealQuoteEvidence(chapter, proposal.quote);
+          if (ev === null) continue;
+          quote(ev, "state-evidence");
+          sealedStateChapters.add(chapter.id);
+          sealedStateCount += 1;
+        }
+      }
+      // 将近章封章中已原文核验的时间线原句（优先上一章）直接挂入 state-evidence，交由 compile() 复核视角与保密边界。
+      let sealedTimelineQuotes = 0;
+      for (let i = recentSealed.length - 1; i >= 0 && sealedTimelineQuotes < 4; i -= 1) {
+        const { chapter, seal } = recentSealed[i]!;
+        for (const evItem of seal.timelineEvents ?? []) {
+          if (sealedTimelineQuotes >= 4) break;
+          if (!evItem.quoteVerified) continue;
+          const ev = locateSealQuoteEvidence(chapter, evItem.quote);
+          if (ev === null) continue;
+          quote(ev, "state-evidence");
+          sealedTimelineQuotes += 1;
+        }
+      }
+
       const scene = {
         chapters: rawBook.chapters, targetIndex, entities: listing.entities, instruction: task.instruction,
-        povEntity: view.kind === "ready" ? view.pov?.entity : undefined,
-        context: [stripPrivateNoteLines(anchorContextBody).slice(-3000), stripPrivateNoteLines(currentBody.slice(0, end)).slice(-3000)].join("\n"),
+        povEntity,
+        context: sceneContext,
+        ...(coveredSpeakers.size > 0 ? { coveredSpeakers } : {}),
+        ...(sealedStateChapters.size > 0 ? { skipChapterIds: sealedStateChapters } : {}),
       };
       for (const source of collectCharacterVoiceAnchors(scene)) quote(source, "voice-example");
       const stateTailStart = tail[0]?.range.fromU16 ?? tailCutoff ?? anchorChapter.body.length;
@@ -843,19 +1053,46 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
       }
       // 单章普通取材共用十二条额度，先去重，再给最近的现场原句留位。
       const cap = rawBook.chapters.length === 1 && !expanded ? SOURCE_CAP : Infinity;
+      // 续写、连续性审稿或多章书自动运行本地确定性时间线提取（前章钟表离场链 + 跨章纪年锚点），不挤占单章非续写 12 条上限。
+      if (expanded || rawBook.chapters.length > 1) {
+        for (const source of collectTimelineEvidence({
+          ...scene,
+          tailStart: stateTailStart,
+          skipChapterIds: sealedTimelineChapters.size > 0 ? sealedTimelineChapters : undefined,
+        })) {
+          if (evidence.size >= cap) break;
+          quote(source, "state-evidence");
+        }
+      }
       const remaining = tail.filter((source) => !evidence.has(sourceKey(source)));
       const skip = Math.max(0, remaining.length + evidence.size - cap);
       for (const source of remaining.slice(skip)) quote(source, "context");
-      for (const raw of await relatedMentions(index, listing, previous, task.instruction)) {
+      for (const raw of await relatedMentions(index, listing, rawBook.entities, previous, task.instruction, recentSealHistoryTexts)) {
         if (evidence.size >= cap) break;
         if (!isRemoved(raw)) quote(alignEvidence(raw), "search");
+      }
+    } else if (listing.entities.some((entity) => entity.lorebook !== undefined)) {
+      const povEntity = view.kind === "ready" ? view.pov?.entity : undefined;
+      const currentBody = targetCandidate?.text ?? official?.body ?? "";
+      const activeLorebookIds = new Set(selectActiveEntityIds(
+        listing,
+        rawBook.entities,
+        `${task.instruction}\n${stripPrivateNoteLines(currentBody).slice(-3000)}`,
+        [],
+        povEntity ? [povEntity] : [],
+      ));
+      for (const entity of listing.entities) {
+        if (entity.lorebook !== undefined && !activeLorebookIds.has(entity.id)) {
+          const doc = rawBook.entities.find((item) => item.id === entity.id);
+          if (doc) for (const fact of doc.facts) lorebookOmit.add(`fact:${entity.id}:${fact.id}`);
+        }
       }
     }
     if (official !== null && target?.kind === "chapter" && target.cursor !== undefined) {
       for (const source of tailSentences({ ...official, body: official.body.slice(0, target.cursor) })) quote(source, "context");
     } else if (official !== null && chapterReviewDiscussion) {
       for (const source of tailSentences(official, true)) quote(source, "context");
-      for (const raw of await relatedMentions(index, listing, official, task.instruction)) {
+      for (const raw of await relatedMentions(index, listing, rawBook.entities, official, task.instruction, recentSealHistoryTexts)) {
         if (!isRemoved(raw)) quote(alignEvidence(raw), "search");
       }
     }
@@ -1022,12 +1259,12 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
   const compileInput: CompileInput = { snapshot: book, target: position, intent: task.intent,
     system: input.system + lookup + (target?.kind === "append" && previous && task.intent === "draft" ?
       (task.pickup ? "\n第一条【现场原句】是作者指定的接续起点。" : "\n从正式前文最后发生的变化接起。") +
-      "引文可能来自更早章节。角色原声只供参考说话方式，从最新现场写新的行动，勿复抄或重演。若跨夜或跳时且读者需要定位，用场景变化自然交代时间。沿用叙述者、在场人的身份和物件归属，不要调换说话人或另补一个人顶替原角色。接续前核对物件最后的位置、尚未兑现的约定和期限。改变现状要写出动作，让人物的选择在本章产生具体后果。保留尚无依据揭晓的悬念，区分台词与事实。没有引文支持时可创作新事件，不能说前文已经交代。可慢写或开放结尾。" : "") + specialistInstructions(task) + (task.polish === undefined ? "" : `\n${polish[task.polish]}`),
+      "引文可能来自更早章节。角色原声只供参考说话方式，从最新现场写新的行动，勿复抄或重演。严守单向时间线与离场位置：必须从上一章最后定格的时刻与人物所在地点往下推进（除非作者明确要求闪回或回忆），上一章已经度过的钟点、交班或离场动作绝不可在本章开头倒流重演；若跨夜或跳时且读者需要定位，用场景变化自然交代时间。前文已确立的人物姓名、姓氏、票据字样、编号与日期必须逐字沿用，严禁擅自改姓或篡改既有票证文字。沿用叙述者、在场人的身份和物件归属，不要调换说话人或另补一个人顶替原角色。接续前核对物件最后的位置、尚未兑现的约定和期限。改变现状要写出动作，让人物的选择在本章产生具体后果。保留尚无依据揭晓的悬念，区分台词与事实。没有引文支持时可创作新事件，不能说前文已经交代。可慢写或开放结尾。" : "") + specialistInstructions(task) + (task.polish === undefined ? "" : `\n${polish[task.polish]}`),
     instruction: input.correction ? "以本次列出的作者前提为准，重新讨论变化后的安排。" : task.instruction,
     sources, observations, tools,
     ...(turns === undefined ? {} : { turns }), ...(input.budget === undefined ? {} : { budget: input.budget }),
     ...(task.intent === "review" ? { reviewMode: task.reviewMode === "continuity" ? "continuity" : "blind" } : {}),
-    omit: [...removed],
+    omit: [...new Set([...removed, ...lorebookOmit])],
   };
   let compileResult = compile(compileInput);
   if (compileResult.kind === "approved" && exampleKeys.size >= 2 && !removed.has(`style:${styleId}`)) {
@@ -1053,7 +1290,9 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
       seenSourceDisplay.add(displayKey);
     }
     const title = ref === null ? null : listing.chapters.find((entry) => entry.id === ref.chapter)?.title;
-    const removable = !item.id.startsWith("sample:") && (item.role === "context" || item.role === "search" || item.role === "style-example" ||
+    const removable = !item.id.startsWith("sample:") && (item.id.startsWith("seal-summary:") || item.id.startsWith("seal-voice:") ||
+      item.id === "seal-timeline-ledger" ||
+      item.role === "context" || item.role === "search" || item.role === "style-example" ||
       item.role === "voice-example" || item.role === "state-evidence" || item.role === "tool-result" ||
       item.role === "fact" || item.role === "style" || item.role === "premise");
     const hash = createHash("sha256").update(JSON.stringify([item.text, ref?.fileHashHex])).digest("hex");
@@ -1061,6 +1300,8 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
     const handoff = !task.continuation ? undefined : item.role === "context" || tailKeys.has(item.id) ? "tail" : item.role === "fact" ? "fact" : undefined;
     materials.push({ key, ...(handoff && { handoff }), label: item.label !== undefined ? item.label : item.id.startsWith("author:") ? "作者前提" :
       item.id === "keep" ? "必留原句" : item.id.startsWith("brief:") ? "本章约定" : item.id.startsWith("sample:") ? "所选写法" :
+      item.id === "seal-timeline-ledger" ? "全书时间线账本" :
+      item.id.startsWith("seal-summary:") ? "封章滚动摘要" : item.id.startsWith("seal-voice:") ? "封章角色声纹" :
       item.id === "signal-minimum" ? "传播时间下限 · 按条件推算" : title !== null && title !== undefined ?
         `《${title}》${item.role === "voice-example" ? "角色原声" : item.role === "state-evidence" ? "前文状态" : "原文"}` :
       item.role === "task-object" ? task.intent === "discuss" ? "本次讨论的选区" : "指定稿件" : item.role === "decision" ? "创作方向" : item.role === "fact" ? "已确认事实" :

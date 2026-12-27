@@ -390,6 +390,113 @@ describe("@zhibi/book M1.4 事实确认与建章", () => {
       channel.port2.close();
     }
   });
+
+  it("支持实体可选 lorebook 触发字段往返读取、缺省不写多余键及 saveFact 无损保留", () => {
+    const { bookDir, repo, entityPath, create } = fixture();
+    // 1. 不含 lorebook 的新建实体：不写入多余 lorebook 键，summary/document 不含 lorebook 属性
+    const plain = repo.saveFact(create);
+    expect(plain.status).toBe("saved");
+    const plainYaml = fs.readFileSync(entityPath, "utf8");
+    expect(plainYaml).not.toContain("lorebook");
+    const plainSummary = repo.list().entities.find((item) => item.id === "e_one");
+    expect(plainSummary).toBeDefined();
+    expect(plainSummary).not.toHaveProperty("lorebook");
+    const plainDoc = repo.read({ id: "e_one" });
+    expect(plainDoc.kind).toBe("entity");
+    expect(plainDoc).not.toHaveProperty("lorebook");
+
+    // 2. 含 lorebook 与注释/CRLF/BOM 的实体：list/read 完整解析，saveFact 增量写入后原样无损保留
+    const lorebookYaml = [
+      "\ufeff# 角色触发规则",
+      "id: e_lore",
+      "kind: character",
+      "name: 沈舟",
+      "aliases: [舟哥]",
+      "lorebook: # 触发配置注释",
+      "  keywords: [沉船, 雾钟]",
+      "  secondaryKeys: [铜铃]",
+      "  group: 渡口派",
+      "  sticky: 3",
+      "  constant: false",
+      "  priority: 80",
+      "facts:",
+      "  - id: f_one",
+      "    text: 原事实。",
+      "    validFrom: {chapter: ch_existing, edge: start}",
+      "    readerFrom: null",
+      "    knowledge:",
+      "      learned: []",
+      "    source: author",
+      "",
+    ].join("\r\n");
+    const lorePath = path.join(bookDir, "codex", "e_lore.yaml");
+    fs.writeFileSync(lorePath, lorebookYaml);
+    const expectedLorebook = {
+      keywords: ["沉船", "雾钟"],
+      secondaryKeys: ["铜铃"],
+      group: "渡口派",
+      sticky: 3,
+      constant: false,
+      priority: 80,
+    };
+    const listing = repo.list();
+    expect(listing.entities.find((item) => item.id === "e_lore")?.lorebook).toEqual(expectedLorebook);
+    const beforeDoc = repo.read({ id: "e_lore" });
+    if (beforeDoc.kind !== "entity") throw new Error("须能读取含 lorebook 的实体");
+    expect(beforeDoc.lorebook).toEqual(expectedLorebook);
+
+    const addedFact: BookFact = {
+      ...fact,
+      id: "f_lore_added",
+      text: "补充事实。",
+      source: "author",
+      readerFrom: null,
+    };
+    const updated = repo.saveFact({
+      mountId: repo.mountId,
+      entityId: "e_lore",
+      expectedFileHash: beforeDoc.fileHashHex,
+      fact: addedFact,
+    });
+    expect(updated.status).toBe("saved");
+    const afterYaml = fs.readFileSync(lorePath, "utf8");
+    const loreBlock = [
+      "lorebook: # 触发配置注释",
+      "  keywords: [沉船, 雾钟]",
+      "  secondaryKeys: [铜铃]",
+      "  group: 渡口派",
+      "  sticky: 3",
+      "  constant: false",
+      "  priority: 80",
+    ].join("\r\n");
+    expect(afterYaml).toContain(loreBlock);
+    expect(afterYaml.replaceAll("\r\n", "")).not.toContain("\n");
+    const reread = mountV1Book(bookDir).read({ id: "e_lore" });
+    if (reread.kind !== "entity") throw new Error("重开后须可读含 lorebook 的实体");
+    expect(reread.lorebook).toEqual(expectedLorebook);
+    expect(reread.facts).toHaveLength(2);
+
+    // 3. 新建实体显式带 lorebook 也能落盘并往返读取
+    const createdWithLore = repo.saveFact({
+      ...create,
+      entityId: "e_new_lore",
+      newEntity: { name: "雾灯", kind: "item", lorebook: { keywords: ["雾灯"], constant: true, priority: 100 } },
+    });
+    expect(createdWithLore.status).toBe("saved");
+    const newLoreDoc = repo.read({ id: "e_new_lore" });
+    expect(newLoreDoc).toMatchObject({
+      kind: "entity",
+      lorebook: { keywords: ["雾灯"], constant: true, priority: 100 },
+    });
+
+    // 4. 非法 lorebook 字段归入 INVALID_ENTITY_YAML 诊断
+    fs.writeFileSync(path.join(bookDir, "codex", "e_bad_lore.yaml"), "id: e_bad_lore\nname: 坏配置\nlorebook:\n  sticky: -1\n");
+    const diagListing = repo.list();
+    expect(diagListing.diagnostics).toContainEqual(expect.objectContaining({
+      diagnosticPath: "codex/e_bad_lore.yaml",
+      code: "INVALID_ENTITY_YAML",
+    }));
+  });
 });
 
 describe("@zhibi/book M1.2 保存与恢复契约", () => {

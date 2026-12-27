@@ -5,9 +5,7 @@
 import type { CreativeLens } from "../shared/creative-lenses.js";
 import {
   polishLabels,
-  sameCandidate,
   type BriefRevision,
-  type CandidateRef,
   type DecisionRef,
   type ExactSpan,
   type Polish,
@@ -42,6 +40,8 @@ export interface TaskAssemblyInput {
   readonly unstuck?: boolean;
   readonly raceVariant?: RaceVariant;
   readonly raceGroupId?: string;
+  readonly deepMode?: true;
+  readonly rehearsal?: readonly string[];
   readonly restricted: boolean;
   readonly polish: Polish | undefined;
   readonly useCurrent: boolean;
@@ -184,6 +184,8 @@ export function assembleStudioTask(input: TaskAssemblyInput): StudioTaskInput {
     unstuck,
     raceVariant,
     raceGroupId,
+    deepMode,
+    rehearsal,
     restricted,
     polish,
     useCurrent,
@@ -208,7 +210,10 @@ export function assembleStudioTask(input: TaskAssemblyInput): StudioTaskInput {
     reply !== undefined &&
     (reply.target === null || (target !== null && sameDestinationTarget(reply.target, target)));
 
-  return {
+  const task: StudioTaskInput & {
+    readonly deepMode?: true;
+    readonly rehearsal?: readonly string[];
+  } = {
     expectedRevision: topic === null ? 0 : topic.revision,
     intent,
     instruction,
@@ -230,6 +235,8 @@ export function assembleStudioTask(input: TaskAssemblyInput): StudioTaskInput {
     ...(unstuck && intent === "discuss" && !matrix && !audition && !allowDraft ? { unstuck: true } : {}),
     ...(intent === "draft" && raceVariant !== undefined
       ? { raceVariant, ...(raceGroupId === undefined ? {} : { raceGroupId }) } : {}),
+    ...(deepMode && intent === "draft" ? { deepMode: true } : {}),
+    ...(rehearsal !== undefined && rehearsal.length >= 2 && intent === "discuss" ? { rehearsal } : {}),
     ...(includeContextId ? { contextId: reply.id } : {}),
     ...(taskFocus?.candidate === undefined ? {} : { candidate: taskFocus.candidate.ref }),
     ...(taskFocus?.parents === undefined ? {} : { parents: taskFocus.parents.map((parent) => parent.ref) }),
@@ -251,6 +258,7 @@ export function assembleStudioTask(input: TaskAssemblyInput): StudioTaskInput {
     ...(omitted !== undefined && omitted.length > 0 ? { omitted } : {}),
     scene,
   };
+  return task;
 }
 
 /** 识别空接续提示：preview.notices 包含“上一章…原句”字样。 */
@@ -294,93 +302,19 @@ export interface PreviewSnapshot {
 export type ReviewRequiredReason =
   | "explicit-preview"
   | "race-dual-send"
-  | "first-guide"
   | "blocked"
   | "segments"
   | "empty-continuation"
-  | "omitted-leaked"
-  | "no-summary"
-  | "topic-mismatch"
-  | "profile-changed"
-  | "target-changed"
-  | "task-changed"
-  | "materials-changed"
-  | "lenses-changed"
-  | "decisions-changed"
-  | "notices-changed";
+  | "omitted-leaked";
 
 export type SendReadinessDecision =
   | { readonly kind: "send"; readonly checkedKeys: readonly string[]; readonly omitted: readonly string[] }
   | { readonly kind: "review"; readonly reason: ReviewRequiredReason };
 
-function sameStringList(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
-  const left = a ?? [];
-  const right = b ?? [];
-  if (left.length !== right.length) return false;
-  return left.every((item, index) => item === right[index]);
-}
-
-function sameStringSet(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
-  const left = new Set(a ?? []);
-  const right = new Set(b ?? []);
-  if (left.size !== right.size) return false;
-  for (const item of left) {
-    if (!right.has(item)) return false;
-  }
-  return true;
-}
-
-function sameDecisionList(a: readonly DecisionRef[] | undefined, b: readonly DecisionRef[] | undefined): boolean {
-  const left = a ?? [];
-  const right = b ?? [];
-  if (left.length !== right.length) return false;
-  return left.every(
-    (item, index) =>
-      right[index]?.topicId === item.topicId &&
-      right[index]?.id === item.id &&
-      right[index]?.version === item.version,
-  );
-}
-
-function sameCandidateRefList(a: readonly CandidateRef[] | undefined, b: readonly CandidateRef[] | undefined): boolean {
-  const left = a ?? [];
-  const right = b ?? [];
-  if (left.length !== right.length) return false;
-  return left.every((item, index) => right[index] !== undefined && sameCandidate(item, right[index]));
-}
-
-function sameEffectiveMaterials(
-  summary: PreviewSnapshot,
-  freshMaterials: readonly StudioMaterial[],
-  activeOmitted: readonly string[],
-): boolean {
-  const omittedSet = new Set(activeOmitted);
-  const prevActive = summary.data.materials.filter((item) => !omittedSet.has(item.key));
-  const nextActive = freshMaterials.filter((item) => !omittedSet.has(item.key));
-  if (prevActive.length !== nextActive.length) return false;
-  if (summary.checkedKeys.length !== nextActive.length) return false;
-
-  const prevByKey = new Map(prevActive.map((item) => [item.key, item]));
-  const checkedSet = new Set(summary.checkedKeys);
-  for (const item of nextActive) {
-    if (!checkedSet.has(item.key)) return false;
-    const prev = prevByKey.get(item.key);
-    if (prev === undefined) return false;
-    if (
-      prev.text !== item.text ||
-      prev.sourceOffset !== item.sourceOffset ||
-      prev.source?.chapter !== item.source?.chapter ||
-      prev.source?.fileHashHex !== item.source?.fileHashHex
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
 /**
- * 发送前严格复核：决定本次操作是否满足一键发送条件，还是必须停在预览核对面板。
- * 任一安全边界、目标、材料、档案版本、专业辅助或提示有变动时均回退核对。
+ * 发送前安全门禁（Q1=A）：仅对 6 种真正需要作者拍板或排障的状态停在核对面板，
+ * 其余所有正常未阻断态一律允许一键直发（底栏静默展示取材溯源胶囊），
+ * W/R/POV 可见性与 %% 私密批注防火墙仍由本地编译层逐轮严格执行。
  */
 export function evaluateSendReadiness(input: {
   readonly showOnly: boolean;
@@ -391,7 +325,7 @@ export function evaluateSendReadiness(input: {
   readonly activeOmitted: readonly string[];
   readonly summary: PreviewSnapshot | null;
 }): SendReadinessDecision {
-  const { showOnly, topicId, freshTask, freshPreview, activeOmitted, summary } = input;
+  const { showOnly, freshTask, freshPreview, activeOmitted } = input;
 
   if (showOnly) return { kind: "review", reason: "explicit-preview" };
   if (freshPreview.blocked) return { kind: "review", reason: "blocked" };
@@ -408,73 +342,12 @@ export function evaluateSendReadiness(input: {
     return { kind: "review", reason: "omitted-leaked" };
   }
 
+  // 双写法赛马会发送两次请求，发送前须由作者明确确认。
+  if (freshTask.raceVariant !== undefined) {
+    return { kind: "review", reason: "race-dual-send" };
+  }
+
   const checkedKeys = computeCheckedMaterialKeys(freshPreview.materials, activeOmitted);
-
-  // 赛马会发送两次，即使零材料也要让作者先确认。
-  if (
-    freshTask.raceVariant === undefined &&
-    checkedKeys.length === 0 &&
-    activeOmitted.length === 0 &&
-    (freshPreview.lenses === undefined || freshPreview.lenses.length === 0) &&
-    freshPreview.notices.length === 0
-  ) {
-    return { kind: "send", checkedKeys: [], omitted: [] };
-  }
-
-  if (summary === null) return { kind: "review", reason: "no-summary" };
-  if (summary.topicId !== topicId || summary.task.expectedRevision !== freshTask.expectedRevision) {
-    return { kind: "review", reason: "topic-mismatch" };
-  }
-  if (
-    summary.task.profileId !== freshTask.profileId ||
-    summary.task.profileVersion !== freshTask.profileVersion
-  ) {
-    return { kind: "review", reason: "profile-changed" };
-  }
-  if (!sameExactWritingTarget(summary.task.target, freshTask.target)) {
-    return { kind: "review", reason: "target-changed" };
-  }
-  if (
-    summary.task.intent !== freshTask.intent ||
-    Boolean(summary.task.audition) !== Boolean(freshTask.audition) ||
-    summary.task.raceVariant !== freshTask.raceVariant ||
-    Boolean(summary.task.unstuck) !== Boolean(freshTask.unstuck) ||
-    Boolean(summary.task.microPolish) !== Boolean(freshTask.microPolish) ||
-    Boolean(summary.task.allowDraft) !== Boolean(freshTask.allowDraft) ||
-    Boolean(summary.task.continuation) !== Boolean(freshTask.continuation) ||
-    Boolean(summary.task.matrix) !== Boolean(freshTask.matrix) ||
-    summary.task.readerJury !== freshTask.readerJury ||
-    !sameStringSet(summary.task.weaveForeshadowIds, freshTask.weaveForeshadowIds) ||
-    Boolean(summary.task.restricted) !== Boolean(freshTask.restricted) ||
-    summary.task.polish !== freshTask.polish ||
-    summary.task.reviewMode !== freshTask.reviewMode ||
-    summary.task.pickup !== freshTask.pickup ||
-    summary.task.opinionId !== freshTask.opinionId ||
-    !sameCandidateRefList(summary.task.parents, freshTask.parents) ||
-    (summary.task.candidate === undefined) !== (freshTask.candidate === undefined) ||
-    (summary.task.candidate !== undefined &&
-      freshTask.candidate !== undefined &&
-      !sameCandidate(summary.task.candidate, freshTask.candidate)) ||
-    !sameStringSet(summary.omitted, activeOmitted)
-  ) {
-    return { kind: "review", reason: "task-changed" };
-  }
-  if (!sameDecisionList(summary.data.decisions, freshPreview.decisions)) {
-    return { kind: "review", reason: "decisions-changed" };
-  }
-  if (!sameStringList(summary.data.lenses, freshPreview.lenses)) {
-    return { kind: "review", reason: "lenses-changed" };
-  }
-  if (!sameEffectiveMaterials(summary, freshPreview.materials, activeOmitted)) {
-    return { kind: "review", reason: "materials-changed" };
-  }
-  // 新增了此前摘要未呈现过的提示信息时，必须停下来让作者查看。
-  const prevNotices = new Set(summary.data.notices);
-  if (freshPreview.notices.some((note) => !prevNotices.has(note))) {
-    return { kind: "review", reason: "notices-changed" };
-  }
-
-  if (freshTask.raceVariant !== undefined) return { kind: "review", reason: "race-dual-send" };
   return { kind: "send", checkedKeys, omitted: activeOmitted };
 }
 
@@ -646,6 +519,8 @@ export function buildLivePreviewFingerprint(input: {
   readonly sourcesHash: string;
   readonly weaveForeshadowIds?: readonly string[];
   readonly readerJury?: boolean;
+  readonly deepMode?: true;
+  readonly rehearsal?: readonly string[];
   readonly decisionsKey: string;
   readonly briefVersion: BriefRevision["version"] | undefined;
   readonly pickup: string | undefined;

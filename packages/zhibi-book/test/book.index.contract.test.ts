@@ -286,4 +286,50 @@ describe("M1.3 书库索引工作线程", () => {
     expect(fs.readdirSync(external)).toEqual(["keep"]);
     expect(fs.readFileSync(original, "utf8")).toBe("不应写入");
   });
+
+  it("同章正文与 %% 批注含同一关键词或角色名时仅命中正文、不泄漏批注到引文或邻文", async () => {
+    const f = fixture();
+    f.write("codex/e_luchen.yaml", "id: e_luchen\nname: 陆沉\nkind: character\naliases: [陆七]\n");
+    const noteLine1 = "  %% 陆沉其实偷走了渡口钥匙";
+    const noteLine2 = "\u3000%% 仅在批注出现的暗号玄武门";
+    const body = [
+      "陆沉站在渡口灯下。",
+      noteLine1,
+      "渡口起了大雾。",
+      noteLine2,
+      "远岸传来更声。",
+    ].join("\n") + "\n";
+    const chPath = f.chapter("ch_private", 1, body);
+    const { fileHashHex } = source(chPath);
+    const index = f.start();
+    await state(index, "ready");
+
+    // 1. 正文与 %% 批注含同一关键词「渡口」：仅返回正文两处，绝不返回批注行，且邻文不含 %% 或批注内容
+    const portHits = (await text(index, "渡口")).hits;
+    expect(portHits.map(({ quote }) => quote)).toEqual(["陆沉站在渡口灯下。", "渡口起了大雾。"]);
+    for (const hit of portHits) {
+      expect(hit.quote + hit.prefix + hit.suffix).not.toMatch(/%%|偷走了|钥匙|玄武门/u);
+      expect(body.slice(hit.fromU16, hit.toU16)).toBe(hit.quote);
+      expect(body.slice(hit.fromU16 - hit.prefix.length, hit.fromU16)).toBe(hit.prefix);
+      expect(body.slice(hit.toU16, hit.toU16 + hit.suffix.length)).toBe(hit.suffix);
+    }
+
+    // 2. 正文与 %% 批注含同一角色名「陆沉」：全文检索和最后提及都只命中正文且邻文不泄密
+    const nameHits = (await text(index, "陆沉")).hits;
+    expect(nameHits.map(({ quote }) => quote)).toEqual(["陆沉站在渡口灯下。"]);
+    expect(nameHits[0]!.prefix + nameHits[0]!.suffix).not.toMatch(/%%|偷走了|钥匙/u);
+
+    const lastHit = (await index.find({
+      kind: "lastMention",
+      entityId: "e_luchen",
+      cutoff: { chapterId: "ch_private", offsetU16: body.length, fileHashHex },
+    })).hits;
+    expect(lastHit).toHaveLength(1);
+    expect(lastHit[0]!.quote).toBe("陆沉站在渡口灯下。");
+    expect(lastHit[0]!.prefix + lastHit[0]!.suffix).not.toMatch(/%%|偷走了|钥匙/u);
+
+    // 3. 仅在 %% 批注中出现的关键词与片段均零命中
+    expect((await text(index, "玄武门")).hits).toEqual([]);
+    expect((await text(index, "偷走了")).hits).toEqual([]);
+  });
 });

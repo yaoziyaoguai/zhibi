@@ -261,7 +261,7 @@ export function EntityPanel({
                   </span>
                   {fact.slot !== undefined && (
                     <span className="entity-status-pill" data-tone="slot">
-                      同类状态 · {fact.slot}
+                      {fact.slot.trim() === "状态" ? "当前状态" : `同类状态 · ${fact.slot}`}
                     </span>
                   )}
                 </div>

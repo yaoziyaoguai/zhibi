@@ -115,7 +115,7 @@ function singleSpeaker(text: string, names: ReadonlyMap<string, readonly string[
 }
 
 export function collectCharacterVoiceAnchors(input: PriorScene): QuoteEvidence[] {
-  const { chapters, targetIndex, entities, povEntity, instruction, context } = input;
+  const { chapters, targetIndex, entities, povEntity, instruction, context, coveredSpeakers } = input;
   if (targetIndex <= 0 || targetIndex > chapters.length) return [];
   const names = new Map<string, string[]>();
   const active = [];
@@ -130,7 +130,9 @@ export function collectCharacterVoiceAnchors(input: PriorScene): QuoteEvidence[]
       if (instruction.includes(term)) priority = Math.max(priority, 2);
       else if (context.includes(term)) priority = Math.max(priority, 1);
     }
-    if (priority) active.push({ id: entity.id, priority });
+    const alreadyCovered = coveredSpeakers !== undefined &&
+      (coveredSpeakers.has(entity.id) || [...terms].some((term) => coveredSpeakers.has(term)));
+    if (priority && !alreadyCovered) active.push({ id: entity.id, priority });
   }
   const remaining = new Map(active.sort((a, b) => b.priority - a.priority).slice(0, 2).map(({ id }) => [id, 2]));
   const anchors: QuoteEvidence[] = [];

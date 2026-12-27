@@ -18,7 +18,7 @@ import { splitFrontmatter } from "./chapter-format.js";
 import { patchEntityFact } from "./fact-format.js";
 import { inspectBookDirectory } from "./inspect.js";
 import {
-  decodeUtf8Bytes, isPlainObject, parseBookFact, parseBookPoint, parseBookPovSpec,
+  decodeUtf8Bytes, isPlainObject, parseBookFact, parseBookLorebookTrigger, parseBookPoint, parseBookPovSpec,
   parseBookQuoteRef, parseChapterMarkdown, parseStrictYamlMap, resolveBookQuote, sha256Hex,
 } from "./parse.js";
 import {
@@ -743,6 +743,7 @@ export function validateBookCreateChapterRequest(raw: unknown): BookCreateChapte
 }
 
 const SAVE_FACT_FIELDS = new Set(["mountId", "entityId", "expectedFileHash", "fact", "newEntity", "sourceFileHash"]);
+const NEW_ENTITY_FIELDS = new Set(["name", "kind", "lorebook"]);
 
 export function validateBookSaveFactRequest(raw: unknown): BookSaveFactRequest {
   if (!isPlainObject(raw) || Object.keys(raw).some((key) => !SAVE_FACT_FIELDS.has(key))) {
@@ -761,11 +762,27 @@ export function validateBookSaveFactRequest(raw: unknown): BookSaveFactRequest {
   }
   const base = { mountId, entityId, fact: fact.value, ...(sourceFileHash !== undefined ? { sourceFileHash } : {}) };
   if (expectedFileHash === null) {
-    if (!isPlainObject(newEntity) || Object.keys(newEntity).length !== 2 ||
+    if (!isPlainObject(newEntity) || Object.keys(newEntity).some((key) => !NEW_ENTITY_FIELDS.has(key)) ||
         !isValidIdentifier(newEntity.name) || !isValidIdentifier(newEntity.kind)) {
       throw new BookSaveError("INVALID_SAVE_FACT_REQUEST", "新建实体须提供名称和种类。");
     }
-    return { ...base, expectedFileHash, newEntity: { name: newEntity.name, kind: newEntity.kind } };
+    let lorebook;
+    if (newEntity.lorebook !== undefined) {
+      const parsedLorebook = parseBookLorebookTrigger(newEntity.lorebook, { strictKeys: true });
+      if (!parsedLorebook.ok) {
+        throw new BookSaveError("INVALID_SAVE_FACT_REQUEST", `${parsedLorebook.field}：${parsedLorebook.message}`);
+      }
+      lorebook = parsedLorebook.value;
+    }
+    return {
+      ...base,
+      expectedFileHash,
+      newEntity: {
+        name: newEntity.name,
+        kind: newEntity.kind,
+        ...(lorebook !== undefined ? { lorebook } : {}),
+      },
+    };
   }
   if (typeof expectedFileHash !== "string" || !HASH_PATTERN.test(expectedFileHash) || newEntity !== undefined) {
     throw new BookSaveError("INVALID_SAVE_FACT_REQUEST", "更新实体须提供原文件 SHA-256，不能同时指定 newEntity。");
@@ -2254,7 +2271,16 @@ export function createBookSaveService(env: BookSaveEnvironment): BookSaveService
     let target: Buffer;
     if (newEntity !== undefined) {
       if (boundary.status !== "missing" || listing.entities.some((item) => item.id === entityId)) return baselineMismatch();
-      const yaml = YAML.stringify({ id: entityId, kind: newEntity.kind, name: newEntity.name, facts: [fact] }, { lineWidth: 0 });
+      const yaml = YAML.stringify(
+        {
+          id: entityId,
+          kind: newEntity.kind,
+          name: newEntity.name,
+          ...(newEntity.lorebook !== undefined ? { lorebook: newEntity.lorebook } : {}),
+          facts: [fact],
+        },
+        { lineWidth: 0 },
+      );
       target = encodeTargetSnapshot({ rawText: yaml, hasBom: false });
     } else {
       if (boundary.status !== "inside_file" || boundary.resolvedPath !== officialPath ||

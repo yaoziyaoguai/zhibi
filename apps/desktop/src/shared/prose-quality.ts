@@ -2,7 +2,7 @@ import { exactSpan, locateSpan, type ExactSpan, type ProseIssue, type ProseIssue
 
 const limit = 12;
 const cliches = new RegExp([
-  "眼中闪过一丝", "眼底闪过一抹", "眼神中闪过", "嘴角勾起一抹", "嘴角扬起一抹", "露出一抹苦笑",
+  "眼中闪过一丝", "眼底闪过一抹", "眼神中闪过", "嘴角勾起一抹", "嘴角扬起一抹", "嘴角扯出一抹", "露出一抹苦笑",
   "空气仿佛凝固", "空气仿佛在这一刻", "空气中弥漫着一股", "空气中弥漫着淡淡的", "时间仿佛静止", "时间仿佛凝固",
   "仿佛在诉说着", "仿佛要将他看穿", "仿佛过了一个世纪", "仿佛有一只无形的手", "如同一颗石子投入平静的湖面",
   "不由自主地", "不禁令人", "不易察觉的", "深吸一口气", "深吸了一口气", "倒吸一口凉气", "倒吸了一口凉气",
@@ -10,6 +10,10 @@ const cliches = new RegExp([
   "三分凉薄", "七分漫不经心", "说不出的复杂", "带着几分戏谑", "低沉而富有磁性", "语气中带着一丝",
   "一股莫名的情绪", "一股暖流涌上心头", "一股寒意从脚底升起", "浑身如坠冰窟", "如遭雷击般", "瞳孔骤然收缩",
   "夜色如墨", "月光如水般", "宛如一幅画卷", "静得落针可闻", "死一般的寂静", "嘴角泛起一丝",
+  "缓缓吐出一口浊气", "陷入了(?:一阵|短暂的|深深的)?沉默",
+  "令人难以置信的是", "不可否认的是", "毫无疑问的是", "显而易见的是", "值得注意的是", "不可避免地",
+  "在某种程度上", "在某种意义上", "带着一种难以言喻的", "一种难以言喻的",
+  "发出一声(?:低沉的|轻蔑的|意味深长的)?冷笑", "投去(?:一个|一道)[^，。！？；,!?;\r\n]{1,8}?的目光", "报以一个[^，。！？；,!?;\r\n]{1,8}?的微笑",
 ].join("|"), "gu");
 
 const habits = [
@@ -23,9 +27,9 @@ const habits = [
 ];
 
 const contrast = /不是(?:(?!不是)[^。！？；!?;\r\n]){1,48}?而是(?:(?!不是)[^，。！？；,!?;\r\n]){1,32}/gu;
-const template = /这一刻[，, ]?[他她我]终于(?:明白|意识到)|不仅(?:(?!不仅|而且)[^。！？；!?;\r\n]){1,48}而且(?:(?!不仅|而且)[^。！？；!?;\r\n]){1,48}更[^，。！？；,!?;\r\n]{1,24}/gu;
+const template = /在?这一刻[，, ]?[他她我]终于(?:明白|意识到|懂得)|不仅(?:(?!不仅|而且)[^。！？；!?;\r\n]){1,48}而且(?:(?!不仅|而且)[^。！？；!?;\r\n]){1,48}更[^，。！？；,!?;\r\n]{1,24}/gu;
 const explanation = /(?:[他她我](?:明白[^。！？；!?;\r\n]{1,32}?已经|清楚地知道|终于意识到)|心里十分难过|心中满是愤怒|心中涌起一股|这说明[^。！？；!?;\r\n]{1,32}?已经)[^，。！？；,!?;\r\n]{0,40}/gu;
-const moral = /命运的齿轮(?:开始|悄然开始)转动|一切才刚刚开始|或许这就是|无论如何[，,]?[他她我]知道未来的路还很长|从这一刻起[，,]?一切都不同了/gu;
+const moral = /命运的齿轮(?:已经|开始|悄然|悄然开始)转动|一切才刚刚开始|真正的考验才刚刚开始|这(?:仅仅|不过)是(?:开始|序幕)|或许这就是|总而言之[，,]?|归根结底[，,]?|综上所述[，,]?|在?这一刻[，, ]?[他她我]终于(?:明白|意识到|懂得)|无论如何[，,]?[他她我]知道未来的路还很长|从这一刻起[，,]?一切都不同了|一场(?:更大的)?风暴(?:正在|即将)(?:酝酿|袭来|降临)/gu;
 
 const feedback: Record<ProseIssueKind, Pick<ProseIssue, "message" | "suggestion">> = {
   tail_moralizing: { message: "章末在替读者总结。", suggestion: "试着停在人物最后的选择，或留下一件有了变化的东西。" },
@@ -95,34 +99,39 @@ export function createProseSpanBuilder(body: string) {
   };
 }
 
-/** 判断命中区间是否完整落在短中文对白引号 “[^”\n]{1,60}” 内，避免误报人物台词。 */
+const DIALOGUE_QUOTE_PAIRS = [["“", "”"], ["「", "」"]] as const;
+
+/** 判断命中区间是否完整落在短中文对白引号 “[^”\n]{1,60}” 或 「[^」\n]{1,60}」 内，避免误报人物台词。 */
 function isInsideShortDialogueQuote(source: string, from: number, to: number): boolean {
-  let open = -1;
-  const leftBound = Math.max(0, from - 122);
-  for (let i = from - 1; i >= leftBound; i -= 1) {
-    const ch = source[i];
-    if (ch === "\n" || ch === "”") return false;
-    if (ch === "“") {
-      open = i;
-      break;
+  for (const [openMark, closeMark] of DIALOGUE_QUOTE_PAIRS) {
+    let open = -1;
+    const leftBound = Math.max(0, from - 122);
+    for (let i = from - 1; i >= leftBound; i -= 1) {
+      const ch = source[i];
+      if (ch === "\n" || ch === closeMark) break;
+      if (ch === openMark) {
+        open = i;
+        break;
+      }
     }
-  }
-  if (open === -1) return false;
-  let close = -1;
-  const rightBound = Math.min(source.length, open + 124);
-  for (let i = to; i < rightBound; i += 1) {
-    const ch = source[i];
-    if (ch === "\n" || ch === "“") return false;
-    if (ch === "”") {
-      close = i;
-      break;
+    if (open === -1) continue;
+    let close = -1;
+    const rightBound = Math.min(source.length, open + 124);
+    for (let i = to; i < rightBound; i += 1) {
+      const ch = source[i];
+      if (ch === "\n" || ch === openMark) break;
+      if (ch === closeMark) {
+        close = i;
+        break;
+      }
     }
+    if (close === -1) continue;
+    const inner = source.slice(open + 1, close);
+    if (inner.includes("\n") || inner.includes(closeMark)) continue;
+    const len = Array.from(inner).length;
+    if (len >= 1 && len <= 60) return true;
   }
-  if (close === -1) return false;
-  const inner = source.slice(open + 1, close);
-  if (inner.includes("\n") || inner.includes("”")) return false;
-  const len = Array.from(inner).length;
-  return len >= 1 && len <= 60;
+  return false;
 }
 
 export function analyzeProseQuality(body: string, options?: { readonly keep?: string }): readonly ProseIssue[] {
@@ -142,7 +151,10 @@ export function analyzeProseQuality(body: string, options?: { readonly keep?: st
     const unique = new Map<string, ExactSpan | null>();
     for (const match of matches) {
       const from = offset + match.index;
-      if (pattern === contrast && isInsideShortDialogueQuote(source, from, from + match[0].length)) continue;
+      if (
+        (pattern === contrast || pattern === template || pattern === moral || pattern === cliches) &&
+        isInsideShortDialogueQuote(source, from, from + match[0].length)
+      ) continue;
       if (++count <= skip) continue;
       if (kind === "explain_over_action") {
         const before = source.slice(Math.max(0, from - 96), from);
@@ -195,8 +207,6 @@ export function analyzeProseQuality(body: string, options?: { readonly keep?: st
   }
   return issues.sort((a, b) => a.span.from - b.span.from);
 }
-
-const DIALOGUE_QUOTE_PAIRS = [["“", "”"], ["「", "」"]] as const;
 
 const CN_DIGITS: Record<string, number> = {
   零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
@@ -267,15 +277,21 @@ function parseChineseNumber(token: string): string {
   return String(total + section);
 }
 
+// 过滤汉语模糊量词、副词与惯用语中的“一/两”，避免“一群人→众人”“看了一眼→瞥去”等误报数字变动；保留“一点五/一点钟”等真实数值与时间。
+const FUZZY_CHINESE_QUANTIFIER_RE =
+  /(?<![\d０-９零〇一二两三四五六七八九十百千万亿])(?:一(?:口气|[大小]?(?:群|片|堆|团|块|把|口)|些|阵子?|丝|番|点(?![零〇一二三四五六七八九钟])|场|下子?|抹|股|缕|道|声|眼|脸|身|瞬间|时间|时|直|切|般|起|边|旁|侧|样|种|味|向|再|度|带|会儿?|刹那|眨眼|转眼|双|对|串|排|列|伙|众|帮)|两(?:下|声|眼|口|旁|侧|边|手|脚|肩|颊|眉|鬓))/gu;
+
 function normalizedNumbers(text: string): string {
-  const matches = text.match(NUMBER_TOKEN_RE);
+  const cleaned = text.replace(FUZZY_CHINESE_QUANTIFIER_RE, " ");
+  const matches = cleaned.match(NUMBER_TOKEN_RE);
   if (!matches) return "";
   return matches.map((token) => (/^[+-]?[\d０-９]/u.test(token) ? normalizeArabicNumber(token) : parseChineseNumber(token))).join("|");
 }
 
-const NON_NEGATION_PHRASES_RE = /不易察觉|不由自主|不由得|不禁|不知不觉|不料|不妨|不至于|没事|没关系|毫无疑问/gu;
+const NON_NEGATION_PHRASES_RE =
+  /不易察觉|不由自主|不由得|不禁|不知不觉|不料|不妨|不至于|不仅|不但|不管|不论|不免|不愧|怪不得|无不|莫不|没事|没关系|毫无疑问/gu;
 const A_NOT_A_RE = /(?![不没])(\p{Script=Han})[不没]\1/gu;
-const NEGATION_RE = /没有|没|未曾|未|不|别|勿|莫/gu;
+const NEGATION_RE = /并非|没有|没|未曾|未|不|别|勿|莫/gu;
 
 function countNegations(text: string): number {
   const cleaned = text.replace(NON_NEGATION_PHRASES_RE, " ").replace(A_NOT_A_RE, " ");
@@ -303,7 +319,8 @@ export function verifyReplacementSafety(originalSpanText: string, replacement: s
   if (normalizedNumbers(originalSpanText) !== normalizedNumbers(replacement)) {
     warnings.push("数字有变化，请核对数量、时间和代价。");
   }
-  if (countNegations(originalSpanText) !== countNegations(replacement)) {
+  // 用否定奇偶极性而非绝对次数对比，消除“没有不答应→答应了”等双重否定误报，同时拦住单重极性反转。
+  if (countNegations(originalSpanText) % 2 !== countNegations(replacement) % 2) {
     warnings.push("否定词有变化，请确认原意是否被反转。");
   }
   return { ok: true, warnings };

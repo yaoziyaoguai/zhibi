@@ -90,3 +90,114 @@ export function computeApprovedPrefixHash(profileId: string, request: ApprovedRe
 export function defaultStreamTimeoutMs(effort: ReasoningEffort | undefined): number {
   return effort === "max" || effort === "xhigh" || effort === "high" ? 600_000 : 60_000;
 }
+
+export const ANTHROPIC_MAX_CACHE_BREAKPOINTS = 4;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasCacheControl(value: unknown): value is Record<string, unknown> {
+  return isRecord(value) && value.cache_control !== undefined;
+}
+
+function stripCacheControl(block: Record<string, unknown>): Record<string, unknown> {
+  const { cache_control: _dropped, ...rest } = block;
+  return rest;
+}
+
+/**
+ * Anthropic 单次请求最多允许 4 个 cache_control 断点。
+ * 超出上限时优先保留最后一个工具定义、最后一个系统块与最新的消息断点，不原地修改入参。
+ */
+export function clampAnthropicCacheBreakpoints(
+  payload: unknown,
+  maxBreakpoints = ANTHROPIC_MAX_CACHE_BREAKPOINTS,
+): Record<string, unknown> | undefined {
+  if (!isRecord(payload)) return undefined;
+  const limit = Number.isSafeInteger(maxBreakpoints) && maxBreakpoints >= 0 ? maxBreakpoints : ANTHROPIC_MAX_CACHE_BREAKPOINTS;
+
+  const toolIndices: number[] = [];
+  if (Array.isArray(payload.tools)) {
+    for (let i = 0; i < payload.tools.length; i += 1) {
+      if (hasCacheControl(payload.tools[i])) toolIndices.push(i);
+    }
+  }
+
+  const systemIndices: number[] = [];
+  if (Array.isArray(payload.system)) {
+    for (let i = 0; i < payload.system.length; i += 1) {
+      if (hasCacheControl(payload.system[i])) systemIndices.push(i);
+    }
+  }
+
+  const messageLocations: { readonly messageIndex: number; readonly blockIndex: number }[] = [];
+  if (Array.isArray(payload.messages)) {
+    for (let m = 0; m < payload.messages.length; m += 1) {
+      const msg = payload.messages[m];
+      if (!isRecord(msg) || !Array.isArray(msg.content)) continue;
+      for (let b = 0; b < msg.content.length; b += 1) {
+        if (hasCacheControl(msg.content[b])) {
+          messageLocations.push({ messageIndex: m, blockIndex: b });
+        }
+      }
+    }
+  }
+
+  const total = toolIndices.length + systemIndices.length + messageLocations.length;
+  if (total <= limit) return undefined;
+
+  const keptTools = new Set<number>();
+  const keptSystem = new Set<number>();
+  const keptMessages = new Set<string>();
+  let remaining = limit;
+
+  if (remaining > 0 && toolIndices.length > 0) {
+    keptTools.add(toolIndices[toolIndices.length - 1]!);
+    remaining -= 1;
+  }
+  if (remaining > 0 && systemIndices.length > 0) {
+    keptSystem.add(systemIndices[systemIndices.length - 1]!);
+    remaining -= 1;
+  }
+  for (let i = messageLocations.length - 1; i >= 0 && remaining > 0; i -= 1) {
+    const loc = messageLocations[i]!;
+    keptMessages.add(`${loc.messageIndex}:${loc.blockIndex}`);
+    remaining -= 1;
+  }
+  for (let i = systemIndices.length - 2; i >= 0 && remaining > 0; i -= 1) {
+    keptSystem.add(systemIndices[i]!);
+    remaining -= 1;
+  }
+  for (let i = toolIndices.length - 2; i >= 0 && remaining > 0; i -= 1) {
+    keptTools.add(toolIndices[i]!);
+    remaining -= 1;
+  }
+
+  const next: Record<string, unknown> = { ...payload };
+  if (Array.isArray(payload.tools) && toolIndices.length > 0) {
+    next.tools = payload.tools.map((tool, i) =>
+      hasCacheControl(tool) && !keptTools.has(i) ? stripCacheControl(tool) : tool,
+    );
+  }
+  if (Array.isArray(payload.system) && systemIndices.length > 0) {
+    next.system = payload.system.map((block, i) =>
+      hasCacheControl(block) && !keptSystem.has(i) ? stripCacheControl(block) : block,
+    );
+  }
+  if (Array.isArray(payload.messages) && messageLocations.length > 0) {
+    next.messages = payload.messages.map((msg, m) => {
+      if (!isRecord(msg) || !Array.isArray(msg.content)) return msg;
+      let changed = false;
+      const content = msg.content.map((block, b) => {
+        if (hasCacheControl(block) && !keptMessages.has(`${m}:${b}`)) {
+          changed = true;
+          return stripCacheControl(block);
+        }
+        return block;
+      });
+      return changed ? { ...msg, content } : msg;
+    });
+  }
+  return next;
+}

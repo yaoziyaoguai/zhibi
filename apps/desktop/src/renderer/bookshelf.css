@@ -14,11 +14,8 @@
   flex: 1;
   border-bottom: 0;
   box-shadow: none;
-  background:
-    radial-gradient(ellipse 64% 38% at 50% -6%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 68%),
-    radial-gradient(ellipse 42% 30% at 80% 4%, color-mix(in srgb, var(--reference) 6%, transparent), transparent 72%),
-    var(--bg-studio);
-  padding: clamp(24px, 4.5vh, 52px) clamp(24px, 5vw, 64px) clamp(28px, 5vh, 56px);
+  background: var(--bg-stage);
+  padding: clamp(32px, 6vh, 68px) clamp(24px, 5vw, 64px) clamp(32px, 5vh, 56px);
 }
 .shelf-inner {
   max-width: 920px;
@@ -47,33 +44,33 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 11px;
+  padding: 4px 12px;
   border-radius: var(--radius-pill);
-  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line-hair));
-  background: var(--accent-soft);
-  color: var(--accent);
-  font: 550 var(--type-xs)/1.3 var(--font-ui);
+  border: 1px solid var(--line-hair);
+  background: var(--surface-subtle);
+  color: var(--ink-2);
+  font: 500 var(--type-xs)/1.3 var(--font-ui);
 }
 .shelf-heading h1 {
-  margin: 2px 0 0;
+  margin: 4px 0 0;
   color: var(--ink-1);
-  font: 700 clamp(26px, 3.2vw, 36px)/1.22 var(--font-display);
-  letter-spacing: -0.02em;
+  font: 700 clamp(28px, 3.3vw, 36px)/1.2 var(--font-display);
+  letter-spacing: -0.025em;
 }
 .shelf-heading > p {
   margin: 0;
   max-width: 560px;
   font-size: var(--type-md);
-  line-height: 1.6;
+  line-height: 1.65;
   color: var(--ink-2);
 }
 
-/* 首页中央灵感直发大卡片 */
+/* 首页中央灵感直发大卡片：极简写作首页 */
 .hero-composer-card {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 16px 18px 14px;
+  padding: 20px 22px 16px;
   border-radius: var(--radius-xl);
   border: 1px solid var(--line-bezel);
   background: var(--bg-elevated);
@@ -81,8 +78,8 @@
   transition: border-color 160ms ease, box-shadow 180ms ease;
 }
 .hero-composer-card:focus-within {
-  border-color: var(--line-focus);
-  box-shadow: var(--shadow-card), 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: var(--ink-2);
+  box-shadow: var(--shadow-card), 0 0 0 3px var(--bg-hover);
 }
 .hero-idea-input {
   width: 100%;

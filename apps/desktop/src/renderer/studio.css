@@ -21,14 +21,98 @@
 .workspace-center { position: relative; }
 .workspace-center:has(> .zstudio-split) {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(280px, 32%, 410px);
+  grid-template-columns: minmax(0, 1fr) clamp(320px, 35%, 440px);
   grid-template-rows: auto auto minmax(0, 1fr);
 }
 .workspace-center:has(> .zstudio-split) > .zstudio-launcher { grid-column: 1 / -1; grid-row: 1; }
 .workspace-center:has(> .zstudio-split) > .zstudio-runs { grid-column: 1 / -1; grid-row: 2; }
 .workspace-center:has(> .zstudio-split) > .formal-stage { grid-column: 1; grid-row: 3; padding-inline: 24px; }
-.zstudio.zstudio-split { grid-column: 2; grid-row: 3; container-type: normal; }
+.zstudio.zstudio-split {
+  grid-column: 2;
+  grid-row: 3;
+  border-left: 1px solid var(--line-hair);
+  background: var(--bg-studio);
+}
 .zstudio-split .zstudio-panel { flex: 1; }
+
+/* 分屏窄侧栏保护：防止候选稿居中负偏移左裁字，并保持单行清爽顶栏与底部发送键可见 */
+.zstudio[data-side="true"] .zstudio-bar {
+  flex-wrap: nowrap;
+  gap: 6px;
+  min-height: 40px;
+  padding: 5px 12px;
+  overflow: visible;
+}
+.zstudio[data-side="true"] .zstudio-bar::-webkit-scrollbar { display: none; }
+.zstudio[data-side="true"] .zstudio-bar > .zstudio-inline {
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  gap: 4px;
+}
+.zstudio[data-side="true"] .zstudio-bar-secondary {
+  margin-left: auto;
+}
+.zstudio[data-side="true"] .zstudio-bar .btn-ghost,
+.zstudio[data-side="true"] .zstudio-bar .zstudio-link {
+  padding-inline: 7px;
+  font-size: var(--type-xs);
+}
+.zstudio[data-side="true"] .zstudio-work {
+  padding: 10px 14px 12px;
+}
+.zstudio[data-side="true"] .zstudio-work[data-new="true"] {
+  justify-content: flex-start;
+  padding-top: 12px;
+}
+.zstudio[data-side="true"] .zstudio-intro {
+  margin-bottom: 12px;
+}
+.zstudio[data-side="true"] .zstudio-intro h1 {
+  font-size: 20px;
+  margin-top: 4px;
+}
+.zstudio[data-side="true"] .zstudio-intro p {
+  margin-top: 4px;
+  font-size: var(--type-sm);
+  line-height: 1.5;
+}
+.zstudio[data-side="true"] .zstudio-quick-prompts {
+  margin-top: 8px;
+  gap: 6px;
+}
+.zstudio[data-side="true"] .zstudio-composer {
+  padding: 9px 12px;
+  gap: 5px;
+}
+.zstudio[data-side="true"] .zstudio-instruction {
+  font-size: var(--type-md);
+  line-height: 1.55;
+}
+.zstudio[data-side="true"] .zstudio-manuscript {
+  --folio-width: 100%;
+  width: 100%;
+  padding-inline: 2px;
+}
+.zstudio[data-side="true"] .zstudio-manuscript-head {
+  padding: 10px 0 6px;
+}
+.zstudio[data-side="true"] .zstudio-manuscript-toolbar,
+.zstudio[data-side="true"] .zstudio-manuscript-toolbar > .zstudio-inline:first-child {
+  flex-wrap: wrap;
+}
+.zstudio[data-side="true"] .zstudio-adopt-wrap {
+  margin-left: 0;
+  width: 100%;
+  justify-content: flex-end;
+}
+.zstudio[data-side="true"] .zstudio-reader {
+  justify-content: flex-start;
+}
+.zstudio[data-side="true"] .zstudio-prose {
+  width: 100%;
+  max-width: 100%;
+  padding: 10px 4px 32px 0;
+}
 @media (max-width: 1120px) {
   .workspace-body:has(.zstudio-split) > .rail-left { display: none; }
 }
@@ -106,16 +190,32 @@
   min-width: 0;
 }
 
-/* 正式稿顶栏：轻量融入稿纸，三组创作意图 + 末端辅助分隔，1000×660 不横溢 */
-.zstudio-launcher, .zstudio-runs, .zstudio-bar {
+/* 正式稿顶部轻悬浮胶囊：不再用通栏横杠割裂纸面，写作时静默淡出视野 */
+.zstudio-runs, .zstudio-bar {
   flex: none;
   border-bottom: 1px solid var(--line-hair);
   padding: 6px var(--studio-gap);
 }
 .zstudio-launcher {
-  gap: 6px 8px;
-  background: var(--paper-bg);
-  min-height: 44px;
+  flex: none;
+  width: fit-content;
+  max-width: calc(100% - 28px);
+  min-height: 36px;
+  margin: 10px auto 0;
+  padding: 3px 8px;
+  gap: 4px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line-hair);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-soft);
+  opacity: 0.76;
+  transition: opacity 150ms ease, box-shadow 150ms ease, border-color 150ms ease;
+}
+.zstudio-launcher:hover,
+.zstudio-launcher:focus-within {
+  opacity: 1;
+  border-color: var(--line-bezel);
+  box-shadow: var(--shadow-card);
 }
 .zstudio-launcher > .zstudio-kicker { flex: none; margin-right: 4px; }
 .zstudio-launcher-intents {
@@ -158,15 +258,15 @@
 .zstudio-launcher .btn.zstudio-advance {
   margin-right: 0;
   padding: 0 11px;
-  background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 34%, transparent);
-  color: color-mix(in srgb, var(--accent) 88%, var(--ink-1));
-  font-weight: 580;
+  background: var(--surface-subtle);
+  border-color: transparent;
+  color: var(--ink-1);
+  font-weight: 560;
 }
 .zstudio-launcher .btn.zstudio-advance:hover:not(:disabled) {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-ink);
+  background: var(--btn-solid);
+  border-color: var(--btn-solid);
+  color: var(--btn-solid-ink);
 }
 .zstudio-launcher .btn.zstudio-intent-primary {
   border-radius: 6px 0 0 6px;
@@ -538,6 +638,46 @@
 .zstudio-bar .btn.zstudio-bar-close:hover:not(:disabled) {
   border-color: var(--line-focus);
   background: var(--bg-hover);
+  color: var(--ink-1);
+}
+
+/* 顶栏次级收纳菜单（···） */
+.zstudio-more-menu {
+  position: relative;
+  flex: none;
+}
+.zstudio-more-menu > summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0 6px;
+  border-radius: 6px;
+  user-select: none;
+}
+.zstudio-more-menu > summary::-webkit-details-marker { display: none; }
+.zstudio-more-popover {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 30;
+  min-width: 144px;
+  padding: 5px;
+  border-radius: 10px;
+  border: 1px solid var(--line-bezel);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-popover);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.zstudio-more-popover > .zstudio-link {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 4px 10px;
+  font-size: var(--type-sm);
   color: var(--ink-1);
 }
 
@@ -920,23 +1060,23 @@
 .zstudio-run-record[data-state="failed"] .zstudio-run-summary::before { color: var(--signal-conflict); }
 .zstudio-run-record p { color: var(--ink-2); }
 
-/* 指令输入区：现代一体式圆角卡片 */
+/* 指令输入区：素雅极简写作输入卡（Notion AI / Craft 风格） */
 .zstudio-composer {
   flex: none;
-  border-radius: var(--radius-lg);
+  border-radius: 14px;
   border: 1px solid var(--line-bezel);
   background: var(--bg-elevated);
-  padding: 11px 14px 11px;
+  padding: 11px 14px 10px;
   display: flex;
   flex-direction: column;
   gap: 6px;
   box-shadow: var(--shadow-soft);
   transition: border-color 140ms ease, box-shadow 160ms ease;
 }
-.zstudio-composer:hover { border-color: color-mix(in srgb, var(--ink-3) 42%, var(--line-bezel)); }
+.zstudio-composer:hover { border-color: color-mix(in srgb, var(--ink-3) 40%, var(--line-bezel)); }
 .zstudio-composer:focus-within {
-  border-color: var(--line-focus);
-  box-shadow: var(--shadow-soft), 0 0 0 3px color-mix(in srgb, var(--accent) 13%, transparent);
+  border-color: var(--ink-2);
+  box-shadow: var(--shadow-card);
 }
 .zstudio .zstudio-instruction {
   resize: none;
@@ -965,16 +1105,16 @@
   height: 28px;
   font-size: var(--type-xs);
   background: var(--surface-subtle);
-  border-color: var(--line-hair);
+  border-color: transparent;
   padding: 2px 7px;
   max-width: 162px;
-  color: var(--ink-1);
+  color: var(--ink-2);
 }
 .zstudio-composer-context select {
-  color: var(--accent);
-  font-weight: 520;
+  color: var(--ink-1);
+  font-weight: 560;
   background: var(--surface-subtle);
-  border-color: var(--line-hair);
+  border-color: transparent;
 }
 .zstudio-composer-context .zstudio-link {
   min-height: 28px;
@@ -1041,34 +1181,35 @@
   color: var(--ink-1);
 }
 
-/* 实时参考摘要胶囊 */
+/* 实时参考摘要：常态退为极简淡灰脚注，仅在警告或拦截时着色提醒 */
 .zstudio .zstudio-preview-capsule {
   min-height: 28px;
   max-width: 100%;
-  padding: 2px 9px;
-  border-radius: 999px;
-  border: 1px solid var(--line-hair);
-  background: var(--surface-subtle);
-  color: var(--ink-2);
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-3);
   font-size: var(--type-xs);
-  font-weight: 500;
+  font-weight: 400;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .zstudio .zstudio-preview-capsule:hover:not(:disabled) {
-  border-color: var(--line-bezel);
+  border-color: transparent;
   color: var(--ink-1);
   background: var(--bg-hover);
 }
 .zstudio .zstudio-preview-capsule[data-tone="ready"] {
-  background: var(--reference-soft);
-  border-color: color-mix(in srgb, var(--reference) 28%, transparent);
-  color: var(--reference);
+  background: transparent;
+  border-color: transparent;
+  color: var(--ink-3);
+  box-shadow: none;
 }
 .zstudio .zstudio-preview-capsule[data-tone="ready"]:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--reference) 18%, transparent);
-  border-color: color-mix(in srgb, var(--reference) 44%, transparent);
+  background: var(--bg-hover);
+  color: var(--ink-1);
 }
 .zstudio .zstudio-preview-capsule[data-tone="warn"] {
   background: var(--signal-warn-soft);
@@ -1127,6 +1268,9 @@
   align-self: center;
   width: min(100%, 760px);
   padding: 20px 8px 24px;
+}
+.zstudio-thread {
+  min-height: 160px;
 }
 .zstudio-message { border-bottom: 1px solid var(--line-hair); margin-bottom: 22px; padding-bottom: 20px; }
 .zstudio-message > p, .zstudio-stream > p { white-space: pre-wrap; color: var(--ink-prose); line-height: 1.9; font-size: var(--type-lg); margin-top: 8px; }
@@ -1329,17 +1473,18 @@
   background: var(--signal-ok-soft);
   border-color: var(--signal-ok);
 }
-.zstudio-manuscript-eyebrow .zstudio-target-split {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--surface-subtle);
-  border: 1px solid var(--line-hair);
-  color: var(--ink-2);
-  font-size: var(--type-xs);
-  line-height: 1.45;
+/* 隐藏开发态 Token 计数与内部版本分组账本标签，让草稿页像干净的书稿 */
+.zstudio-manuscript-eyebrow .zstudio-target-split,
+.zstudio-usage-badge {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
   white-space: nowrap;
+  border: 0;
 }
 
 /* 双稿模式将标题与眉标压成单行，释放纵向阅读高度。 */
@@ -1537,18 +1682,6 @@
   white-space: nowrap;
 }
 .zstudio-count { color: var(--ink-3); font: var(--type-xs) var(--font-ui); font-variant-numeric: tabular-nums; }
-.zstudio-usage-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--surface-subtle);
-  border: 1px solid var(--line-hair);
-  color: var(--ink-2);
-  font: var(--type-xs)/1.45 var(--font-ui);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
 .zstudio-opening {
   display: flex;
   gap: 12px;
@@ -1915,6 +2048,8 @@
   .zstudio-reading-bar .zstudio-link { min-height: 28px; padding: 1px 6px; font-size: var(--type-xs); }
   .zstudio-composer { padding-block: 6px 8px; gap: 3px; }
   .zstudio-composer-foot { padding-top: 5px; }
+  .zstudio-thread { padding: 10px 8px 14px; }
+  .zstudio-taste-row { margin-top: 2px; }
 }
 /* 容器窄态置于媒体查询之后，保证开左栏退单栏时不再带双栏内边距与中缝。 */
 @container studio (max-width: 920px) {
@@ -2045,4 +2180,117 @@
 .book-shelf .btn.shelf-import-btn:focus-visible {
   outline: 2px solid var(--line-focus);
   outline-offset: 2px;
+}
+
+/* 讨论走向卡一键直写主按钮与次级操作组 */
+.zstudio-direction-actions {
+  gap: 6px;
+  flex-shrink: 0;
+}
+.zstudio .zstudio-direction-instant {
+  height: 28px;
+  padding: 0 11px;
+  font-size: var(--type-xs);
+  font-weight: 560;
+}
+
+/* 输入栏下方现代克制轻胶囊（深度精写 / 角色推演） */
+.zstudio-mode-pill {
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--line-hair));
+  color: var(--ink-1);
+  background: var(--bg-stage);
+}
+.zstudio-mode-pill[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--accent) 70%, var(--accent-2));
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: 0 0 12px -3px color-mix(in srgb, var(--accent) 36%, transparent);
+}
+
+/* 封章记忆官：白话变更单与原生折叠高级时点 */
+.zstudio-seal-trigger {
+  color: var(--reference);
+  font-weight: 520;
+}
+.zstudio-seal-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.zstudio-seal-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line-hair);
+  background: var(--bg-stage);
+}
+.zstudio-seal-proposals,
+.zstudio-seal-voiceprints {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.zstudio-seal-proposals h3,
+.zstudio-seal-voiceprints h3 {
+  font-size: var(--type-sm);
+  font-weight: 600;
+  color: var(--ink-1);
+}
+.zstudio-seal-proposal {
+  padding: 9px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line-hair);
+  background: var(--bg-stage);
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.zstudio-seal-proposal > span {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.zstudio-seal-verify {
+  display: inline-block;
+  align-self: flex-start;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: var(--type-xs);
+  background: var(--signal-warn-soft);
+  color: var(--signal-warn);
+}
+.zstudio-seal-verify[data-verified="true"] {
+  background: var(--signal-ok-soft);
+  color: var(--signal-ok);
+}
+.zstudio-seal-voice {
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line-hair);
+  background: var(--surface-subtle);
+}
+.zstudio-advanced-anchors {
+  border: 1px solid var(--line-hair);
+  border-radius: 8px;
+  padding: 8px 12px;
+  background: var(--surface-subtle);
+}
+.zstudio-advanced-anchors > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  font-size: var(--type-sm);
+  font-weight: 540;
+  color: var(--ink-2);
+}
+.zstudio-advanced-anchors > summary span {
+  font-size: var(--type-xs);
+  color: var(--ink-3);
 }

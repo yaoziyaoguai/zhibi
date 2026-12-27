@@ -201,7 +201,7 @@ export function resolveDiscussionScrollTarget(input: {
   return { kind: "bottom" };
 }
 
-export function StudioDiscussion({ onPick, brief, topic, reference, matrixJump, busy, onReference, onDirection, onWrite, onWriteSample,
+export function StudioDiscussion({ onPick, brief, topic, reference, matrixJump, busy, onReference, onDirection, onInstantWrite, onWrite, onWriteSample,
   target, destination, decisions, onRead }: {
   readonly target: string;
   readonly destination: DecisionDestination | null;
@@ -215,6 +215,7 @@ export function StudioDiscussion({ onPick, brief, topic, reference, matrixJump, 
   readonly busy: boolean;
   readonly onReference: (message: StudioMessage) => void;
   readonly onDirection: (draft: DirectionDraft) => Promise<boolean>;
+  readonly onInstantWrite?: (draft: DirectionDraft) => void;
   readonly onWrite: () => void;
   readonly onWriteSample: () => void;
 }) {
@@ -300,10 +301,24 @@ export function StudioDiscussion({ onPick, brief, topic, reference, matrixJump, 
                 <h3><span>{String(index + 1).padStart(2, "0")}</span>{option.title}</h3>
                 {card.badge !== null && <span className="zstudio-direction-state" data-state={card.badge.kind}>{card.badge.label}</span>}
               </div>
-              <button className="btn btn-ghost" type="button" data-testid="studio-direction" data-option-id={option.id}
-                aria-expanded={focused} disabled={busy} onClick={() => setDirection(focused ? null : { message, option, scenes: view.scenes })}>
-                {view.actionLabel}
-              </button>
+              <div className="zstudio-inline zstudio-direction-actions">
+                {onInstantWrite !== undefined && (
+                  <button
+                    className="btn btn-primary zstudio-direction-instant"
+                    type="button"
+                    data-testid="studio-direction-instant-write"
+                    data-option-id={option.id}
+                    disabled={busy}
+                    onClick={() => onInstantWrite({ message, option, scenes: focused && direction !== null ? direction.scenes : view.scenes })}
+                  >
+                    就按这个写
+                  </button>
+                )}
+                <button className="btn btn-ghost" type="button" data-testid="studio-direction" data-option-id={option.id}
+                  aria-expanded={focused} disabled={busy} onClick={() => setDirection(focused ? null : { message, option, scenes: view.scenes })}>
+                  {view.actionLabel}
+                </button>
+              </div>
             </header>
             {option.consequence !== "" && <p>{option.consequence}</p>}
             {option.clue !== undefined && <p className="zstudio-option-clue" data-testid="studio-clue"><strong>可见线索</strong>{option.clue}</p>}

@@ -1,9 +1,37 @@
 import { BookReadError, BookSaveError, serveWorkspacePort, type MessagePortEndpoint,
   type ServeWorkspaceOptions, type WorkspacePortResponse } from "@zhibi/book";
-import type { StudioResponse } from "../shared/studio-contract.js";
+import type { StudioResponse, StudioTaskInput } from "../shared/studio-contract.js";
 import { observeAdoption, prepareAdoption } from "./studio-adoption.js";
-import { identifier, studioCommand, StudioError } from "./studio-input.js";
+import { identifier, items, nonempty, record, studioCommand, StudioError } from "./studio-input.js";
 import type { StudioSession } from "./studio-session.js";
+
+/** 在不改 studio-input.ts 的边界内，对扩展任务字段做严格 IPC 校验并附加到解析后的任务对象。 */
+function withExtendedTaskFields(rawTask: unknown, parsed: StudioTaskInput): StudioTaskInput {
+  if (rawTask === null || typeof rawTask !== "object" || Array.isArray(rawTask)) return parsed;
+  const p = rawTask as Record<string, unknown>;
+  let deepMode: true | undefined;
+  if (p.deepMode !== undefined) {
+    if (p.deepMode !== true || parsed.intent !== "draft") {
+      throw new StudioError("INVALID_STUDIO_REQUEST", "深度精写仅适用于整章起草。");
+    }
+    deepMode = true;
+  }
+  let rehearsal: readonly string[] | undefined;
+  if (p.rehearsal !== undefined) {
+    if (parsed.intent !== "discuss" || parsed.matrix || parsed.audition) {
+      throw new StudioError("INVALID_STUDIO_REQUEST", "角色推演仅适用于普通讨论。");
+    }
+    const cast = items(p.rehearsal, "角色推演名单", 8, (item) => nonempty(item, "角色名", 80).trim());
+    if (cast.length === 0) throw new StudioError("INVALID_STUDIO_REQUEST", "角色推演名单不能为空。");
+    rehearsal = [...new Set(cast)];
+  }
+  if (deepMode === undefined && rehearsal === undefined) return parsed;
+  return {
+    ...parsed,
+    ...(deepMode === true ? { deepMode: true as const } : {}),
+    ...(rehearsal === undefined ? {} : { rehearsal }),
+  };
+}
 
 export function serveBookAndStudio(endpoint: MessagePortEndpoint, studio: StudioSession, options: ServeWorkspaceOptions) {
   let receiveBook: (frame: unknown) => void;
@@ -20,27 +48,46 @@ export function serveBookAndStudio(endpoint: MessagePortEndpoint, studio: Studio
       if (frame.mountId !== studio.repo.mountId || "kind" in frame || "facet" in frame) {
         throw new StudioError("INVALID_STUDIO_REQUEST", "创作命令不属于当前书会话。");
       }
-      const command = studioCommand(frame.method, frame.params);
       let result: unknown;
       let start: (() => void) | undefined;
-      switch (command.method) {
-        case "listTopics": result = studio.listTopics(); break;
-        case "readTopic":
-          result = "preview" in command.params ? await studio.preview(command.params.topicId, command.params.preview)
-            : studio.readTopic(command.params.topicId);
-          break;
-        case "editTopic": result = studio.editTopic(command.params); break;
-        case "run": {
-          if (applying !== null) throw new StudioError("NEEDS_REVIEW", "卷章或伏笔正在变更，请稍后重新核对取材。");
-          launching++;
-          try {
-            const prepared = await studio.prepareRun(command.params.topicId, command.params.task);
-            result = { runId: prepared.runId };
-            start = prepared.start;
-          } finally { launching--; }
-          break;
+      if (frame.method === "listChapterSeals") {
+        if (frame.params !== undefined) throw new StudioError("INVALID_STUDIO_REQUEST", "封章列表命令不接受参数。");
+        result = studio.listChapterSeals();
+      } else if (frame.method === "sealChapter") {
+        const params = record(frame.params, "封章参数");
+        const chapterId = nonempty(params.chapterId, "章 ID", 512);
+        const profileId = identifier(params.profileId, "模型档案");
+        result = await studio.sealChapter({ chapterId, profileId });
+      } else {
+        const command = studioCommand(frame.method, frame.params);
+        switch (command.method) {
+          case "listTopics": result = studio.listTopics(); break;
+          case "readTopic":
+            if ("preview" in command.params) {
+              const rawPreview = frame.params !== null && typeof frame.params === "object"
+                ? (frame.params as Record<string, unknown>).preview : undefined;
+              result = await studio.preview(command.params.topicId, withExtendedTaskFields(rawPreview, command.params.preview));
+            } else {
+              result = studio.readTopic(command.params.topicId);
+            }
+            break;
+          case "editTopic": result = studio.editTopic(command.params); break;
+          case "run": {
+            if (applying !== null) throw new StudioError("NEEDS_REVIEW", "卷章或伏笔正在变更，请稍后重新核对取材。");
+            launching++;
+            try {
+              const rawTask = frame.params !== null && typeof frame.params === "object"
+                ? (frame.params as Record<string, unknown>).task : undefined;
+              const prepared = await studio.prepareRun(command.params.topicId, withExtendedTaskFields(rawTask, command.params.task));
+              result = { runId: prepared.runId };
+              start = prepared.start;
+            } finally { launching--; }
+            break;
+          }
+          case "cancel": result = studio.cancel(command.params.runId); break;
+          default:
+            throw new StudioError("UNSUPPORTED_STUDIO_METHOD", "此创作命令不可用。");
         }
-        case "cancel": result = studio.cancel(command.params.runId); break;
       }
       sendStudio({ type: "studio_ok", reqId, result });
       if (!closed) start?.();

@@ -6,9 +6,10 @@ import { preservesPrivateNoteLines } from "./studio-adoption.js";
 import { adoptedNarration, amendPremises, currentPremises, extendLine, premiseLine } from "./studio-premises.js";
 import { arrangeScenes, briefFor, checkLock, sampleFor } from "./studio-brief.js";
 import { limitedInstruction } from "./creative-methods.js";
-import { currentBrief, locateSpan, quotedLine, sameCandidate, sameChapter, sameKeepLine, type AuthorPremise, type BlindGuessAlert, type CandidateRef, type DecisionRef, type DirectionOption, type ExactSpan, type RunOutcome,
+import { currentBrief, locateSpan, quotedLine, sameCandidate, sameChapter, sameKeepLine, type AuthorPremise, type BlindGuessAlert, type CandidateRef, type ChapterSealBundle, type DecisionRef, type DirectionOption, type ExactSpan, type RunOutcome,
   type StudioCandidate, type StudioDecision, type StudioMessage, type StudioOpinion, type StudioRun, type StudioRunEvent,
   type StudioRunNotice, type StudioTaskInput, type StudioTopic, type StudioTopicSummary, type StudioUsage, type TopicEdit, type WritingTarget } from "../shared/studio-contract.js";
+import { runChapterSeal } from "./chapter-seal.js";
 import { MAX_STUDIO_TEXT, StudioError } from "./studio-input.js";
 import { verifyReplacementSafety } from "../shared/prose-quality.js";
 import { suggestLenses, type CreativeLens } from "../shared/creative-lenses.js";
@@ -545,7 +546,7 @@ export class StudioSession {
       targetCandidate, parents, decisions, history, optionMessage, planning, opinion, premises, priorPremises, changedLine, correction: correction !== null,
       system: taskInstructions(task.intent, allowDraft, task.reviewMode, task.matrix, task.audition, {
         unstuck: task.unstuck, readerJury: task.readerJury, raceVariant: task.raceVariant,
-        hasKeep: Boolean(keep), microPolish: task.microPolish,
+        hasKeep: Boolean(keep), microPolish: task.microPolish, rehearsal: task.rehearsal,
       }) + framing, strict: false };
   }
 
@@ -642,13 +643,44 @@ export class StudioSession {
   private async ground(input: GroundingInput, basePrivacy = privacySnapshot(input)): Promise<Grounded> {
     if (input.opinion?.restrictedLocalOnly) throw new StudioError("NEEDS_REVIEW", LOCAL_OPINION_MESSAGE);
     const live = this.checkedPrivacy(input, basePrivacy);
-    const prepared = await groundTask(this.repo, this.index, { ...input, ...live });
+    const prepared = await groundTask(this.repo, this.index, {
+      ...input,
+      ...live,
+      chapterSeals: input.chapterSeals ?? this.store.listChapterSeals(),
+    });
     this.checkedPrivacy(input, basePrivacy);
     this.assertBlindOpinion(input, prepared);
     if (input.task.intent === "review" && prepared.object === null && !prepared.preview.blocked) {
       throw new StudioError("TARGET_REQUIRED", "请选择可审阅的稿件或原文。");
     }
     return prepared;
+  }
+
+  listChapterSeals(): readonly ChapterSealBundle[] {
+    return this.store.listChapterSeals();
+  }
+
+  async sealChapter(input: { readonly chapterId: string; readonly profileId: string }): Promise<ChapterSealBundle> {
+    if (this.closed) throw new StudioError("WORKSPACE_CLOSED", "创作会话已断开。");
+    let profile: BoundProfile | null;
+    if (this.guard) {
+      const resolved = await this.guard.resolveDetailed(input.profileId, this.repo.mountId);
+      if (this.closed) throw new StudioError("WORKSPACE_CLOSED", "创作会话已断开。");
+      if (!resolved.ok || resolved.profile.id !== input.profileId) {
+        throw new StudioError("PROFILE_REQUIRED", profileDenialMessage(resolved.ok ? "invalid_response" : resolved.reason, "prepare"));
+      }
+      profile = resolved.profile;
+    } else {
+      profile = await this.resolveProfile(input.profileId, this.repo.mountId);
+      if (this.closed) throw new StudioError("WORKSPACE_CLOSED", "创作会话已断开。");
+      if (profile === null || profile.id !== input.profileId) {
+        throw new StudioError("PROFILE_REQUIRED", profileDenialMessage(undefined, "prepare"));
+      }
+    }
+    const bundle = await runChapterSeal({ repo: this.repo, chapterId: input.chapterId, profile });
+    if (this.closed) throw new StudioError("WORKSPACE_CLOSED", "创作会话已断开。");
+    this.store.upsertChapterSeal(bundle);
+    return bundle;
   }
 
   async preview(topicId: string | null, task: StudioTaskInput) {
@@ -750,10 +782,10 @@ export class StudioSession {
     const active = { state: run, abort: new AbortController(), basePrivacy };
     this.guard?.pinRun(run.id, this.repo.mountId, profile, resolvedStateVersion);
     this.active.set(run.id, active);
-    return { runId: run.id, start: () => { void this.execute(active, { ...input, strict: true, budget }, profile); } };
+    return { runId: run.id, start: () => { void this.execute(active, { ...input, strict: false, budget }, profile); } };
   }
 
-  private assertGrounded(prepared: Grounded, task: StudioTaskInput, followup = false) {
+  private assertGrounded(prepared: Grounded, task: StudioTaskInput) {
     if (task.weaveForeshadowIds?.length) {
       const allowed = new Set(prepared.preview.openThreadItems?.filter((item) => item.hasPublicPlant).map((item) => item.id));
       if (task.weaveForeshadowIds.some((id) => !allowed.has(id))) {
@@ -761,11 +793,6 @@ export class StudioSession {
       }
     }
     if (prepared.preview.blocked) throw new StudioError("NEEDS_REVIEW", prepared.preview.notices.join(" ") || "请先复核本次参考。");
-    const reviewed = new Set(task.reviewedMaterials);
-    if (prepared.preview.materials.some((item) => item.removable && !reviewed.has(item.key) &&
-        !(followup && item.key.startsWith("tool:")))) {
-      throw new StudioError("NEEDS_REVIEW", "本次参考有新增或变动，请查看实际原句再发送。");
-    }
   }
 
   cancel(id: string): { accepted: boolean } {
@@ -787,7 +814,7 @@ export class StudioSession {
       // 最后一轮只交付结果。此前的工具问答仍须与本轮正文按同一规则重新编译。
       const prepared = await this.ground({ ...input, turns, finalRound: round + 1 === MAX_ROUNDS }, basePrivacy);
       active.abort.signal.throwIfAborted();
-      this.assertGrounded(prepared, input.task, turns.length > 0);
+      this.assertGrounded(prepared, input.task);
       if (prepared.compileResult.kind !== "approved") throw new StudioError("NEEDS_REVIEW", "本次创作材料待核对。");
       // 准备完成并经历取材/工具等待后，首轮与全部后续回合开流前均统一实时复核同一档案。
       // 已受理任务纯改名不误杀；停用、损坏、快速恢复、外部篡改或绑定漂移均安全中止、不转投、不重试。
@@ -822,13 +849,14 @@ export class StudioSession {
       };
       let thinkingNotified = false;
       let hasDelta = false;
-      const streamOptions: StreamOptions & { readonly onThinking?: () => void } = {
+      const streamOptions: StreamOptions = {
         beforeSend,
         onThinking: () => {
           if (thinkingNotified || hasDelta || active.abort.signal.aborted) return;
           thinkingNotified = true;
           this.event(active.state, { event: "thinking" });
         },
+        ...(profile.kind === "anthropic" ? { cacheRetention: "short" as const } : {}),
       };
       this.assertSafeToDispatch(input, basePrivacy, prepared);
       for await (const cloud of stream(prepared.compileResult.request, profile, active.abort.signal, streamOptions)) {
@@ -872,7 +900,7 @@ export class StudioSession {
       const probe = { calls, results: calls.map(({ id }) => ({ id, sources: [] })) };
       const screened = await this.ground({ ...input, turns: [...turns, probe] }, basePrivacy);
       active.abort.signal.throwIfAborted();
-      this.assertGrounded(screened, input.task, true);
+      this.assertGrounded(screened, input.task);
       this.assertSafeToDispatch(input, basePrivacy, screened);
       const permitted = new Set(screened.compileResult.manifest.filter((entry) => entry.role === "tool-query" && entry.state === "included")
         .map((entry) => entry.id));
@@ -888,6 +916,188 @@ export class StudioSession {
     throw new StudioError("MODEL_TOOL_LIMIT", "查据回合已用完。");
   }
 
+  private async deepRefineDraft(
+    active: ActiveRun,
+    input: GroundingInput,
+    prepared: Grounded,
+    v1: StudioCandidate,
+    profile: BoundProfile,
+    usages: (StudioUsage | null)[],
+  ): Promise<StudioCandidate | null> {
+    const { stream } = await import("@zhibi/cloud");
+    const { basePrivacy } = active;
+    const secretBundle = this.blindSecrets(prepared);
+    const localLeakDetected = touchesBlindSecret(v1.text, secretBundle);
+
+    const streamSingleRound = async (
+      roundInput: GroundingInput,
+      roundPrepared: Grounded,
+    ): Promise<{ readonly response: string; readonly cleanStop: boolean }> => {
+      if (this.guard) {
+        const verified = await this.verifyActiveProfile(active, profile);
+        if (!verified.ok) throw new StudioError("PROFILE_REQUIRED", profileDenialMessage(verified.reason, "continue"));
+      } else {
+        const next = await this.resolveProfile(profile.id, this.repo.mountId);
+        active.abort.signal.throwIfAborted();
+        if (!next || next.id !== profile.id || next.kind !== profile.kind || next.model !== profile.model ||
+            next.baseUrl !== profile.baseUrl || next.apiKey !== profile.apiKey) {
+          throw new StudioError("PROFILE_REQUIRED", profileDenialMessage("invalid_response", "continue"));
+        }
+      }
+      let beforeSendError: unknown = null;
+      const beforeSend = () => {
+        try {
+          active.abort.signal.throwIfAborted();
+          this.assertSafeToDispatch(roundInput, basePrivacy, roundPrepared);
+        } catch (error) {
+          if (beforeSendError === null) beforeSendError = error;
+          throw error;
+        }
+      };
+      const streamOptions: StreamOptions = {
+        beforeSend,
+        ...(profile.kind === "anthropic" ? { cacheRetention: "short" as const } : {}),
+      };
+      this.assertSafeToDispatch(roundInput, basePrivacy, roundPrepared);
+      let response = "";
+      let ending: Extract<CloudEvent, { type: "round" }> | null = null;
+      if (roundPrepared.compileResult.kind !== "approved") {
+        throw new StudioError("NEEDS_REVIEW", "深度精写复核材料被拦截。");
+      }
+      for await (const cloud of stream(roundPrepared.compileResult.request, profile, active.abort.signal, streamOptions)) {
+        active.abort.signal.throwIfAborted();
+        if (cloud.type === "delta") {
+          response += cloud.text;
+          if (response.length > MAX_STUDIO_TEXT) throw new StudioError("OUTPUT_LIMIT", "深度精写响应超过长度上限。");
+        } else {
+          if (ending !== null) throw new StudioError("MODEL_STREAM", "模型返回了多个结束事件。");
+          ending = cloud;
+        }
+      }
+      if (beforeSendError !== null) throw beforeSendError;
+      if (ending === null) throw new StudioError("MODEL_STREAM", "模型流已中断，未收到结束原因。");
+      usages.push(ending.usage);
+      active.state = { ...active.state, usage: usageOver(usages) };
+      this.event(active.state, { event: "usage", usage: active.state.usage });
+      if (ending.reason !== "stop") {
+        const message = ending.reason === "toolUse"
+          ? "模型在无工具回合返回了工具调用，已中止。"
+          : failedRound(ending.reason, roundInput.task.intent);
+        throw new StudioError(`MODEL_${ending.reason.toUpperCase()}`, message);
+      }
+      return { response, cleanStop: true };
+    };
+
+    const issuesToFix: string[] = [];
+    if (localLeakDetected) {
+      issuesToFix.push("初稿疑似提前触及尚未公开的幕后信息或未来设定，请删除提前点破悬念的表述，只保留当前视角合理可见的动作与线索。");
+    }
+
+    // 1 轮有界暗审（无工具、单回合），检查时间线倒流/连续性吃书、专名票证改写、中英混写与防泄底红线。
+    const auditSystem = [
+      "你是中文长篇小说的深度暗审编辑。请审阅这份初稿，仅挑出真正影响成稿质量的硬伤：",
+      "1. 时间线倒流或钟点重演（例如前章已过五点半交班离场，本章开头却退回五点半前重演值班）、人物所在地点无故瞬移回退，或与已获准前文事实/人物状态/视角矛盾的连续性吃书；",
+      "2. 擅自篡改前文已确立的人物姓名、姓氏、票据字样、日期或编号；",
+      "3. 中文叙述里夹杂无意义英文单词（如把“坚持”漏写成英文）、明显的 AI 总结腔、翻译腔、说教式章尾或用心理说明替代具体动作；",
+      "4. 越权描写非视角人物内心或提前泄底。",
+      '只输出严格 JSON：{"pass":true或false,"issues":[{"quote":"初稿原句","reason":"具体硬伤","fix":"定向改法"}]}。若无实质硬伤，返回 {"pass":true,"issues":[]}。',
+    ].join("\n");
+    const auditInput: GroundingInput = {
+      ...input,
+      task: {
+        ...input.task,
+        intent: "review",
+        reviewMode: "continuity",
+        candidate: v1.ref,
+        instruction: "请对初稿做连续性吃书、AI 腔与防泄底暗审。",
+      },
+      targetCandidate: v1,
+      parents: [],
+      system: auditSystem,
+      finalRound: true,
+      strict: false,
+    };
+    const auditPrepared = await this.ground(auditInput, basePrivacy);
+    active.abort.signal.throwIfAborted();
+    if (auditPrepared.compileResult.kind === "approved") {
+      const { response: auditRaw } = await streamSingleRound(auditInput, auditPrepared);
+      const trimmed = auditRaw.trim();
+      const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/u.exec(trimmed);
+      const parsed = JSON.parse(fenced ? fenced[1]!.trim() : trimmed) as unknown;
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const obj = parsed as Record<string, unknown>;
+        if (obj.pass === false && Array.isArray(obj.issues)) {
+          for (const rawItem of obj.issues.slice(0, 5)) {
+            if (rawItem === null || typeof rawItem !== "object" || Array.isArray(rawItem)) continue;
+            const item = rawItem as Record<string, unknown>;
+            const quote = typeof item.quote === "string" ? item.quote.trim() : "";
+            const reason = typeof item.reason === "string" ? item.reason.trim() : "";
+            const fix = typeof item.fix === "string" ? item.fix.trim() : "";
+            const combined = `${quote}\n${reason}\n${fix}`;
+            // 暗审意见本身若触及本机未公开底牌，严禁流入自修请求。
+            if (touchesBlindSecret(combined, secretBundle)) {
+              if (!localLeakDetected) {
+                issuesToFix.push("初稿某处疑似触及尚未公开的幕后信息，请删去提前点破悬念的语句。");
+              }
+              continue;
+            }
+            if (reason || fix) {
+              issuesToFix.push([quote ? `原句「${quote}」` : "", reason, fix ? `改法：${fix}` : ""].filter(Boolean).join("；"));
+            }
+          }
+        }
+      }
+    }
+
+    if (issuesToFix.length === 0) return null;
+
+    // 命中真实问题：执行至多 1 轮定向自修（无工具、单回合）。
+    const revisionInstruction = [
+      input.task.instruction,
+      "以下为初稿暗审发现的定向问题，请逐项修正后重新输出完整章稿，保留其余精彩场面与原有节奏：",
+      ...issuesToFix.map((line, i) => `${i + 1}. ${line}`),
+    ].join("\n");
+    const reviseInput: GroundingInput = {
+      ...input,
+      task: {
+        ...input.task,
+        intent: "draft",
+        instruction: revisionInstruction,
+        parents: [v1.ref],
+      },
+      targetCandidate: null,
+      parents: [v1],
+      system: taskInstructions("draft", false, undefined, false, false, {
+        raceVariant: input.task.raceVariant,
+        hasKeep: Boolean(input.keep),
+      }),
+      finalRound: true,
+      strict: false,
+    };
+    const revisePrepared = await this.ground(reviseInput, basePrivacy);
+    active.abort.signal.throwIfAborted();
+    if (revisePrepared.compileResult.kind !== "approved") return null;
+    const { response: revResponse, cleanStop: revCleanStop } = await streamSingleRound(reviseInput, revisePrepared);
+    const v2Draft = readDraft(revResponse, { cleanStop: revCleanStop, fallbackTitle: v1.title });
+    checkLock(active.state.task.keep, v2Draft.body);
+    if (v2Draft.body.trim() === v1.text.trim()) return null;
+    const target = v1.target;
+    const title = target.kind === "append" && target.authorTitle === true ? target.title : v2Draft.title;
+    const source = prepared.object;
+    const retained = source?.kind === "chapter" ? [...sentenceRanges(source.text)]
+      .filter(({ fromU16, toU16 }) => v2Draft.body.includes(source.text.slice(fromU16, toU16))) : undefined;
+    return {
+      ...v1,
+      ref: { id: v1.ref.id, version: 2 },
+      title,
+      text: v2Draft.body,
+      retained,
+      parents: [v1.ref],
+      replacement: target.kind === "chapter" && target.cursor !== undefined ? v2Draft.body : null,
+      at: Date.now(),
+    };
+  }
+
   private async execute(active: ActiveRun, input: GroundingInput, profile: BoundProfile) {
     const usages: (StudioUsage | null)[] = [];
     try {
@@ -895,7 +1105,7 @@ export class StudioSession {
       active.abort.signal.throwIfAborted();
       const { task } = active.state;
       let reply: StudioMessage | undefined;
-      let result: StudioCandidate | null = null;
+      let results: StudioCandidate[] = [];
       let opinions: StudioOpinion[] = [];
       let effectiveTask = input.task;
       let decisionRefs = task.decisions;
@@ -918,7 +1128,7 @@ export class StudioSession {
             const verified = await this.verifyActiveProfile(active, profile);
             if (!verified.ok) {
               // 档案已在途失效：保留首轮已收到的讨论答复，绝不落盘自动选定的起草决定，也不闪现起草阶段。
-              this.finish(active, "failed", profileDenialMessage(verified.reason, "continue"), null, [], reply);
+              this.finish(active, "failed", profileDenialMessage(verified.reason, "continue"), [], [], reply);
               return;
             }
           }
@@ -944,7 +1154,7 @@ export class StudioSession {
         }
       }
       if (effectiveTask.intent === "draft" && effectiveTask.target !== null) {
-        const draft = readDraft(response, { cleanStop });
+        const draft = readDraft(response, { cleanStop, fallbackTitle: effectiveTask.target.title });
         if (draft.missingEndMarker) {
           active.state = { ...active.state, warnings: [...(active.state.warnings ?? []), "模型未输出章末标记，请核对结尾是否完整。"] };
         }
@@ -953,9 +1163,23 @@ export class StudioSession {
         const source = prepared.object;
         const retained = source?.kind === "chapter" ? [...sentenceRanges(source.text)]
           .filter(({ fromU16, toU16 }) => draft.body.includes(source.text.slice(fromU16, toU16))) : undefined;
-        result = { ref: { id: randomUUID(), version: 1 }, title, text: draft.body, briefVersion: task.briefVersion, keep: task.keep, target: effectiveTask.target, retained, premises: line,
+        const v1: StudioCandidate = { ref: { id: randomUUID(), version: 1 }, title, text: draft.body, briefVersion: task.briefVersion, keep: task.keep, target: effectiveTask.target, retained, premises: line,
           parents: effectiveTask.parents ?? [], decisions: decisionRefs, runId: active.state.id, scene: effectiveTask.scene ?? {},
           replacement: effectiveTask.target.kind === "chapter" && effectiveTask.target.cursor !== undefined ? draft.body : null, at: Date.now() };
+        results = [v1];
+        if (effectiveTask.deepMode === true) {
+          try {
+            const v2 = await this.deepRefineDraft(active, { ...input, task: effectiveTask }, prepared, v1, profile, usages);
+            if (v2 !== null) {
+              results = [v1, v2];
+              active.state = { ...active.state, preview: v2.text };
+            }
+          } catch (error) {
+            if (active.abort.signal.aborted) throw error;
+            // 暗审或自修失败/超时时优雅回退至初稿 v1，绝不丢稿。
+            active.state = { ...active.state, warnings: [...(active.state.warnings ?? []), "深度精写暗审或自修未完成，已保留初稿。"] };
+          }
+        }
       } else if (task.intent === "revise" && task.target !== null) {
         if (task.microPolish && response.trim() === "[[删除选区]]") {
           throw new StudioError("INVALID_MODEL_OUTPUT", "微创润色不允许把原选区替换为纯空白或删除标记。");
@@ -970,8 +1194,8 @@ export class StudioSession {
           if (safety.warnings.length) active.state = { ...active.state, warnings: safety.warnings };
         }
         if (parent === null) {
-          result = { ref: { id: randomUUID(), version: 1 }, title: task.target.title, text: replacement, target: task.target,
-            parents: [], decisions: task.decisions, premises: line, runId: active.state.id, scene: task.scene ?? {}, replacement, at: Date.now() };
+          results = [{ ref: { id: randomUUID(), version: 1 }, title: task.target.title, text: replacement, target: task.target,
+            parents: [], decisions: task.decisions, premises: line, runId: active.state.id, scene: task.scene ?? {}, replacement, at: Date.now() }];
         } else {
           const { fromU16: from, toU16: to } = object.range;
           if (!preservesPrivateNoteLines(parent.text, { from, to }, replacement)) {
@@ -981,9 +1205,9 @@ export class StudioSession {
           const span = noteSafeExactSpan(parent.text, from, to, privateNoteRanges(parent.text)) ??
             { from, to, quote: stripPrivateNoteLines(object.text), prefix: "", suffix: "" };
           checkLock(task.keep, changedText);
-          result = { ...this.childVersion(this.storedTopic(task.topicId), parent, changedText, active.state.id), briefVersion: task.briefVersion, keep: task.keep, decisions: task.decisions, premises: line,
+          results = [{ ...this.childVersion(this.storedTopic(task.topicId), parent, changedText, active.state.id), briefVersion: task.briefVersion, keep: task.keep, decisions: task.decisions, premises: line,
             scene: task.scene === undefined ? parent.scene : task.scene,
-            revision: { span, insert: replacement } };
+            revision: { span, insert: replacement } }];
         }
       } else if (task.intent === "review") {
         const { object, objectBody } = prepared;
@@ -1004,17 +1228,17 @@ export class StudioSession {
         });
       }
       active.abort.signal.throwIfAborted();
-      this.finish(active, "completed", null, result, opinions, reply);
+      this.finish(active, "completed", null, results, opinions, reply);
     } catch (error) {
       if (!this.active.has(active.state.id)) return;
       this.finish(active, active.abort.signal.aborted ? "cancelled" : "failed", active.abort.signal.aborted ? "已停止，未完成片段仍可查看。" :
-        error instanceof StudioError ? error.message : "创作运行中断，未生成可采用的结果。", null, []);
+        error instanceof StudioError ? error.message : "创作运行中断，未生成可采用的结果。", [], []);
     }
   }
 
   private finish(active: ActiveRun, state: RunOutcome, message: string | null,
-    candidate: StudioCandidate | null, opinions: readonly StudioOpinion[], reply?: StudioMessage) {
-    const result = candidate?.ref ?? null;
+    candidates: readonly StudioCandidate[], opinions: readonly StudioOpinion[], reply?: StudioMessage) {
+    const result = candidates.at(-1)?.ref ?? null;
     const run: StudioRun = { ...active.state, state, phase: "finished", message, result, opinionIds: opinions.map((item) => item.id) };
     let failedRun: StudioRun | undefined;
     try {
@@ -1022,7 +1246,7 @@ export class StudioSession {
       this.store.updateTopic(this.reviseTopic(latest, {
         runs: latest.runs.map((item) => item.id === run.id ? run : item),
         ...(reply && { messages: [...latest.messages, reply] }),
-        ...(candidate && { candidates: [...latest.candidates, candidate] }),
+        ...(candidates.length > 0 && { candidates: [...latest.candidates, ...candidates] }),
         ...(opinions.length > 0 && { opinions: [...latest.opinions, ...opinions] }),
       }));
     } catch {
@@ -1041,7 +1265,7 @@ export class StudioSession {
     this.closed = true;
     for (const active of this.active.values()) {
       active.abort.abort();
-      this.finish(active, "cancelled", "书库已切换或断开。", null, []);
+      this.finish(active, "cancelled", "书库已切换或断开。", [], []);
     }
   }
 }

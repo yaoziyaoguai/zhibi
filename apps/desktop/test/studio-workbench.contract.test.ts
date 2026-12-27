@@ -408,35 +408,54 @@ describe("UI-P0-3：统一任务组装、一键发送复核、空接续保护与
       freshPreview: { materials: [], notices: [], blocked: false },
       activeOmitted: [],
       summary: null,
-    })).toEqual({ kind: "review", reason: "no-summary" });
+    })).toEqual({ kind: "review", reason: "race-dual-send" });
   });
 
-  it.each([
-    { intent: "draft", change: { raceVariant: "action" } },
-    { intent: "discuss", change: { unstuck: true } },
-    { intent: "revise", change: { microPolish: true } },
-  ] as const)("普通任务的摘要不能用于 $change 直发", ({ intent, change }) => {
-    const task: StudioTaskInput = {
+  it("Q1=A：双写法赛马始终确认，普通无阻断任务（破局/微创精修等）解除确认墙一键直发", () => {
+    const draftTask: StudioTaskInput = {
       ...makeContinuationTask(),
-      intent,
+      intent: "draft",
       continuation: undefined,
-      target: intent === "revise"
-        ? { ...chapterTarget, span: { from: 0, to: 4, quote: "灯灭了。", prefix: "", suffix: "" } }
-        : appendNextTarget,
+      target: appendNextTarget,
     };
-    const summary = makeReadySummary(task, [m1]);
+    const summary = makeReadySummary(draftTask, [m1]);
     expect(evaluateSendReadiness({
       showOnly: false,
       firstGuideActive: false,
       topicId: null,
-      freshTask: { ...task, ...change },
+      freshTask: { ...draftTask, raceVariant: "action" },
       freshPreview: summary.data,
       activeOmitted: [],
       summary,
-    })).toEqual({ kind: "review", reason: "task-changed" });
+    })).toEqual({ kind: "review", reason: "race-dual-send" });
+
+    expect(evaluateSendReadiness({
+      showOnly: false,
+      firstGuideActive: false,
+      topicId: null,
+      freshTask: { ...draftTask, intent: "discuss", unstuck: true },
+      freshPreview: summary.data,
+      activeOmitted: [],
+      summary,
+    })).toEqual({ kind: "send", checkedKeys: ["tail:1"], omitted: [] });
+
+    expect(evaluateSendReadiness({
+      showOnly: false,
+      firstGuideActive: false,
+      topicId: null,
+      freshTask: {
+        ...draftTask,
+        intent: "revise",
+        microPolish: true,
+        target: { ...chapterTarget, span: { from: 0, to: 4, quote: "灯灭了。", prefix: "", suffix: "" } },
+      },
+      freshPreview: summary.data,
+      activeOmitted: [],
+      summary,
+    })).toEqual({ kind: "send", checkedKeys: ["tail:1"], omitted: [] });
   });
 
-  it("目标哈希变更、档案版本变更、新材料出现、新增提示均强制重新核对", () => {
+  it("Q1=A：无阻断且非空接续的档案版本、目标哈希、新材料与普通提示变动不再弹确认墙，直接按最新材料直发", () => {
     const task = makeContinuationTask();
     const summary = makeReadySummary(task, [m1]);
 
@@ -451,7 +470,7 @@ describe("UI-P0-3：统一任务组装、一键发送复核、空接续保护与
         activeOmitted: [],
         summary,
       }),
-    ).toEqual({ kind: "review", reason: "profile-changed" });
+    ).toEqual({ kind: "send", checkedKeys: ["tail:1"], omitted: [] });
 
     // 目标文件哈希变化（如发送前正文刚保存）
     const updatedTarget: WritingTarget = {
@@ -469,7 +488,7 @@ describe("UI-P0-3：统一任务组装、一键发送复核、空接续保护与
         activeOmitted: [],
         summary,
       }),
-    ).toEqual({ kind: "review", reason: "target-changed" });
+    ).toEqual({ kind: "send", checkedKeys: ["tail:1"], omitted: [] });
 
     // 新材料变化
     expect(
@@ -482,9 +501,9 @@ describe("UI-P0-3：统一任务组装、一键发送复核、空接续保护与
         activeOmitted: [],
         summary,
       }),
-    ).toEqual({ kind: "review", reason: "materials-changed" });
+    ).toEqual({ kind: "send", checkedKeys: ["tail:1", "fact:1"], omitted: [] });
 
-    // 新增提示
+    // 普通提示（未阻断、非空接续）
     expect(
       evaluateSendReadiness({
         showOnly: false,
@@ -495,7 +514,7 @@ describe("UI-P0-3：统一任务组装、一键发送复核、空接续保护与
         activeOmitted: [],
         summary,
       }),
-    ).toEqual({ kind: "review", reason: "notices-changed" });
+    ).toEqual({ kind: "send", checkedKeys: ["tail:1"], omitted: [] });
   });
 
   it("确保 omitted 不回流且保留 checkedKeys；若回流立即拦截", () => {

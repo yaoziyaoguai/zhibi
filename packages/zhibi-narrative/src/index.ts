@@ -4,6 +4,7 @@ import { lockedTermQuery } from "./visibility.js";
 
 export type * from "./types.js";
 export { compare as comparePositions, observationRanges, resolvePoint, resolveQuote, sentenceRanges } from "./locations.js";
+export { selectLorebookEntities } from "./lorebook.js";
 export { isObservableAction } from "./observations.js";
 export { privateFragmentCheck, privateNoteRanges, projectVisibleReviewText, selectionBoundaries, stripPrivateNoteLines, viewAt } from "./visibility.js";
 

@@ -204,7 +204,7 @@
   margin-inline: auto;
   padding: 12px 16px 16px;
   gap: 12px;
-  overflow-x: hidden;
+  overflow-x: clip;
   overflow-y: auto;
   background: none;
   scrollbar-width: thin;
@@ -587,56 +587,61 @@
   font-family: var(--font-reading);
 }
 
-/* 普通右侧分屏（deskSide）：保持左侧正文可见，顶部紧凑不横溢，单栏起草/讨论/读稿自洽。 */
+/* 普通右侧分屏（deskSide）：单行极简页眉，去掉两行仪表盘堆叠 */
 .zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] {
-  flex-direction: column;
-  align-items: stretch;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: nowrap;
   gap: 6px;
-  padding: 9px 14px 8px;
-  min-height: 0;
+  padding: 6px 12px;
+  min-height: 40px;
   background: var(--bg-studio);
 }
 .zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] > .zstudio-bar-primary,
 .zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] > .zstudio-bar-secondary {
-  width: 100%;
-  gap: 4px 5px;
+  width: auto;
+  gap: 3px;
   min-width: 0;
-}
-.zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] > .zstudio-bar-primary {
-  justify-content: space-between;
   flex-wrap: nowrap;
 }
-.zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] > .zstudio-bar-secondary {
+.zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] > .zstudio-bar-primary {
   justify-content: flex-start;
-  flex-wrap: wrap;
+}
+.zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] > .zstudio-bar-secondary {
+  justify-content: flex-end;
+  overflow: visible;
 }
 .zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] .zstudio-bar-topics {
   margin-right: 0;
-  padding-inline: 7px;
+  padding-inline: 5px;
   height: 28px;
-  font-size: var(--type-sm);
+  font-size: var(--type-xs);
 }
 .zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] .zstudio-mode-tabs .btn {
   height: 28px;
-  padding: 0 8px;
-  font-size: var(--type-sm);
-}
-.zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] .zstudio-link {
-  min-height: 28px;
   padding: 0 6px;
   font-size: var(--type-xs);
 }
+.zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] .zstudio-link {
+  min-height: 28px;
+  padding: 0 5px;
+  font-size: var(--type-xs);
+}
 .zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] .zstudio-wide-toggle {
-  margin-left: auto;
+  margin-left: 0;
   color: var(--ink-3);
 }
 .zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] .btn.zstudio-bar-close {
   height: 28px;
-  padding-inline: 8px;
+  min-width: 28px;
+  padding-inline: 6px;
   margin-left: 0;
-  font-size: var(--type-xs);
+  border-color: transparent;
+  background: transparent;
+  color: var(--ink-2);
 }
-.zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] .btn .ink-icon {
+.zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] .btn:not(.zstudio-bar-close) .ink-icon {
   display: none;
 }
 .zstudio[data-side-kind="desk"] .zstudio-intro {
@@ -657,6 +662,8 @@
 }
 .zstudio[data-side-kind="desk"] .zstudio-manuscript {
   --folio-width: 100%;
+  width: 100%;
+  max-width: 100%;
 }
 .zstudio[data-side-kind="desk"] .zstudio-manuscript-head {
   padding: 6px 0 6px;
@@ -667,11 +674,20 @@
 .zstudio[data-side-kind="desk"] .zstudio-manuscript-toolbar {
   flex-wrap: wrap;
   gap: 4px;
+  max-width: 100%;
 }
 .zstudio[data-side-kind="desk"] .zstudio-manuscript-toolbar > .zstudio-inline:first-child {
+  flex: 1 1 100%;
+  min-width: 0;
+  max-width: 100%;
   flex-wrap: wrap;
 }
+.zstudio[data-side-kind="desk"] .zstudio-reader {
+  justify-content: flex-start;
+}
 .zstudio[data-side-kind="desk"] .zstudio-prose {
+  width: 100%;
+  max-width: 100%;
   font-size: var(--type-lg);
   line-height: 1.82;
   padding: 10px 6px 18px 0;
@@ -713,23 +729,27 @@
 /* 紧凑视口高度适配（1000×660 等） */
 @media (max-height: 720px) {
   .companion-head { padding-top: 9px; }
-  .zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] { padding: 6px 14px; gap: 4px; }
-  .zstudio[data-side-kind="desk"] .zstudio-intro h1 { font-size: var(--type-xl); }
+  .zstudio[data-side-kind="desk"] .zstudio-bar[data-compact="true"] { padding: 5px 12px; gap: 3px; }
+  .zstudio[data-side-kind="desk"] .zstudio-work[data-new="true"] .zstudio-intro { margin-bottom: 6px; }
+  .zstudio[data-side-kind="desk"] .zstudio-intro h1 { font-size: var(--type-lg); margin-top: 2px; }
+  .zstudio[data-side-kind="desk"] .zstudio-intro p { margin-top: 2px; font-size: var(--type-xs); line-height: 1.45; }
+  .zstudio[data-side-kind="desk"] .zstudio-quick-prompts { margin-top: 6px; gap: 5px; }
+  .zstudio[data-side-kind="desk"] .zstudio-quick-chip { min-height: 28px; padding: 2px 9px; }
   .companion-tabs { margin-top: 4px; }
   .companion-tabs button { min-height: 31px; padding-block: 4px; font-size: var(--type-sm); }
   .companion-source { margin-top: 8px; padding: 7px 10px 8px 11px; }
   .companion-source-note { margin-top: 3px; font-size: var(--type-xxs); }
   .companion-source blockquote { margin-top: 5px; max-height: 68px; font-size: var(--type-lg); line-height: 1.65; }
-  .zstudio[data-side="true"] .zstudio-work { padding: 9px 16px 12px; gap: 9px; }
-  .zstudio[data-side="true"] .zstudio-work[data-new="true"] { padding-top: 9px; }
+  .zstudio[data-side="true"] .zstudio-work { padding: 8px 14px 10px; gap: 7px; }
+  .zstudio[data-side="true"] .zstudio-work[data-new="true"] { padding-top: 6px; }
   .companion-welcome h3 { font-size: var(--type-lg); }
   .companion-methods { margin-top: 7px; gap: 6px; }
   .companion-methods button { min-height: 30px; padding: 5px 10px; font-size: var(--type-sm); }
   .zstudio[data-side="true"] .zstudio-composer,
-  .zstudio[data-side="true"] .zstudio-work[data-new="true"] .zstudio-composer { padding: 8px 11px 9px; gap: 5px; }
-  .zstudio[data-side="true"] .zstudio-composer .zstudio-instruction { min-height: 46px; max-height: 88px; }
-  .zstudio[data-side="true"] .zstudio-work[data-new="true"] .zstudio-instruction { height: 66px; min-height: 52px; max-height: 88px; }
-  .zstudio[data-side="true"] .zstudio-composer-foot { padding-top: 6px; gap: 6px 8px; }
+  .zstudio[data-side="true"] .zstudio-work[data-new="true"] .zstudio-composer { padding: 7px 11px 8px; gap: 4px; }
+  .zstudio[data-side="true"] .zstudio-composer .zstudio-instruction { min-height: 40px; max-height: 76px; }
+  .zstudio[data-side="true"] .zstudio-work[data-new="true"] .zstudio-instruction { height: 50px; min-height: 44px; max-height: 76px; }
+  .zstudio[data-side="true"] .zstudio-composer-foot { padding-top: 5px; gap: 5px 6px; }
   .companion-change { padding: 9px 11px 10px; gap: 9px; }
   .zstudio .companion-change-body { min-height: 56px; max-height: min(38vh, 240px); padding: 8px 10px; }
 }

@@ -581,15 +581,25 @@ it("反套路三选一在一次讨论请求内完成，保留原有答复及选�
   expect(calls).toHaveLength(1);
 });
 
-it.each([0, 2, 4])("反套路三选一拒收 %i 个走向，普通讨论仍允许", async (count) => {
+it.each([0, 1, 5])("反套路破局拒收 %i 个走向，普通讨论仍允许", async (count) => {
   const { task, read, runWith } = fixture();
-  const options = Array.from({ length: count }, (_, i) => ({ title: "过河" + i, consequence: "停航", scenes: ["离开"] }));
+  const options = Array.from({ length: count }, (_, i) => ({ title: "过河" + i, consequence: "停航" + i, scenes: ["离开" + i] }));
   const raw = JSON.stringify({ reply: "选方向", options });
   expect(readDiscussion(raw, []).options).toHaveLength(count);
   expect(() => readDiscussion(raw, [], false, false, [], true)).toThrow(expect.objectContaining({ code: "INVALID_MODEL_OUTPUT" }));
   const result = await runWith({ ...task, intent: "discuss", unstuck: true }, raw);
-  expect(result).toMatchObject({ state: "failed", message: "反套路三选一须返回恰好三个不同走向，请重试。" });
+  expect(result).toMatchObject({ state: "failed", message: "反套路破局须返回 2 至 4 个不同走向，请重试。" });
   expect(read().messages.some((message) => message.role === "assistant")).toBe(false);
+});
+
+it.each([2, 3, 4])("反套路破局放行 %i 个互异非空走向", async (count) => {
+  const { task, read, runWith } = fixture();
+  const options = Array.from({ length: count }, (_, i) => ({ title: "过河" + i, consequence: "停航" + i, scenes: ["船夫离开" + i] }));
+  const raw = JSON.stringify({ reply: "选方向", options });
+  expect(readDiscussion(raw, [], false, false, [], true).options).toHaveLength(count);
+  const result = await runWith({ ...task, intent: "discuss", unstuck: true }, raw);
+  expect(result).toMatchObject({ state: "completed" });
+  expect(read().messages.at(-1)?.options).toHaveLength(count);
 });
 
 it("P2-F：三选一拒绝空场景、重复走向和只改格式的标题或情节", () => {
@@ -606,7 +616,7 @@ it("P2-F：三选一拒绝空场景、重复走向和只改格式的标题或情
 it("反套路即使有三个选项也不能夹带选后起草", () => {
   const options = ["退票", "换船", "拆桥"].map((title) => ({ title, consequence: "停航", scenes: ["离开"] }));
   const raw = JSON.stringify({ reply: "选方向", options, draft: { option: 1, order: "original" } });
-  expect(() => readDiscussion(raw, [], false, false, [], true)).toThrow("反套路三选一须返回恰好三个不同走向，请重试。");
+  expect(() => readDiscussion(raw, [], false, false, [], true)).toThrow("反套路破局须返回 2 至 4 个不同走向，请重试。");
 });
 
 it.each([true, false])("讨论转起草等候档案复核时另一稿先落库，复核通过=%s 时都保留先到稿与讨论答复", async (allowed) => {

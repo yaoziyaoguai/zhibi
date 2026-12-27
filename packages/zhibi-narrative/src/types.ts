@@ -202,3 +202,21 @@ export interface MaterialEntry {
 
 export type CompileResult = ({ readonly kind: "approved"; readonly request: ApprovedRequest } | { readonly kind: "blocked" })
   & LocalResult & { readonly manifest: readonly MaterialEntry[] };
+
+export interface LorebookTriggerConfig {
+  readonly keywords?: readonly string[];
+  readonly secondaryKeys?: readonly string[];
+  readonly group?: string;
+  readonly sticky?: number;
+  readonly constant?: boolean;
+  readonly priority?: number;
+  readonly relatedEntityIds?: readonly string[];
+}
+
+export interface LorebookCandidateEntry {
+  readonly entityId: string;
+  readonly name: string;
+  readonly aliases?: readonly string[];
+  readonly trigger?: LorebookTriggerConfig;
+  readonly estimatedChars: number;
+}

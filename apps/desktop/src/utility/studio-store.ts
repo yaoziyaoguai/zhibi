@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { CandidateRef, StudioTopic } from "../shared/studio-contract.js";
+import type { CandidateRef, ChapterSealBundle, StudioTopic } from "../shared/studio-contract.js";
 import { decisionRef, identifier, items, nonempty, parseBrief, parseSamples, record, sequence, StudioError, text, writingTarget } from "./studio-input.js";
 
 export interface AdoptionAttempt {
@@ -29,6 +29,63 @@ interface StudioState {
   readonly topics: readonly StudioTopic[];
   readonly attempts: readonly AdoptionAttempt[];
   readonly created: readonly CreatedTarget[];
+  readonly seals?: readonly ChapterSealBundle[];
+}
+
+const SEAL_ENTITY_KINDS = new Set(["character", "place", "item", "organization", "concept", "rule"]);
+
+function validateSealBundle(raw: unknown): void {
+  const bundle = record(raw, "封章记忆");
+  nonempty(bundle.chapterId, "封章 ID", 512);
+  nonempty(bundle.chapterTitle, "封章题", 512);
+  if (typeof bundle.fileHashHex !== "string" || !/^[0-9a-f]{64}$/u.test(bundle.fileHashHex)) {
+    throw new StudioError("STUDIO_RECORD_INVALID", "封章版本哈希无效，已保留原件。");
+  }
+  if (typeof bundle.generatedAt !== "number" || !Number.isFinite(bundle.generatedAt)) {
+    throw new StudioError("STUDIO_RECORD_INVALID", "封章时间无效，已保留原件。");
+  }
+  text(bundle.oneLiner, "封章一句话摘要", 1_000);
+  text(bundle.sceneBeats, "封章节拍", 4_000);
+  if (typeof bundle.tensionScore !== "number" || !Number.isFinite(bundle.tensionScore)) {
+    throw new StudioError("STUDIO_RECORD_INVALID", "封章张力分无效，已保留原件。");
+  }
+  items(bundle.activeCharacters, "出场人物", 64, (item) => nonempty(item, "人物名", 160));
+  items(bundle.factProposals, "设定提案", 64, (item) => {
+    const proposal = record(item, "设定提案");
+    nonempty(proposal.id, "提案 ID", 256);
+    nonempty(proposal.entityName, "实体名", 160);
+    if (proposal.entityId !== undefined) nonempty(proposal.entityId, "实体 ID", 256);
+    if (typeof proposal.entityKind !== "string" || !SEAL_ENTITY_KINDS.has(proposal.entityKind)) {
+      throw new StudioError("STUDIO_RECORD_INVALID", "封章实体类别无效，已保留原件。");
+    }
+    if (proposal.slot !== undefined) nonempty(proposal.slot, "设定槽位", 160);
+    nonempty(proposal.text, "设定陈述", 2_000);
+    nonempty(proposal.quote, "设定引文", 4_000);
+    if (typeof proposal.quoteVerified !== "boolean") {
+      throw new StudioError("STUDIO_RECORD_INVALID", "封章引文核验标记无效，已保留原件。");
+    }
+    if (proposal.resolveOldFactId !== undefined) nonempty(proposal.resolveOldFactId, "旧事实 ID", 256);
+  });
+  items(bundle.voiceprints, "封章声纹", 32, (item) => {
+    const vp = record(item, "封章声纹");
+    nonempty(vp.speaker, "说话人", 160);
+    nonempty(vp.quote, "声纹台词", 2_000);
+    nonempty(vp.styleNote, "声纹注记", 1_000);
+  });
+  if (bundle.storyTimeSpan !== undefined) text(bundle.storyTimeSpan, "封章时间跨度", 600);
+  if (bundle.chapterEndState !== undefined) text(bundle.chapterEndState, "封章章末定格", 1_000);
+  if (bundle.timelineEvents !== undefined) {
+    items(bundle.timelineEvents, "封章时间线", 32, (item) => {
+      const ev = record(item, "封章时间线节点");
+      nonempty(ev.id, "时间线节点 ID", 256);
+      nonempty(ev.when, "时间锚点", 240);
+      nonempty(ev.event, "时间线事件", 1_200);
+      nonempty(ev.quote, "时间线引文", 4_000);
+      if (typeof ev.quoteVerified !== "boolean") {
+        throw new StudioError("STUDIO_RECORD_INVALID", "封章时间线引文核验标记无效，已保留原件。");
+      }
+    });
+  }
 }
 
 function durableWrite(target: string, state: StudioState) {
@@ -113,6 +170,10 @@ function load(target: string): StudioState {
       if (candidate.briefVersion !== undefined) sequence(candidate.briefVersion, "约定版本", 1);
     }
   }
+  if (state.seals !== undefined) {
+    if (!Array.isArray(state.seals)) throw new StudioError("STUDIO_RECORD_INVALID", "本机封章记录格式无法读取，已保留原件。");
+    for (const rawSeal of state.seals) validateSealBundle(rawSeal);
+  }
   return state as unknown as StudioState;
 }
 
@@ -144,5 +205,18 @@ export class StudioStore {
     const { topics } = this.current;
     const existing = topics.some((item) => item.id === topic.id);
     this.commit({ ...this.current, ...also, topics: existing ? topics.map((item) => item.id === topic.id ? topic : item) : [...topics, topic] });
+  }
+
+  listChapterSeals(): readonly ChapterSealBundle[] {
+    return this.current.seals ?? [];
+  }
+
+  upsertChapterSeal(bundle: ChapterSealBundle): void {
+    const existing = this.current.seals ?? [];
+    const found = existing.some((item) => item.chapterId === bundle.chapterId);
+    const seals = found
+      ? existing.map((item) => item.chapterId === bundle.chapterId ? bundle : item)
+      : [...existing, bundle];
+    this.commit({ ...this.current, seals });
   }
 }

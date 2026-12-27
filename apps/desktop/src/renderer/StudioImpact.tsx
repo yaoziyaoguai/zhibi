@@ -63,8 +63,48 @@ export interface ImpactInitialContext {
   readonly source: "entity" | "quote" | "empty";
 }
 
+export type ImpactModalTab = "impact" | "radar";
+
+export interface RadarForeshadowDebt {
+  readonly id: string;
+  readonly anchorLabel: string;
+  readonly plantedChapterId: string;
+  readonly plantedIndex: number;
+  readonly chaptersElapsed: number;
+  readonly overdue: boolean;
+}
+
+export interface RadarCharacterAbsence {
+  readonly entityId: string;
+  readonly name: string;
+  readonly totalMentions: number;
+  readonly lastChapterId: string | null;
+  readonly lastChapterTitle: string | null;
+  readonly absentChapters: number;
+  readonly warning: boolean;
+}
+
+export interface RadarChapterRhythm {
+  readonly chapterId: string;
+  readonly title: string;
+  readonly orderLabel: string;
+  readonly charCount: number;
+  readonly dialogueChars: number;
+  readonly dialogueRatio: number;
+}
+
+export interface BookRadarReport {
+  readonly totalChapters: number;
+  readonly openForeshadows: readonly RadarForeshadowDebt[];
+  readonly overdueForeshadowCount: number;
+  readonly characterAbsences: readonly RadarCharacterAbsence[];
+  readonly chapterRhythms: readonly RadarChapterRhythm[];
+  readonly maxChapterChars: number;
+}
+
 export interface ImpactModalState {
   readonly open: boolean;
+  readonly activeTab: ImpactModalTab;
   readonly bookScopeKey: string;
   readonly choice: string;
   readonly term: string;
@@ -74,6 +114,9 @@ export interface ImpactModalState {
   readonly busy: boolean;
   readonly error: string | null;
   readonly revealThreadNote: boolean;
+  readonly radar: BookRadarReport | null;
+  readonly radarBusy: boolean;
+  readonly radarError: string | null;
 }
 
 export type ImpactModalAction =
@@ -86,6 +129,7 @@ export type ImpactModalAction =
     }
   | { readonly type: "close" }
   | { readonly type: "switchBook"; readonly bookScopeKey: string }
+  | { readonly type: "setTab"; readonly tab: ImpactModalTab }
   | { readonly type: "setChoice"; readonly choice: string }
   | { readonly type: "setTerm"; readonly term: string }
   | { readonly type: "setProposal"; readonly proposal: string }
@@ -93,6 +137,9 @@ export type ImpactModalAction =
   | { readonly type: "traceStart" }
   | { readonly type: "traceSuccess"; readonly result: ImpactReport }
   | { readonly type: "traceError"; readonly error: string }
+  | { readonly type: "radarStart" }
+  | { readonly type: "radarSuccess"; readonly report: BookRadarReport }
+  | { readonly type: "radarError"; readonly error: string }
   | { readonly type: "toggleThreadNote" };
 
 export interface ImpactQuickEntity {
@@ -306,6 +353,7 @@ export function buildImpactRevisionInstruction(
 export function createImpactModalState(bookScopeKey: string): ImpactModalState {
   return {
     open: false,
+    activeTab: "impact",
     bookScopeKey,
     choice: "",
     term: "",
@@ -315,6 +363,9 @@ export function createImpactModalState(bookScopeKey: string): ImpactModalState {
     busy: false,
     error: null,
     revealThreadNote: false,
+    radar: null,
+    radarBusy: false,
+    radarError: null,
   };
 }
 
@@ -324,6 +375,7 @@ export function impactModalReducer(state: ImpactModalState, action: ImpactModalA
       const initial = resolveImpactInitialContext(action.listing, action.initialEntityId, action.initialQuote);
       return {
         open: true,
+        activeTab: "impact",
         bookScopeKey: action.bookScopeKey,
         choice: initial.choice,
         term: initial.term,
@@ -333,12 +385,17 @@ export function impactModalReducer(state: ImpactModalState, action: ImpactModalA
         busy: false,
         error: null,
         revealThreadNote: false,
+        radar: null,
+        radarBusy: false,
+        radarError: null,
       };
     }
     case "close":
       return createImpactModalState(state.bookScopeKey);
     case "switchBook":
       return state.bookScopeKey === action.bookScopeKey ? state : createImpactModalState(action.bookScopeKey);
+    case "setTab":
+      return { ...state, activeTab: action.tab };
     case "setChoice":
       return {
         ...state,
@@ -375,6 +432,12 @@ export function impactModalReducer(state: ImpactModalState, action: ImpactModalA
       return { ...state, result: action.result, error: null, busy: false };
     case "traceError":
       return { ...state, result: null, error: action.error, busy: false };
+    case "radarStart":
+      return { ...state, radarBusy: true, radarError: null };
+    case "radarSuccess":
+      return { ...state, radar: action.report, radarBusy: false, radarError: null };
+    case "radarError":
+      return { ...state, radarBusy: false, radarError: action.error };
     case "toggleThreadNote":
       return { ...state, revealThreadNote: !state.revealThreadNote };
   }
@@ -461,17 +524,14 @@ export async function traceImpact(
     if (line.resolvedAt !== undefined) point(line.resolvedAt, "伏笔回收");
   }
 
-  // 文字检索按相关性限量，不能把排序末项当成书中最后提及。
+  // 文字检索达到 32 条上限时统一改走全书逐章扫描，彻底解除人物与设定的 32 处提及截断上限。
   const scanTerms: string[] = [];
   for (const name of new Set(names)) {
     const found = await client.find({ kind: "text", query: name });
     if (found.notice !== null) throw new Error(found.notice);
-    if (found.hits.length === 32) {
-      if (!character) {
-        scanTerms.push(name);
-        continue;
-      }
-      notices.add(`「${name}」仅列检索前 32 处；最后提及按角色索引另查。`);
+    if (found.hits.length >= 32) {
+      scanTerms.push(name);
+      continue;
     }
     for (const hit of found.hits) add({ chapter: hit.chapterId, quote: hit.quote, prefix: hit.prefix, suffix: hit.suffix },
       `正文提到「${name}」`, !character, hit.fileHashHex);
@@ -533,6 +593,135 @@ export async function traceImpact(
   return { groups, last: unordered ? null : last, notices: [...notices] };
 }
 
+const RADAR_PRIVATE_LINE_RE = /^[^\S\r\n\u2028\u2029]*%%/u;
+const RADAR_DIALOGUE_RE = /[“「『"]([^”」』"\r\n]+)[”」』"]/gu;
+export const FORESHADOW_OVERDUE_CHAPTERS = 10;
+export const CHARACTER_ABSENCE_WARNING_CHAPTERS = 5;
+
+function stripPrivateNoteLines(body: string): string {
+  return body
+    .split(/\r?\n/u)
+    .filter((line) => !RADAR_PRIVATE_LINE_RE.test(line))
+    .join("\n");
+}
+
+function countOccurrences(haystack: string, needles: readonly string[]): number {
+  let total = 0;
+  for (const raw of needles) {
+    const needle = raw.trim();
+    if (needle.length === 0) continue;
+    for (let pos = haystack.indexOf(needle); pos !== -1; pos = haystack.indexOf(needle, pos + needle.length)) {
+      total += 1;
+    }
+  }
+  return total;
+}
+
+/** 0 Token 纯本机实时计算伏笔债务、核心人物缺席与各章字数/对白节奏，严禁泄漏私密备注。 */
+export function computeBookRadar(
+  listing: Pick<BookWorkspaceListing, "chapters" | "entities" | "book">,
+  chapterBodies: ReadonlyMap<string, string>,
+): BookRadarReport {
+  const { chapters, entities, book } = listing;
+  const totalChapters = chapters.length;
+  const chapterIndexMap = new Map(chapters.map((ch, idx) => [ch.id, idx]));
+  const chapterTitleMap = new Map(chapters.map((ch) => [ch.id, ch.title]));
+
+  // 1) 未回收伏笔债务（只使用公开锚点标签，绝不渲染或外发私有 note）
+  const openForeshadows: RadarForeshadowDebt[] = [];
+  for (const line of book.foreshadows) {
+    if (line.resolvedAt !== undefined) continue;
+    const plantedIdx = chapterIndexMap.get(line.plantedAt.chapter);
+    const chaptersElapsed = plantedIdx === undefined || totalChapters === 0
+      ? 0
+      : Math.max(0, totalChapters - 1 - plantedIdx);
+    openForeshadows.push({
+      id: line.id,
+      anchorLabel: formatForeshadowQuickLabel(line, chapterTitleMap),
+      plantedChapterId: line.plantedAt.chapter,
+      plantedIndex: plantedIdx === undefined ? 0 : plantedIdx + 1,
+      chaptersElapsed,
+      overdue: chaptersElapsed >= FORESHADOW_OVERDUE_CHAPTERS,
+    });
+  }
+  openForeshadows.sort((a, b) => b.chaptersElapsed - a.chaptersElapsed);
+
+  // 2) 各章公开正文（剔除 %% 私密批注行）字数与对白节奏
+  const publicBodies = new Map<string, string>();
+  const chapterRhythms: RadarChapterRhythm[] = [];
+  let maxChapterChars = 0;
+  for (let i = 0; i < chapters.length; i += 1) {
+    const ch = chapters[i]!;
+    const publicText = stripPrivateNoteLines(chapterBodies.get(ch.id) ?? "");
+    publicBodies.set(ch.id, publicText);
+    const charCount = publicText.replace(/\s+/gu, "").length;
+    let dialogueChars = 0;
+    for (const match of publicText.matchAll(RADAR_DIALOGUE_RE)) {
+      dialogueChars += (match[1] ?? "").replace(/\s+/gu, "").length;
+    }
+    const dialogueRatio = charCount > 0 ? Math.min(1, dialogueChars / charCount) : 0;
+    if (charCount > maxChapterChars) maxChapterChars = charCount;
+    chapterRhythms.push({
+      chapterId: ch.id,
+      title: ch.title,
+      orderLabel: `第 ${i + 1} 章`,
+      charCount,
+      dialogueChars,
+      dialogueRatio,
+    });
+  }
+
+  // 3) 核心人物缺席章数提醒
+  const characterAbsences: RadarCharacterAbsence[] = [];
+  for (const entity of entities) {
+    if (entity.kind?.trim().toLowerCase() !== "character") continue;
+    const names = [...new Set([entity.name, ...entity.aliases].map((item) => item.trim()).filter((item) => item.length > 0))];
+    let totalMentions = 0;
+    let lastIdx = -1;
+    for (let i = 0; i < chapters.length; i += 1) {
+      const ch = chapters[i]!;
+      const hits = countOccurrences(publicBodies.get(ch.id) ?? "", names);
+      if (hits > 0) {
+        totalMentions += hits;
+        lastIdx = i;
+      }
+    }
+    const absentChapters = lastIdx < 0 ? totalChapters : Math.max(0, totalChapters - 1 - lastIdx);
+    const lastChapter = lastIdx >= 0 ? chapters[lastIdx] : undefined;
+    characterAbsences.push({
+      entityId: entity.id,
+      name: entity.name,
+      totalMentions,
+      lastChapterId: lastChapter?.id ?? null,
+      lastChapterTitle: lastChapter?.title ?? null,
+      absentChapters,
+      warning: absentChapters >= CHARACTER_ABSENCE_WARNING_CHAPTERS,
+    });
+  }
+  characterAbsences.sort((a, b) => b.absentChapters - a.absentChapters || b.totalMentions - a.totalMentions);
+
+  return {
+    totalChapters,
+    openForeshadows,
+    overdueForeshadowCount: openForeshadows.filter((item) => item.overdue).length,
+    characterAbsences,
+    chapterRhythms,
+    maxChapterChars,
+  };
+}
+
+export async function loadBookRadar(
+  client: WorkspacePortClient,
+  listing: BookWorkspaceListing,
+): Promise<BookRadarReport> {
+  const bodies = new Map<string, string>();
+  for (const ch of listing.chapters) {
+    const doc = await client.read({ id: ch.id });
+    if (doc.kind === "chapter") bodies.set(ch.id, doc.body);
+  }
+  return computeBookRadar(listing, bodies);
+}
+
 export interface StudioImpactDialogBodyProps {
   readonly listing: BookWorkspaceListing;
   readonly state: ImpactModalState;
@@ -541,6 +730,7 @@ export interface StudioImpactDialogBodyProps {
   readonly termInputRef?: RefObject<HTMLInputElement | null>;
   readonly changeInputRef?: RefObject<HTMLInputElement | null>;
   readonly onClose: () => void;
+  readonly onTabChange?: (tab: ImpactModalTab) => void;
   readonly onChoiceChange: (choice: string) => void;
   readonly onTermChange: (term: string) => void;
   readonly onProposalChange: (proposal: string) => void;
@@ -558,6 +748,7 @@ export function StudioImpactDialogBody({
   termInputRef,
   changeInputRef,
   onClose,
+  onTabChange,
   onChoiceChange,
   onTermChange,
   onProposalChange,
@@ -566,7 +757,7 @@ export function StudioImpactDialogBody({
   onToggleThreadNote,
   onOpenRow,
 }: StudioImpactDialogBodyProps) {
-  const { choice, term, proposal, prefillSource, result, busy, error, revealThreadNote } = state;
+  const { activeTab, choice, term, proposal, prefillSource, result, busy, error, revealThreadNote, radar, radarBusy, radarError } = state;
   const canTrace = !busy && (choice !== "" || term.trim() !== "");
 
   const chapterTitleMap = useMemo(
@@ -601,8 +792,34 @@ export function StudioImpactDialogBody({
           <div className="impact-title-row">
             <h2 id="impact-title">因果排查</h2>
             <span className="impact-tagline">改设定查波及</span>
+            <div className="impact-tabs" role="tablist" aria-label="因果与节奏视图">
+              <button
+                type="button"
+                role="tab"
+                className="impact-tab"
+                data-testid="impact-tab-causal"
+                aria-selected={activeTab === "impact"}
+                onClick={() => onTabChange?.("impact")}
+              >
+                改设定波及
+              </button>
+              <button
+                type="button"
+                role="tab"
+                className="impact-tab"
+                data-testid="impact-tab-radar"
+                aria-selected={activeTab === "radar"}
+                onClick={() => onTabChange?.("radar")}
+              >
+                伏笔与节奏雷达
+              </button>
+            </div>
           </div>
-          <p id="impact-desc" className="impact-subtitle">仅查本机正式稿，定位波及原句后再按处决定是否返修</p>
+          <p id="impact-desc" className="impact-subtitle">
+            {activeTab === "radar"
+              ? "纯本机即时统计（不消耗模型额度）：未回收伏笔、人物出场与各章字数对白节奏"
+              : "仅查本机正式稿，定位波及原句后再按处决定是否返修"}
+          </p>
         </div>
         <button
           ref={closeButtonRef}
@@ -615,6 +832,109 @@ export function StudioImpactDialogBody({
         </button>
       </header>
 
+      {activeTab === "radar" ? (
+        <div className="impact-scroll impact-radar" data-testid="impact-radar-panel">
+          {radarBusy && <p className="impact-empty-hint">正在本地扫描全书章节与伏笔节奏…</p>}
+          {radarError !== null && <div role="alert" className="error-banner">{radarError}</div>}
+          {!radarBusy && radar !== null && (
+            <>
+              <section className="radar-section" data-testid="radar-foreshadows" aria-label="未回收伏笔债务">
+                <header className="radar-section-head">
+                  <h3>悬置未回收伏笔（{radar.openForeshadows.length}）</h3>
+                  {radar.overdueForeshadowCount > 0 && (
+                    <span className="radar-pill radar-pill-warn" data-testid="radar-overdue-count">
+                      {radar.overdueForeshadowCount} 条冷置超 {FORESHADOW_OVERDUE_CHAPTERS} 章
+                    </span>
+                  )}
+                </header>
+                {radar.openForeshadows.length === 0 ? (
+                  <p className="impact-empty-hint">当前没有悬置未回收的伏笔。</p>
+                ) : (
+                  <ul className="radar-list">
+                    {radar.openForeshadows.map((item) => (
+                      <li key={item.id} className="radar-row" data-overdue={item.overdue}>
+                        <span className="radar-row-main">
+                          <strong>{item.anchorLabel}</strong>
+                          <span className="radar-row-meta">第 {item.plantedIndex} 章埋下 · 已跨 {item.chaptersElapsed} 章</span>
+                        </span>
+                        <span className={item.overdue ? "radar-pill radar-pill-alert" : "radar-pill"}>
+                          {item.overdue ? `冷置预警（${item.chaptersElapsed} 章）` : "待回收"}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+
+              <section className="radar-section" data-testid="radar-characters" aria-label="核心人物缺席提醒">
+                <header className="radar-section-head">
+                  <h3>核心人物出场与缺席（{radar.characterAbsences.length}）</h3>
+                </header>
+                {radar.characterAbsences.length === 0 ? (
+                  <p className="impact-empty-hint">尚未登记人物卡片，登记后可追踪全书缺席章数。</p>
+                ) : (
+                  <ul className="radar-list">
+                    {radar.characterAbsences.map((char) => (
+                      <li key={char.entityId} className="radar-row" data-warning={char.warning}>
+                        <span className="radar-row-main">
+                          <strong>{char.name}</strong>
+                          <span className="radar-row-meta">
+                            全书提及 {char.totalMentions} 次
+                            {char.lastChapterTitle !== null ? ` · 最后见于《${char.lastChapterTitle}》` : " · 尚未在正文出场"}
+                          </span>
+                        </span>
+                        <span className={char.warning ? "radar-pill radar-pill-warn" : "radar-pill"}>
+                          {char.absentChapters === 0 ? "最新章在场" : `已缺席 ${char.absentChapters} 章`}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+
+              <section className="radar-section" data-testid="radar-rhythm" aria-label="各章字数与对白节奏">
+                <header className="radar-section-head">
+                  <h3>各章字数与对白节奏（共 {radar.totalChapters} 章）</h3>
+                  <span className="radar-legend">
+                    <span className="radar-legend-item"><i className="radar-swatch radar-swatch-prose" />叙述字数</span>
+                    <span className="radar-legend-item"><i className="radar-swatch radar-swatch-dialogue" />对白占比</span>
+                  </span>
+                </header>
+                {radar.chapterRhythms.length === 0 ? (
+                  <p className="impact-empty-hint">暂无章节可统计节奏。</p>
+                ) : (
+                  <div className="radar-bars">
+                    {radar.chapterRhythms.map((row) => {
+                      const widthPct = radar.maxChapterChars > 0
+                        ? Math.max(4, Math.round((row.charCount / radar.maxChapterChars) * 100))
+                        : 0;
+                      const dialoguePct = Math.round(row.dialogueRatio * 100);
+                      return (
+                        <div key={row.chapterId} className="radar-bar-row" data-testid="radar-rhythm-row">
+                          <div className="radar-bar-label" title={`${row.orderLabel} · ${row.title}`}>
+                            <span>{row.orderLabel}</span>
+                            <strong>{row.title}</strong>
+                          </div>
+                          <div className="radar-bar-track" aria-hidden="true">
+                            <div className="radar-bar-fill" style={{ width: `${widthPct}%` }}>
+                              <div className="radar-bar-dialogue" style={{ width: `${dialoguePct}%` }} />
+                            </div>
+                          </div>
+                          <div className="radar-bar-stats">
+                            <span>{row.charCount.toLocaleString("zh-CN")} 字</span>
+                            <span>对白 {dialoguePct}%</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+        </div>
+      ) : (
+      <>
       <div className="impact-form-band">
         <form
           className="impact-form"
@@ -839,6 +1159,8 @@ export function StudioImpactDialogBody({
           </div>
         )}
       </div>
+      </>
+      )}
     </div>
   );
 }
@@ -860,6 +1182,7 @@ export function StudioImpact({ client, listing, onOpenSource, initialEntityId, i
   const restoreFocusOnCloseRef = useRef(true);
   const backdropPointerDownRef = useRef(false);
   const requestSeqRef = useRef(0);
+  const radarSeqRef = useRef(0);
   const previousBookScopeRef = useRef(bookScopeKey);
 
   // 切书或重新挂载时立即作废在途检索并清空弹窗状态，防止旧书上下文残留。
@@ -867,6 +1190,7 @@ export function StudioImpact({ client, listing, onOpenSource, initialEntityId, i
     if (previousBookScopeRef.current === bookScopeKey) return;
     previousBookScopeRef.current = bookScopeKey;
     requestSeqRef.current += 1;
+    radarSeqRef.current += 1;
     restoreFocusOnCloseRef.current = false;
     openRef.current = false;
     const el = dialog.current;
@@ -908,10 +1232,31 @@ export function StudioImpact({ client, listing, onOpenSource, initialEntityId, i
   useEffect(() => {
     return () => {
       requestSeqRef.current += 1;
+      radarSeqRef.current += 1;
       const el = dialog.current;
       if (el !== null && el.open && typeof el.close === "function") el.close();
     };
   }, []);
+
+  async function runRadar() {
+    const reqId = ++radarSeqRef.current;
+    dispatch({ type: "radarStart" });
+    try {
+      const report = await loadBookRadar(client, listing);
+      if (radarSeqRef.current !== reqId) return;
+      dispatch({ type: "radarSuccess", report });
+    } catch (cause) {
+      if (radarSeqRef.current !== reqId) return;
+      dispatch({ type: "radarError", error: errorMessage(cause) });
+    }
+  }
+
+  function handleTabChange(nextTab: ImpactModalTab) {
+    dispatch({ type: "setTab", tab: nextTab });
+    if (nextTab === "radar" && state.radar === null && !state.radarBusy) {
+      void runRadar();
+    }
+  }
 
   async function runTrace(targetChoice: string, targetTerm: string, alreadyMarkedBusy: boolean) {
     const trimmedTerm = targetTerm.trim();
@@ -950,6 +1295,7 @@ export function StudioImpact({ client, listing, onOpenSource, initialEntityId, i
   function closeDialog(restoreFocus: boolean) {
     if (!openRef.current) return;
     requestSeqRef.current += 1;
+    radarSeqRef.current += 1;
     restoreFocusOnCloseRef.current = restoreFocus;
     backdropPointerDownRef.current = false;
     openRef.current = false;
@@ -1072,6 +1418,7 @@ export function StudioImpact({ client, listing, onOpenSource, initialEntityId, i
             termInputRef={termInputRef}
             changeInputRef={changeInputRef}
             onClose={() => closeDialog(true)}
+            onTabChange={handleTabChange}
             onChoiceChange={handleChoiceChange}
             onTermChange={handleTermChange}
             onProposalChange={handleProposalChange}

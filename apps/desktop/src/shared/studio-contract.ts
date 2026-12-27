@@ -278,6 +278,53 @@ export interface StudioTaskInput {
   readonly raceVariant?: RaceVariant;
   readonly raceGroupId?: string;
   readonly microPolish?: true;
+  readonly deepMode?: true;
+  readonly rehearsal?: readonly string[];
+}
+
+export interface ChapterSealFactProposal {
+  readonly id: string;
+  readonly entityName: string;
+  readonly entityId?: string;
+  readonly entityKind: "character" | "place" | "item" | "organization" | "concept" | "rule";
+  readonly slot?: string;
+  readonly text: string;
+  readonly quote: string;
+  readonly quoteVerified: boolean;
+  readonly resolveOldFactId?: string;
+}
+
+export interface ChapterSealVoiceprint {
+  readonly speaker: string;
+  readonly quote: string;
+  readonly styleNote: string;
+}
+
+export interface ChapterSealTimelineEvent {
+  readonly id: string;
+  readonly when: string;
+  readonly event: string;
+  readonly quote: string;
+  readonly quoteVerified: boolean;
+}
+
+export interface ChapterSealBundle {
+  readonly chapterId: string;
+  readonly chapterTitle: string;
+  readonly fileHashHex: string;
+  readonly generatedAt: number;
+  readonly oneLiner: string;
+  readonly sceneBeats: string;
+  readonly tensionScore: number;
+  readonly activeCharacters: readonly string[];
+  readonly factProposals: readonly ChapterSealFactProposal[];
+  readonly voiceprints: readonly ChapterSealVoiceprint[];
+  /** 本章正文覆盖的故事内起止时间（如“夜班23:40至次日清晨05:30后”）。 */
+  readonly storyTimeSpan?: string;
+  /** 章末定格时刻、主角所在地点与手头状态，供下一章无缝接续防时间倒流。 */
+  readonly chapterEndState?: string;
+  /** 本章发生或揭示的关键时间线节点（含倒推往事与当日钟点，逐条经公开正文原句核验）。 */
+  readonly timelineEvents?: readonly ChapterSealTimelineEvent[];
 }
 
 export interface StudioTask extends StudioTaskInput {
@@ -407,7 +454,9 @@ export type StudioCommand =
   | { readonly method: "readTopic"; readonly params: { readonly topicId: string } | { readonly preview: StudioTaskInput; readonly topicId: string | null } }
   | { readonly method: "editTopic"; readonly params: TopicEdit }
   | { readonly method: "run"; readonly params: { readonly topicId: string; readonly task: StudioTaskInput } }
-  | { readonly method: "cancel"; readonly params: { readonly runId: string } };
+  | { readonly method: "cancel"; readonly params: { readonly runId: string } }
+  | { readonly method: "sealChapter"; readonly params: { readonly chapterId: string; readonly profileId: string } }
+  | { readonly method: "listChapterSeals" };
 
 export type StudioRequest = StudioCommand & { readonly type: "studio_req"; readonly reqId: string; readonly mountId: string };
 export type StudioResponse =

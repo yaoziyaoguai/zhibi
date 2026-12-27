@@ -7,11 +7,81 @@ const unitTime: Readonly<Record<string, string>> = {
   光年: "年",
 };
 
+const smallUnits: Readonly<Record<string, number>> = {
+  十: 10,
+  百: 100,
+  千: 1000,
+};
+
+/** 严格解析 0–9999 的中文整数段；拒绝无主语的孤立百/千与无单位并列数字（如“三四”）。 */
+function parseChineseSubWan(normalized: string): number | null {
+  if (normalized.length === 0) return null;
+  if (normalized.length === 1) {
+    if (normalized === "十") return 10;
+    const d = digits.indexOf(normalized);
+    return d >= 0 ? d : null;
+  }
+  let total = 0;
+  let pendingDigit: number | null = null;
+  let maxUnit = Number.POSITIVE_INFINITY;
+  let lastUnit = 0;
+  let sawZero = false;
+  for (const ch of normalized) {
+    if (ch === "零") {
+      if (lastUnit === 0 || sawZero || pendingDigit !== null) return null;
+      sawZero = true;
+      continue;
+    }
+    const digit = digits.indexOf(ch);
+    if (digit > 0) {
+      if (pendingDigit !== null) return null;
+      pendingDigit = digit;
+      continue;
+    }
+    const unit = smallUnits[ch];
+    if (unit === undefined || unit >= maxUnit) return null;
+    if (unit === 10) {
+      if (pendingDigit === null && (total !== 0 || sawZero)) return null;
+      total += (pendingDigit ?? 1) * 10;
+    } else {
+      if (pendingDigit === null) return null;
+      total += pendingDigit * unit;
+    }
+    pendingDigit = null;
+    sawZero = false;
+    maxUnit = unit;
+    lastUnit = unit;
+  }
+  if (sawZero && pendingDigit === null) return null;
+  if (pendingDigit !== null) {
+    if (lastUnit === 0) return null;
+    total += !sawZero && lastUnit >= 100 ? pendingDigit * (lastUnit / 10) : pendingDigit;
+  }
+  return total;
+}
+
+/** 解析含十/百/千/万的中文整数（上限至千万级），保留精确数值约束避免误解析“数千/几百”。 */
 function parseChineseInt(normalized: string): number | null {
-  if (/^[零一二三四五六七八九]$/u.test(normalized)) return digits.indexOf(normalized);
-  const parts = /^([一二三四五六七八九])?十([一二三四五六七八九])?$/u.exec(normalized);
-  if (parts === null) return null;
-  return (parts[1] === undefined ? 1 : digits.indexOf(parts[1])) * 10 + (parts[2] === undefined ? 0 : digits.indexOf(parts[2]));
+  if (normalized.length === 0) return null;
+  if (!normalized.includes("万")) return parseChineseSubWan(normalized);
+  const parts = normalized.split("万");
+  if (parts.length !== 2) return null;
+  const [highRaw, lowRaw] = parts as [string, string];
+  if (highRaw.length === 0) return null;
+  const high = parseChineseSubWan(highRaw);
+  if (high === null || high <= 0) return null;
+  if (lowRaw.length === 0) return high * 10_000;
+  if (/^[一二三四五六七八九]$/u.test(lowRaw)) {
+    return high * 10_000 + digits.indexOf(lowRaw) * 1_000;
+  }
+  if (lowRaw.startsWith("零")) {
+    const tail = lowRaw.slice(1);
+    if (tail.length === 0 || tail.startsWith("零")) return null;
+    const low = parseChineseSubWan(tail);
+    return low !== null && low > 0 && low < 1_000 ? high * 10_000 + low : null;
+  }
+  const low = parseChineseSubWan(lowRaw);
+  return low !== null && low > 0 ? high * 10_000 + low : null;
 }
 
 /** 只换算作者明确声明的、可以无歧义读出的光距数值（支持光秒/光分/光时/光年及小数/中文数字）。 */

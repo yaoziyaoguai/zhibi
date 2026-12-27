@@ -943,15 +943,13 @@ export function StudioFactForm({
         </label>
       </fieldset>
 
-      {isAuthorMode && authorMode.kind !== "edit-fact" ? (
-        <details className="entity-visibility-options">
-          <summary data-testid="entity-fact-options">
-            时间与知情范围
-            <span>{reader === "private" ? "仅作者可见" : "按揭示时间公开"}</span>
-          </summary>
-          {timing}
-        </details>
-      ) : timing}
+      <details className="zstudio-advanced-anchors entity-visibility-options">
+        <summary data-testid="entity-fact-options">
+          高级生效与知情时机（默认跟随当前位置）
+          <span>{reader === "private" ? "仅作者可见" : "按揭示时间公开"}</span>
+        </summary>
+        {timing}
+      </details>
 
       {notice !== null && (
         <p className="zstudio-notice" role="status" data-testid="studio-fact-notice">

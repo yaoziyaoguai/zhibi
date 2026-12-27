@@ -120,6 +120,15 @@ export interface BookChapterSummary {
   readonly orderConflictPaths: ReadonlyArray<string>;
 }
 
+export interface BookLorebookTrigger {
+  readonly keywords?: readonly string[];
+  readonly secondaryKeys?: readonly string[];
+  readonly group?: string;
+  readonly sticky?: number;
+  readonly constant?: boolean;
+  readonly priority?: number;
+}
+
 export interface BookEntitySummary {
   readonly id: string;
   readonly relPath: string;
@@ -127,6 +136,7 @@ export interface BookEntitySummary {
   readonly name: string;
   readonly aliases: ReadonlyArray<string>;
   readonly factCount: number;
+  readonly lorebook?: BookLorebookTrigger;
 }
 
 export interface BookStyleProfileSummary {
@@ -309,6 +319,7 @@ export interface BookEntityDocument {
   readonly name: string;
   readonly aliases: ReadonlyArray<string>;
   readonly facts: readonly BookFact[];
+  readonly lorebook?: BookLorebookTrigger;
   readonly diagnostics: readonly BookNarrativeDiagnostic[];
   readonly data: Record<string, unknown>;
   readonly rawText: string;
@@ -415,7 +426,11 @@ export interface BookSaveFactRequest {
   /** 更新时给出作者看过的实体文件哈希，新建时明确传 null。 */
   readonly expectedFileHash: string | null;
   readonly fact: BookFact;
-  readonly newEntity?: { readonly name: string; readonly kind: string };
+  readonly newEntity?: {
+    readonly name: string;
+    readonly kind: string;
+    readonly lorebook?: BookLorebookTrigger;
+  };
   /** 若提案来自书稿选区，给出圈选时见到的正式源章整文件哈希。 */
   readonly sourceFileHash?: string;
 }

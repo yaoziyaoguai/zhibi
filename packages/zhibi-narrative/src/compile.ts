@@ -29,6 +29,24 @@ const priorities: Record<keyof typeof labels, number> = {
   "voice-example": 25, "style-example": 20, search: 10,
 };
 
+// 线序稳定层与预算淘汰优先级解耦：稳定内容前置以提高前缀缓存命中率，动态任务与本次要求置后。
+const renderOrder: Record<keyof typeof labels, number> = {
+  style: 0,
+  "style-example": 1,
+  fact: 2,
+  "state-evidence": 3,
+  "voice-example": 4,
+  context: 5,
+  search: 6,
+  history: 7,
+  decision: 8,
+  premise: 9,
+  review: 10,
+  "task-object": 11,
+  instruction: 12,
+  "tool-result": 13,
+};
+
 interface Item {
   readonly priority: number;
   readonly required: boolean;
@@ -62,18 +80,22 @@ function render(
   turns: readonly (readonly NarrativeToolCall[])[],
   toolNotice?: string,
 ): Wire {
-  const prompt: string[] = [];
+  const promptItems: Item[] = [];
   const replies = new Map<NarrativeToolCall, string[]>();
-  for (const { entry, text, toolCall } of chosen) {
-    if (toolCall !== undefined) {
-      const lines = replies.get(toolCall);
-      if (lines === undefined) replies.set(toolCall, [text]);
-      else lines.push(text);
+  for (const item of chosen) {
+    if (item.toolCall !== undefined) {
+      const lines = replies.get(item.toolCall);
+      if (lines === undefined) replies.set(item.toolCall, [item.text]);
+      else lines.push(item.text);
     } else {
-      const label = entry.label === undefined ? labels[entry.role] : entry.label;
-      prompt.push(`【${label}】\n${text}`);
+      promptItems.push(item);
     }
   }
+  promptItems.sort((a, b) => renderOrder[a.entry.role] - renderOrder[b.entry.role]);
+  const prompt = promptItems.map(({ entry, text }) => {
+    const label = entry.label === undefined ? labels[entry.role] : entry.label;
+    return `【${label}】\n${text}`;
+  });
   if (toolNotice !== undefined) {
     prompt.push(`【查据说明】\n${toolNotice}`);
   }
@@ -90,7 +112,9 @@ function render(
 // maxTokens 使用 UTF-8 字节上界而非假定具体厂商的分词器；字符和工具历史按实际序列化内容计费。
 function fits(request: Wire, budget: CompileInput["budget"]): boolean {
   const wire = JSON.stringify(request);
-  const maxCharacters = budget?.maxCharacters === undefined ? 64_000 : budget.maxCharacters;
+  const maxCharacters = budget?.maxCharacters === undefined
+    ? Math.max(64_000, budget?.maxTokens ?? 64_000)
+    : budget.maxCharacters;
   if (wire.length > maxCharacters) return false;
   if (budget?.maxTokens === undefined) return true;
   let bytes = 0;

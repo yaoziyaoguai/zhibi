@@ -560,3 +560,238 @@
     justify-content: flex-start;
   }
 }
+
+/* 两页签切换与 0 Token 伏笔与节奏雷达（全语义变量，零硬编码色值） */
+.impact-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--line-hair);
+  background: var(--bg-stage);
+}
+
+.impact-tab {
+  min-height: 26px;
+  padding: 2px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-2);
+  font: 500 var(--type-xs)/1.35 var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.impact-tab:hover {
+  background: var(--bg-hover);
+  color: var(--ink-1);
+}
+
+.impact-tab[aria-selected="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.impact-radar {
+  gap: 16px;
+}
+
+.radar-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-hair);
+  border-radius: 9px;
+  background: var(--bg-stage);
+  min-width: 0;
+}
+
+.radar-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.radar-section-head h3 {
+  margin: 0;
+  font: 600 var(--type-sm)/1.4 var(--font-ui);
+  color: var(--ink-1);
+}
+
+.radar-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.radar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line-hair);
+  background: var(--surface-subtle);
+}
+
+.radar-row[data-overdue="true"] {
+  border-color: color-mix(in srgb, var(--signal-conflict) 40%, var(--line-hair));
+  background: var(--signal-conflict-soft);
+}
+
+.radar-row[data-warning="true"] {
+  border-color: color-mix(in srgb, var(--signal-warn) 40%, var(--line-hair));
+  background: var(--signal-warn-soft);
+}
+
+.radar-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.radar-row-main strong {
+  font: 560 var(--type-sm)/1.4 var(--font-ui);
+  color: var(--ink-1);
+  overflow-wrap: anywhere;
+}
+
+.radar-row-meta {
+  font: 400 var(--type-xs)/1.4 var(--font-ui);
+  color: var(--ink-3);
+}
+
+.radar-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-hair);
+  background: var(--bg-stage);
+  color: var(--ink-2);
+  font: 500 var(--type-xs)/1.35 var(--font-ui);
+  white-space: nowrap;
+}
+
+.radar-pill-warn {
+  border-color: color-mix(in srgb, var(--signal-warn) 42%, transparent);
+  background: var(--signal-warn-soft);
+  color: var(--signal-warn);
+}
+
+.radar-pill-alert {
+  border-color: color-mix(in srgb, var(--signal-conflict) 42%, transparent);
+  background: var(--signal-conflict-soft);
+  color: var(--signal-conflict);
+  font-weight: 600;
+}
+
+.radar-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font: 400 var(--type-xs)/1.35 var(--font-ui);
+  color: var(--ink-3);
+}
+
+.radar-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.radar-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+
+.radar-swatch-prose {
+  background: color-mix(in srgb, var(--accent) 32%, var(--line-bezel));
+}
+
+.radar-swatch-dialogue {
+  background: var(--reference);
+}
+
+.radar-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.radar-bar-row {
+  display: grid;
+  grid-template-columns: minmax(90px, 160px) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.radar-bar-label {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font: 400 var(--type-xs)/1.35 var(--font-ui);
+  color: var(--ink-3);
+}
+
+.radar-bar-label strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 540;
+  color: var(--ink-1);
+}
+
+.radar-bar-track {
+  height: 12px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line-hair);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.radar-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 32%, var(--line-bezel));
+  overflow: hidden;
+  transition: width 160ms ease;
+}
+
+.radar-bar-dialogue {
+  height: 100%;
+  background: var(--reference);
+  opacity: 0.85;
+}
+
+.radar-bar-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: 400 var(--type-xs)/1.35 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+  white-space: nowrap;
+}

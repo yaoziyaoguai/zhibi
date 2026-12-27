@@ -85,13 +85,17 @@ function openTaskFrameClause(sourceText: string, part: string): string | null {
   return null;
 }
 
-// 只有引用本轮仍有效的原话才能沿用改述或换算。无来源的旧数量不自动推定新值。
+const PREMISE_NUMBER_RE = /[零一二三四五六七八九十百千万两\d]/u;
+const MEASUREMENT_SCENE_RE = /[零一二三四五六七八九十百千万两\d]+(?:个)?(?:秒|分钟?|小时|时辰|天|日|月|年|光年|光秒|光分|光时|公里|千米|米|里|斤|元|块|文|点|时)/u;
+
+// 只有引用本轮仍有效的原话才能沿用改述或换算。无来源时仅当变更前提含数值且场景含计量单位才判失效，避免误踢无关数字场景。
 export function sceneFilter(messages: readonly StudioMessage[], effective: readonly AuthorPremise[], notices: Set<string>,
   inScope?: ReadonlySet<string>, unprojected?: readonly AuthorPremise[]) {
   const stale = new Set<string>();
   for (const message of messages) {
     const premises = message.premises ?? [];
-    const changed = changedSources(premises, effective).length > 0;
+    const changedPremises = changedSources(premises, effective);
+    const changedHasNumber = changedPremises.some((source) => PREMISE_NUMBER_RE.test(source.text));
     const rawUnchanged = unprojected !== undefined && changedSources(premises, unprojected).length === 0 &&
       premises.every((source) => projectPremise(source.text, []).withheld.length === 0);
     // 旧回复可能逐字引用了本机给出的传播下限。只认可能从同一来源复算出的完整条件，模型自己的推断不能充当出处。
@@ -100,7 +104,7 @@ export function sceneFilter(messages: readonly StudioMessage[], effective: reado
       return limit === null ? [] : [{ source, limit }];
     }) : [];
     for (const option of message.options) {
-      const optionChanged = option.clue !== undefined && rawUnchanged ? false : changed;
+      const optionNumericChanged = option.clue !== undefined && rawUnchanged ? false : changedHasNumber;
       for (const [i, scene] of option.scenes.entries()) {
         const refs = option.sceneSources?.[i];
         const missing = refs?.some((part) => {
@@ -132,7 +136,7 @@ export function sceneFilter(messages: readonly StudioMessage[], effective: reado
           }
           return true;
         });
-        if (missing || optionChanged && refs === undefined && /[零一二三四五六七八九十百千万两\d]/u.test(scene)) {
+        if (missing || (optionNumericChanged && refs === undefined && MEASUREMENT_SCENE_RE.test(scene))) {
           stale.add(scene);
           // 未选分支的失效安排仍参与出站检查，只向作者提示当前操作涉及的冲突。
           if (!inScope || inScope.has(scene)) notices.add(`场景依据${refs ? "已变或无法定位" : "缺失"}，暂不带入「${scene}」。`);

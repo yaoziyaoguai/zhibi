@@ -26,12 +26,265 @@
   border-radius: 3px;
 }
 
-/* 页边审稿锚点高亮 */
-.cm-critique-span {
-  background: color-mix(in srgb, var(--warn) 16%, transparent);
-  border-bottom: 1.5px solid color-mix(in srgb, var(--warn) 72%, transparent);
+/* 页边审稿锚点高亮（波浪下划线） */
+.cm-critique-span,
+.cm-critique-anchor {
+  background: color-mix(in srgb, var(--signal-warn) 14%, transparent);
+  text-decoration: underline wavy color-mix(in srgb, var(--signal-warn) 80%, transparent);
+  text-underline-offset: 4px;
+  text-decoration-thickness: 1.5px;
   border-radius: 2px;
   cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.cm-critique-span:hover,
+.cm-critique-anchor:hover {
+  background: color-mix(in srgb, var(--signal-warn) 24%, transparent);
+}
+
+/* 行内审稿批注浮卡 */
+.inline-critique-card {
+  position: fixed;
+  z-index: 46;
+  width: min(344px, calc(100vw - 32px));
+  padding: 12px 14px;
+  border-radius: var(--radius-lg);
+  border: 1px solid color-mix(in srgb, var(--signal-warn) 36%, var(--line-bezel));
+  background: var(--glass-surface);
+  backdrop-filter: blur(22px) saturate(160%);
+  box-shadow: inset 0 1px 0 var(--line-specular), var(--shadow-popover);
+  color: var(--ink-1);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.inline-critique-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.inline-critique-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--signal-warn-soft);
+  color: var(--signal-warn);
+  font-size: var(--type-xs);
+  font-weight: 600;
+}
+
+.inline-critique-close-icon {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-3);
+  font-size: var(--type-xs);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.inline-critique-close-icon:hover {
+  background: var(--bg-hover);
+  color: var(--ink-1);
+}
+
+.inline-critique-quote {
+  margin: 0;
+  padding: 5px 9px;
+  border-left: 2.5px solid color-mix(in srgb, var(--signal-warn) 70%, transparent);
+  border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
+  background: var(--surface-subtle);
+  color: var(--ink-2);
+  font-family: var(--font-reading);
+  font-size: var(--type-xs);
+  line-height: 1.55;
+}
+
+.inline-critique-body {
+  margin: 0;
+  font-size: var(--type-sm);
+  line-height: 1.6;
+  color: var(--ink-1);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.inline-critique-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.inline-critique-btn {
+  min-height: 28px;
+  padding: 0 11px;
+  font-size: var(--type-xs);
+}
+
+/* 原位多段 Hunk Diff 悬浮操作条 */
+.cm-hunk-bar {
+  position: sticky;
+  top: 8px;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 auto 14px;
+  padding: 8px 12px 8px 14px;
+  border-radius: var(--radius-lg);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line-bezel));
+  background: var(--glass-surface);
+  backdrop-filter: blur(22px) saturate(160%);
+  box-shadow: inset 0 1px 0 var(--line-specular), var(--shadow-card);
+  color: var(--ink-1);
+}
+
+.cm-hunk-bar-title {
+  font-size: var(--type-xs);
+  font-weight: 600;
+  color: var(--ink-1);
+  font-variant-numeric: tabular-nums;
+}
+
+.cm-hunk-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cm-hunk-bar-btn {
+  min-height: 28px;
+  padding: 0 11px;
+  font-size: var(--type-xs);
+}
+
+/* 原位 Hunk 旧文本标记（柔和红底删除线） */
+.cm-hunk-removed {
+  background: var(--signal-conflict-soft);
+  color: color-mix(in srgb, var(--ink-prose) 70%, var(--signal-conflict));
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--signal-conflict) 72%, transparent);
+  text-decoration-thickness: 1.5px;
+  border-radius: 3px;
+}
+
+/* 原位 Hunk 建议文本预览卡片（柔和绿底 + 原位采纳/保留操作） */
+.cm-hunk-card {
+  margin: 6px 0 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--signal-ok) 32%, var(--line-hair));
+  border-left: 3px solid var(--signal-ok);
+  background: color-mix(in srgb, var(--signal-ok-soft) 72%, var(--bg-elevated));
+  box-shadow: var(--shadow-soft);
+  text-indent: 0;
+  font-family: var(--font-ui);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.cm-hunk-card[data-hunk-kind="delete"] {
+  border-color: color-mix(in srgb, var(--signal-conflict) 28%, var(--line-hair));
+  border-left-color: var(--signal-conflict);
+  background: color-mix(in srgb, var(--signal-conflict-soft) 55%, var(--bg-elevated));
+}
+
+.cm-hunk-card.cm-hunk-card-whitespace {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 10px;
+  margin: 4px 0 8px;
+  border-color: var(--line-hair);
+  border-left-color: var(--ink-3);
+  background: var(--surface-subtle);
+  box-shadow: none;
+}
+
+.cm-hunk-card.cm-hunk-card-whitespace .cm-hunk-delete-label {
+  color: var(--ink-2);
+  font-weight: 500;
+}
+
+.cm-hunk-delete-label {
+  font-size: var(--type-xs);
+  font-weight: 600;
+  color: var(--signal-conflict);
+}
+
+.cm-hunk-proposed {
+  font-family: var(--font-reading);
+  font-size: var(--text-size);
+  line-height: 1.85;
+  color: var(--ink-prose);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.cm-hunk-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.cm-hunk-btn {
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line-bezel);
+  font-family: var(--font-ui);
+  font-size: var(--type-xs);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.cm-hunk-btn-accept {
+  border-color: color-mix(in srgb, var(--signal-ok) 46%, transparent);
+  background: color-mix(in srgb, var(--signal-ok) 15%, var(--bg-elevated));
+  color: var(--signal-ok);
+}
+
+.cm-hunk-btn-accept:hover {
+  background: var(--signal-ok);
+  border-color: var(--signal-ok);
+  color: var(--accent-ink);
+}
+
+.cm-hunk-btn-reject {
+  background: var(--bg-elevated);
+  color: var(--ink-2);
+}
+
+.cm-hunk-btn-reject:hover {
+  border-color: color-mix(in srgb, var(--ink-2) 45%, transparent);
+  color: var(--ink-1);
+  background: var(--surface-subtle);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cm-critique-span,
+  .cm-critique-anchor,
+  .cm-hunk-card,
+  .cm-hunk-btn {
+    transition: none;
+  }
 }
 
 /* ⌘K 原位 AI 指令毛玻璃浮条 */
@@ -44,10 +297,10 @@
   gap: 8px;
   padding: 10px 12px;
   border-radius: var(--radius-lg);
-  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line-bezel));
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--line-bezel));
   background: var(--glass-surface);
-  backdrop-filter: blur(18px);
-  box-shadow: var(--shadow-popover);
+  backdrop-filter: blur(22px) saturate(160%);
+  box-shadow: inset 0 1px 0 var(--line-specular), var(--shadow-popover);
   color: var(--ink-1);
 }
 
@@ -367,12 +620,22 @@
   cursor: pointer;
 }
 
-/* 创作叮嘱快捷胶囊与双槽模型路由 */
+/* 创作叮嘱快捷胶囊与双槽模型路由（单行横向轻滑，防窄分屏多行折行挤压阅读区） */
 .zstudio-taste-row {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  align-items: center;
   gap: 5px;
   margin-top: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.zstudio-taste-row::-webkit-scrollbar {
+  display: none;
+}
+.zstudio-taste-row > button {
+  flex: none;
+  white-space: nowrap;
 }
 
 .zstudio-taste-chip {

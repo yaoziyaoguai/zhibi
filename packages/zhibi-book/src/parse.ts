@@ -4,6 +4,7 @@ import { splitFrontmatter } from "./chapter-format.js";
 import type {
   BookFact,
   BookForeshadow,
+  BookLorebookTrigger,
   BookNarrativeDiagnostic,
   BookPoint,
   BookPovChange,
@@ -212,6 +213,76 @@ type NarrativeFieldResult<T> =
 
 function invalidField(field: string, message: string): NarrativeFieldResult<never> {
   return { ok: false, field, message };
+}
+
+const LOREBOOK_TRIGGER_KEYS = new Set([
+  "keywords",
+  "secondaryKeys",
+  "group",
+  "sticky",
+  "constant",
+  "priority",
+]);
+
+function isNonblankStringArray(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every(isNonblankText);
+}
+
+export function parseBookLorebookTrigger(
+  raw: unknown,
+  options?: { readonly strictKeys?: boolean },
+): NarrativeFieldResult<BookLorebookTrigger> {
+  if (!isPlainObject(raw)) {
+    return invalidField("lorebook", "lorebook 须为对象。");
+  }
+  if (options?.strictKeys && Object.keys(raw).some((key) => !LOREBOOK_TRIGGER_KEYS.has(key))) {
+    return invalidField("lorebook", "lorebook 包含未支持的字段。");
+  }
+  const value: {
+    keywords?: readonly string[];
+    secondaryKeys?: readonly string[];
+    group?: string;
+    sticky?: number;
+    constant?: boolean;
+    priority?: number;
+  } = {};
+  if (raw.keywords !== undefined) {
+    if (!isNonblankStringArray(raw.keywords)) {
+      return invalidField("lorebook.keywords", "lorebook.keywords 须为非空字符串数组。");
+    }
+    value.keywords = [...raw.keywords];
+  }
+  if (raw.secondaryKeys !== undefined) {
+    if (!isNonblankStringArray(raw.secondaryKeys)) {
+      return invalidField("lorebook.secondaryKeys", "lorebook.secondaryKeys 须为非空字符串数组。");
+    }
+    value.secondaryKeys = [...raw.secondaryKeys];
+  }
+  if (raw.group !== undefined) {
+    if (!isNonblankText(raw.group)) {
+      return invalidField("lorebook.group", "lorebook.group 须为非空字符串。");
+    }
+    value.group = raw.group;
+  }
+  if (raw.sticky !== undefined) {
+    if (typeof raw.sticky !== "number" || !Number.isInteger(raw.sticky) || raw.sticky < 0) {
+      return invalidField("lorebook.sticky", "lorebook.sticky 须为非负整数。");
+    }
+    value.sticky = raw.sticky;
+  }
+  if (raw.constant !== undefined) {
+    if (typeof raw.constant !== "boolean") {
+      return invalidField("lorebook.constant", "lorebook.constant 须为布尔值。");
+    }
+    value.constant = raw.constant;
+  }
+  if (raw.priority !== undefined) {
+    if (typeof raw.priority !== "number" || !Number.isFinite(raw.priority)) {
+      return invalidField("lorebook.priority", "lorebook.priority 须为有限数值。");
+    }
+    value.priority = raw.priority;
+  }
+  return { ok: true, value };
 }
 
 export function parseBookFact(raw: unknown, field: string): NarrativeFieldResult<BookFact> {

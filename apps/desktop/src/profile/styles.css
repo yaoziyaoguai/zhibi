@@ -55,7 +55,7 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  padding: 13px 22px;
+  padding: 10px 22px;
   background: var(--bg-rail);
   border-bottom: 1px solid var(--line-hair);
   flex-shrink: 0;
@@ -508,23 +508,23 @@ body {
   background: var(--bg-elevated);
   border: 1px solid var(--line-hair);
   border-radius: var(--radius-lg);
-  padding: 18px 20px 20px;
-  box-shadow: var(--shadow-soft);
+  padding: 12px 16px 10px;
+  box-shadow: inset 0 1px 0 var(--line-specular), var(--shadow-card);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 6px;
 }
 
 #profile-form {
   display: flex;
   flex-direction: column;
-  gap: 11px;
+  gap: 6px;
 }
 
 .field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 .field[hidden] {
@@ -572,9 +572,9 @@ input,
 select {
   width: 100%;
   min-width: 0;
-  min-height: 34px;
-  padding: 6px 10px;
-  font-size: 13.5px;
+  min-height: 30px;
+  padding: 4px 9px;
+  font-size: 13px;
 }
 
 input:hover:not(:disabled):not([readonly]),
@@ -615,8 +615,8 @@ input[readonly] {
 .field-hint,
 .origin {
   margin: 0;
-  font-size: 12px;
-  line-height: 1.45;
+  font-size: 11.5px;
+  line-height: 1.35;
   color: var(--ink-3);
   overflow-wrap: anywhere;
 }
@@ -829,15 +829,15 @@ button:disabled {
 }
 
 .btn-primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-ink);
-  font-weight: 600;
+  background-color: var(--btn-solid);
+  border-color: var(--btn-solid);
+  color: var(--btn-solid-ink);
+  font-weight: 560;
 }
 
 .btn-primary:not(:disabled):hover {
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
+  background-color: var(--btn-solid-hover);
+  border-color: var(--btn-solid-hover);
 }
 
 .btn-secondary {
@@ -887,11 +887,16 @@ button:disabled {
 }
 
 .form-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  background: var(--bg-elevated);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-top: 10px;
+  padding: 10px 0 2px;
+  margin-top: 2px;
   border-top: 1px solid var(--line-hair);
   flex-wrap: wrap;
 }

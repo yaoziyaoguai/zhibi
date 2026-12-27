@@ -1,5 +1,5 @@
 import { connectWorkspacePort, wrapDomMessagePort } from "@zhibi/book/client";
-import type { StudioCommand, StudioPreview, StudioRequest, StudioResponse, StudioRunEvent, StudioTaskInput,
+import type { ChapterSealBundle, StudioCommand, StudioPreview, StudioRequest, StudioResponse, StudioRunEvent, StudioTaskInput,
   StudioTopic, StudioTopicSummary, TopicEdit } from "../shared/studio-contract.js";
 
 export class StudioRpcError extends Error {
@@ -16,6 +16,8 @@ export interface StudioClient {
   editTopic(change: TopicEdit): Promise<StudioTopic>;
   run(topicId: string, task: StudioTaskInput): Promise<{ runId: string }>;
   cancel(runId: string): Promise<{ accepted: boolean }>;
+  sealChapter(input: { readonly chapterId: string; readonly profileId: string }): Promise<ChapterSealBundle>;
+  listChapterSeals(): Promise<readonly ChapterSealBundle[]>;
   onRunEvent(listener: (event: StudioRunEvent) => void): () => void;
   dispose(): void;
 }
@@ -69,6 +71,8 @@ export function connectBookAndStudio(port: MessagePort, mountId: string) {
     editTopic: (params) => request({ method: "editTopic", params }),
     run: (topicId, task) => request({ method: "run", params: { topicId, task } }),
     cancel: (runId) => request({ method: "cancel", params: { runId } }),
+    sealChapter: (params) => request({ method: "sealChapter", params }),
+    listChapterSeals: () => request({ method: "listChapterSeals" }),
     onRunEvent(listener) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
