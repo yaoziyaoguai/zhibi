@@ -439,7 +439,7 @@ export function StudioManuscript({ candidate, materials, warnings, usage, versio
           <button className="btn btn-primary zstudio-adopt" type="button" data-testid="studio-read-adopted"
             disabled={busy} onClick={() => onReadChapter(adoptedChapter)}><InkIcon name="book" />查看正式稿</button> :
           <button className="btn btn-primary zstudio-adopt" type="button" data-testid="studio-adopt" disabled={offChapter !== null || busy}
-            title={adopt.title} onClick={onAdopt}><span className="zstudio-adopt-label">{adopt.label}</span></button>}
+            title={adopt.title} onClick={onAdopt}><span className="zstudio-adopt-label">{busy && offChapter === null ? "正在写入正式稿…" : adopt.label}</span></button>}
       </div>
     </div>
     {overlap && !edit && !compare && adoptedChapter === undefined && candidate.target.kind === "append" && candidate.target.previous &&

@@ -1078,7 +1078,7 @@ export class StudioSession {
     active.abort.signal.throwIfAborted();
     if (revisePrepared.compileResult.kind !== "approved") return null;
     const { response: revResponse, cleanStop: revCleanStop } = await streamSingleRound(reviseInput, revisePrepared);
-    const v2Draft = readDraft(revResponse, { cleanStop: revCleanStop, fallbackTitle: v1.title });
+    const v2Draft = readDraft(revResponse, { cleanStop: revCleanStop, fallbackTitle: v1.title, keep: active.state.task.keep });
     checkLock(active.state.task.keep, v2Draft.body);
     if (v2Draft.body.trim() === v1.text.trim()) return null;
     const target = v1.target;
@@ -1154,7 +1154,7 @@ export class StudioSession {
         }
       }
       if (effectiveTask.intent === "draft" && effectiveTask.target !== null) {
-        const draft = readDraft(response, { cleanStop, fallbackTitle: effectiveTask.target.title });
+        const draft = readDraft(response, { cleanStop, fallbackTitle: effectiveTask.target.title, keep: task.keep });
         if (draft.missingEndMarker) {
           active.state = { ...active.state, warnings: [...(active.state.warnings ?? []), "模型未输出章末标记，请核对结尾是否完整。"] };
         }
@@ -1184,7 +1184,7 @@ export class StudioSession {
         if (task.microPolish && response.trim() === "[[删除选区]]") {
           throw new StudioError("INVALID_MODEL_OUTPUT", "微创润色不允许把原选区替换为纯空白或删除标记。");
         }
-        const replacement = readReplacement(response);
+        const replacement = readReplacement(response, { keep: input.keep });
         const parent = input.targetCandidate;
         const object = prepared.object;
         if (object === null) throw new StudioError("TARGET_REQUIRED", "返修没有对应原文。");

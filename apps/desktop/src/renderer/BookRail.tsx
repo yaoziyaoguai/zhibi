@@ -456,7 +456,7 @@ export function BookRail({
               </div>
 
               {listing.book.foreshadows.length === 0 ? (
-                <div className="empty-volume-note">暂无伏笔线索。圈选正文原句后可点击「埋伏笔」。</div>
+                <div className="empty-volume-note">暂无伏笔线索。圈选正文原句后可点击「埋伏笔」，或点上方「因果排查」查看全书张力与伏笔回响雷达。</div>
               ) : (
                 listing.book.foreshadows.map((line, index) => {
                   const isOpen = openThreadIds.has(line.id);

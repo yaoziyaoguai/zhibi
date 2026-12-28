@@ -359,6 +359,24 @@ function lastPublicOffset(body: string, noteRanges: readonly TextRange[]): numbe
   return pos;
 }
 
+function headSentences(document: BookChapterDocument, limit = 4): QuoteEvidence[] {
+  const noteRanges = privateNoteRanges(document.body);
+  const windowEnd = Math.min(document.body.length, 6_000);
+  const eligible: QuoteEvidence[] = [];
+  for (const range of observationRanges(document.body.slice(0, windowEnd))) {
+    const start = range.fromU16;
+    const end = range.toU16;
+    if (end - start > EXCERPT_CAP) continue;
+    const span = noteSafeExactSpan(document.body, start, end, noteRanges);
+    if (!span || !span.quote.trim() || span.quote.trimStart().startsWith("%%")) continue;
+    const ref = { chapter: document.id, quote: span.quote, prefix: span.prefix, suffix: span.suffix };
+    if (resolveBookQuote(document.body, ref)?.fromU16 !== start) continue;
+    eligible.push({ ref, fileHashHex: document.fileHashHex, range: { fromU16: start, toU16: end } });
+    if (eligible.length >= limit) break;
+  }
+  return eligible;
+}
+
 function collectTailWindow(document: BookChapterDocument, noteRanges: readonly TextRange[], endOffset: number): QuoteEvidence[] {
   const eligible: QuoteEvidence[] = [];
   const tail = Math.max(0, endOffset - 6_000);
@@ -1089,8 +1107,52 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
       }
     }
     if (official !== null && target?.kind === "chapter" && target.cursor !== undefined) {
-      for (const source of tailSentences({ ...official, body: official.body.slice(0, target.cursor) })) quote(source, "context");
+      const prefixDoc = { ...official, body: official.body.slice(0, target.cursor) };
+      const cursorTail = tailSentences(prefixDoc)
+        .filter((item) => resolveBookQuote(official.body, item.ref)?.fromU16 === item.range.fromU16);
+      const officialIndex = rawBook.chapters.findIndex((item) => item.id === official.id);
+      if (officialIndex >= 0) {
+        const povEntity = view.kind === "ready" ? view.pov?.entity : undefined;
+        const cursorScene = {
+          chapters: [...rawBook.chapters.slice(0, officialIndex), prefixDoc],
+          targetIndex: officialIndex + 1,
+          entities: listing.entities,
+          instruction: task.instruction,
+          povEntity,
+          context: cursorTail.map((item) => item.ref.quote).join("\n"),
+          tailStart: target.cursor,
+        };
+        for (const source of collectPriorStateEvidence(cursorScene)) {
+          const aligned = alignEvidence(source);
+          if (aligned.ref.chapter !== official.id || resolveBookQuote(official.body, aligned.ref)?.fromU16 === aligned.range.fromU16) {
+            quote(aligned, "state-evidence");
+          }
+        }
+        for (const source of collectTimelineEvidence(cursorScene)) {
+          const aligned = alignEvidence(source);
+          if (aligned.ref.chapter !== official.id || resolveBookQuote(official.body, aligned.ref)?.fromU16 === aligned.range.fromU16) {
+            quote(aligned, "state-evidence");
+          }
+        }
+      }
+      for (const source of cursorTail) quote(source, "context");
     } else if (official !== null && chapterReviewDiscussion) {
+      for (const source of headSentences(official, 4)) quote(source, "context");
+      const officialIndex = rawBook.chapters.findIndex((item) => item.id === official.id);
+      if (officialIndex >= 0) {
+        const povEntity = view.kind === "ready" ? view.pov?.entity : undefined;
+        for (const source of collectTimelineEvidence({
+          chapters: rawBook.chapters,
+          targetIndex: officialIndex + 1,
+          entities: listing.entities,
+          instruction: task.instruction,
+          povEntity,
+          context: official.body.slice(0, 1500),
+          tailStart: official.body.length,
+        })) {
+          quote(alignEvidence(source), "state-evidence");
+        }
+      }
       for (const source of tailSentences(official, true)) quote(source, "context");
       for (const raw of await relatedMentions(index, listing, rawBook.entities, official, task.instruction, recentSealHistoryTexts)) {
         if (!isRemoved(raw)) quote(alignEvidence(raw), "search");
@@ -1259,7 +1321,10 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
   const compileInput: CompileInput = { snapshot: book, target: position, intent: task.intent,
     system: input.system + lookup + (target?.kind === "append" && previous && task.intent === "draft" ?
       (task.pickup ? "\n第一条【现场原句】是作者指定的接续起点。" : "\n从正式前文最后发生的变化接起。") +
-      "引文可能来自更早章节。角色原声只供参考说话方式，从最新现场写新的行动，勿复抄或重演。严守单向时间线与离场位置：必须从上一章最后定格的时刻与人物所在地点往下推进（除非作者明确要求闪回或回忆），上一章已经度过的钟点、交班或离场动作绝不可在本章开头倒流重演；若跨夜或跳时且读者需要定位，用场景变化自然交代时间。前文已确立的人物姓名、姓氏、票据字样、编号与日期必须逐字沿用，严禁擅自改姓或篡改既有票证文字。沿用叙述者、在场人的身份和物件归属，不要调换说话人或另补一个人顶替原角色。接续前核对物件最后的位置、尚未兑现的约定和期限。改变现状要写出动作，让人物的选择在本章产生具体后果。保留尚无依据揭晓的悬念，区分台词与事实。没有引文支持时可创作新事件，不能说前文已经交代。可慢写或开放结尾。" : "") + specialistInstructions(task) + (task.polish === undefined ? "" : `\n${polish[task.polish]}`),
+      "引文可能来自更早章节。角色原声只供参考说话方式，从最新现场写新的行动，勿复抄或重演。严守单向时间线与离场位置：必须从上一章最后定格的时刻与人物所在地点往下推进（除非作者明确要求闪回或回忆），上一章已经度过的钟点、交班或离场动作绝不可在本章开头倒流重演；若跨夜或跳时且读者需要定位，用场景变化自然交代时间。前文已确立的人物姓名、姓氏、票据字样、编号与日期必须逐字沿用，严禁擅自改姓或篡改既有票证文字。沿用叙述者、在场人的身份和物件归属，不要调换说话人或另补一个人顶替原角色。接续前核对物件最后的位置、尚未兑现的约定和期限。改变现状要写出动作，让人物的选择在本章产生具体后果。保留尚无依据揭晓的悬念，区分台词与事实。没有引文支持时可创作新事件，不能说前文已经交代。可慢写或开放结尾。" : "") +
+      (target?.kind === "chapter" && target.cursor !== undefined && task.intent === "draft" ?
+        "\n本次为章内光标处续写：只输出从光标处往后接续的新增段落，绝不重复光标前已写过的句子或段落；严守本章前文已出现的时间先后与人物状态，钟点只能顺延不可倒退，人物姓名与既定物件保持一致。" : "") +
+      specialistInstructions(task) + (task.polish === undefined ? "" : `\n${polish[task.polish]}`),
     instruction: input.correction ? "以本次列出的作者前提为准，重新讨论变化后的安排。" : task.instruction,
     sources, observations, tools,
     ...(turns === undefined ? {} : { turns }), ...(input.budget === undefined ? {} : { budget: input.budget }),

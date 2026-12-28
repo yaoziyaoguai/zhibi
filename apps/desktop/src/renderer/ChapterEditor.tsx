@@ -91,6 +91,7 @@ export interface InlineAiCommandPayload {
   readonly mode: "selection" | "cursor";
   readonly instruction: string;
   readonly polish?: Polish;
+  readonly autoSubmit?: boolean;
 }
 
 export interface ChapterCritiqueAnchor {
@@ -1612,7 +1613,7 @@ export function ChapterEditor({
               type="text"
               className="input inline-ai-input"
               data-testid="inline-ai-input"
-              placeholder={inlineAi.mode === "selection" ? "想怎么改这段？（Enter 送往 AI 伴写）" : "想让下文怎么走？（Enter 送往 AI 伴写）"}
+              placeholder={inlineAi.mode === "selection" ? "想怎么改这段？（Enter 直接改写）" : "想让下文怎么走？（Enter 直接续写）"}
               value={inlineInstruction}
               onChange={(event) => setInlineInstruction(event.target.value)}
               onKeyDown={(event) => {
@@ -1622,7 +1623,7 @@ export function ChapterEditor({
                 if (!text) return;
                 const mode = inlineAi.mode;
                 setInlineAi(null);
-                onInlineAiCommand?.({ mode, instruction: text });
+                onInlineAiCommand?.({ mode, instruction: text, autoSubmit: true });
               }}
             />
             <button
@@ -1634,7 +1635,7 @@ export function ChapterEditor({
                 if (!text) return;
                 const mode = inlineAi.mode;
                 setInlineAi(null);
-                onInlineAiCommand?.({ mode, instruction: text });
+                onInlineAiCommand?.({ mode, instruction: text, autoSubmit: true });
               }}
             >
               发送

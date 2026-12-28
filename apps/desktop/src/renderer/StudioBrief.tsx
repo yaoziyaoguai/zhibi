@@ -99,7 +99,7 @@ export function VoicePair({ message, brief, busy, history, onPick, onWrite }: {
             {used && <button type="button" className="zstudio-link" data-testid="studio-trial-read" disabled={busy}
               onClick={used.read} title={used.label}>回读{used.label}</button>}
           </div> : <button type="button" className="btn btn-ghost" aria-pressed={active === index} disabled={busy} data-testid="studio-choose-sample"
-            onClick={() => choose(index)}>{active === index && <InkIcon name="check" />}{active === index ? "已选" : "用"}{label}</button>}
+            onClick={() => choose(index)}>{active === index && <InkIcon name="check" />}{active === index ? "已选" : "采用"}{label}</button>}
           <p data-testid="studio-sample">{item.text}</p>
           <details><summary>{history ? "写法区别" : "写法区别 · 选一句保留"}</summary><p>{item.technique}</p>
             {!history && item.text.match(/[^。！？\n]+[。！？]?[”」』]?/gu)?.map((sentence, i) =>
@@ -124,6 +124,7 @@ export function VoicePair({ message, brief, busy, history, onPick, onWrite }: {
           onClick={() => choose()}>两份都不要，只用我的要求</button>
         {active !== undefined && active === requested && brief?.preference === preference && brief.keep === keep &&
           <button type="button" className="btn btn-primary" disabled={busy} data-testid="studio-write-sample" onClick={onWrite}>按所选写法起草</button>}
+        {active === undefined && <small className="zstudio-muted">点上方「采用写法 A / B」，即可按所选写法起草整章</small>}
       </div>
     </>}
   </section>;

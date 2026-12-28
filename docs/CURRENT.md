@@ -60,6 +60,18 @@
 
 **2026-12-25 核对 · 目标 18 本地交付与现代 UI/UX 重构已完成，待作者试用。** 在 `/Users/jinkun.wang/work_space/zhibi` 原工作区继续。先读本节、[当前决定](#当前决定)、[验收标准](#验收标准)和[下一步](#下一步)。需要查某项结论时再看[目标 18 独立审计复核](#目标-18-独立审计复核)。下方旧试用书架、历史任务和旧预算仅供追溯。
 
+**2026-12-27 · 8 场景小白全流程实测后的 9 项体验与取材精修（5 P1 + 4 P2）**　在 `9be79f4` 基线之上，依据 8 场景隔离实窗小白试用定位出的 5 项 P1 与 4 项 P2 问题完成全量修复（全程 `apps/desktop/src/main` 与 `preload` 零改动，本机真实 `shell-config.json` 零改动，未提交/未推送）：
+- **P1 修复（布局、大纲、采纳反馈、快捷发送与中文标点/光标时间线）**：
+  - `studio.css`：修复 `max-height: 720px` 隐藏 `.zstudio-bar-close` 关闭图标的问题（改为 `:not(.zstudio-bar-close) .ink-icon` 并加 `flex-shrink: 0`），将 `[data-tone="warn"]` 预览胶囊改为平静透明底样式避免正常态误像报错黄框；
+  - `studio-output.ts` / `studio-materials.ts` / `StudioDesk.tsx` / `studio.css`：大纲矩阵约束复用 2–3 条固定线名与既有角色姓名、为未封章讨论补入章首 4 句观察句（`headSentences`）与 `collectTimelineEvidence`、生成完成后自动收起下方输入栏（`readingOutline`）并为矩阵表加边框滚槽与单元格限宽；
+  - `StudioManuscript.tsx`：采纳落盘等待态按钮显示「正在写入正式稿…」替代灰态原名；
+  - `ChapterEditor.tsx` / `App.tsx` / `StudioDesk.tsx`：`⌘K` 行内指令条按回车或点发送携带 `autoSubmit: true` 经标准 `preview → evaluateSendReadiness → send` 路径一键发起改写/续写（仍守住拦下项与安全门禁），`+++` 光标续写主按钮改称「光标处续写」；
+  - `studio-output.ts` / `studio-session.ts` / `studio-materials.ts`：在起草/返修/试写提示词要求全角中文标点并增加确定性 `normalizeCjkProsePunctuation`（自动修正紧邻汉字的半角 `,` `:` `"`，严保 `10:40`、`1,000`、URL、`%%` 私密行与必留原句 `keep`）；章内光标续写（`target.cursor`）补入光标前状态账本与时间线锚点并附单向钟点提示。
+- **P2 修复（引导与对比度）**：`StudioBrief.tsx` 试写按钮明确为「采用写法 A / B」并补未选态引导；`StudioDesk.tsx` 打开「整理本章记忆」自动退回分屏（且在 `panel === "seal"` 时不被背景试写/大纲强锁宽屏）使左侧正文可见；`StyleWorkshopModal.tsx` 将「零 Token 消耗」改写为「不消耗 AI 额度」；`styles.css` / `chapter-header.css` 提高 `.chapter-actions` 默认对比度（`opacity: 0.85`、`var(--ink-2)`），`BookRail.tsx` 伏笔空态补明「因果排查」可查看全书张力与伏笔回响雷达。
+- **本轮验证证据（本地与真实服务分开说明）**：
+  - **本地构建与契约回归**：`pnpm typecheck`、`pnpm --filter @zhibi/desktop build`、`repository_check.py --scope m1-a` 全部退出 `0`；5 组核心契约单测 **144/144 全部通过**（`studio-seal-agentic` 16/16 含新增中文标点与光标/大纲取材 2 项测试、`studio-ui-state` 68/68、`studio-workbench` 30/30、`studio-watch` 21/21、`impact-view` 9/9）。
+  - **真实模型隔离实窗复验（同一最终构建，`DeepSeek Flash` / `compatible-1`）**：独立临时 `userData` 与临时书库一次跑通全部 9 项（`0` 条控制台报错、`shellConfigUntouched: true`）：首章 927 字 0 处半角中标点、`⌘K` 回车直发（`autoSubmitted: true`，0 处半角中标点）、`+++` 按钮显示「光标处续写」且钟点由 `上午十点四十` 自然推进至 `快十二点了`（277 字、0 处半角中标点）、大纲矩阵 3 条固定线且下方输入栏自动收起并沿用角色名、试写显示「采用写法 A / B」+ 引导且 0 处半角中标点、试写关闭后点「整理本章记忆」以左右分屏呈现（左正文 `648px` + 右变更单 `327px`）、夜间 `1000×660` 右上角 `×` 图标清晰可见（`14×14`）且预览胶囊透明无黄框、`.chapter-actions` 透明度 `0.85`。
+
 **2026-12-27 · 文档优先去 Agent 化界面重构 + 小白模式真模型实连核验 + 三层全书时间线记忆引擎**　在二轮 AI 原生架构升级之上，结合小白真实试用与在线模型实测完成两阶段打磨（全程 `apps/desktop/src/main` 与 `preload` 零改动，本机真实 `shell-config.json` 零改动，未提交/未推送）：
 - **文档优先去 Agent 化 UI（`paper.css` / `styles.css` / `studio.css` / `companion.css` / `bookshelf.css` / `StudioDesk.tsx` / `ChapterEditor.tsx` / `profile/styles.css`）**：去除霓虹渐变、Bento 框线与 Agent 对话工作台噪点，收敛为 Notion/Craft/Ulysses/Lex 风格纯白/深灰无界文档画布与哑光黑/珍珠白高对比主按钮；顶部 9 键工具条收敛为轻量悬浮胶囊，右侧栏折起冗余风格胶囊与开发态遥测，并将次级操作收进 `···` 菜单；修复 `+++` 续写聚焦、分屏右侧左缘裁切、`1000×660` 发送按钮越界与空行 Hunk Diff 误警示。
 - **三层全书时间线记忆引擎与小白链路提质（`studio-contract.ts` / `chapter-seal.ts` / `studio-store.ts` / `studio-state-index.ts` / `studio-materials.ts` / `studio-output.ts` / `studio-session.ts` / `StudioDesk.tsx`）**：

@@ -627,6 +627,7 @@
   border-radius: 6px;
 }
 .zstudio-bar .btn.zstudio-bar-close {
+  flex-shrink: 0;
   height: 30px;
   padding-inline: 11px;
   margin-left: 4px;
@@ -1212,9 +1213,13 @@
   color: var(--ink-1);
 }
 .zstudio .zstudio-preview-capsule[data-tone="warn"] {
-  background: var(--signal-warn-soft);
-  border-color: color-mix(in srgb, var(--signal-warn) 34%, transparent);
-  color: var(--signal-warn);
+  background: transparent;
+  border-color: transparent;
+  color: var(--ink-2);
+}
+.zstudio .zstudio-preview-capsule[data-tone="warn"]:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--ink-1);
 }
 .zstudio .zstudio-preview-capsule[data-tone="blocked"] {
   background: var(--signal-conflict-soft);
@@ -1246,9 +1251,16 @@
 /* 大纲矩阵、讨论流与方向卡 */
 .zstudio-matrix { display: grid; gap: 14px; margin-top: 18px; }
 .zstudio-matrix > p { color: var(--ink-prose); font: var(--type-lg)/1.8 var(--studio-prose); }
-.zstudio-matrix-scroll { overflow-x: auto; min-width: 0; }
+.zstudio-matrix-scroll {
+  overflow-x: auto;
+  min-width: 0;
+  border: 1px solid var(--line-hair);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  scrollbar-width: thin;
+}
 .zstudio-matrix table { width: 100%; border-collapse: collapse; font-size: var(--type-sm); }
-.zstudio-matrix :is(td, th) { min-width: 10em; vertical-align: top; text-align: left; padding: 9px; border-block: 1px solid var(--line-hair); }
+.zstudio-matrix :is(td, th) { min-width: 10em; max-width: 22em; vertical-align: top; text-align: left; padding: 9px; border-block: 1px solid var(--line-hair); }
 .zstudio-matrix th:first-child { min-width: 5em; }
 .zstudio-matrix tr[data-active="true"] { background: var(--accent-soft); }
 .zstudio-matrix th .zstudio-link { white-space: normal; text-align: left; }
@@ -2027,7 +2039,7 @@
   .zstudio-launcher .btn, .zstudio-launcher .zstudio-link { height: 28px; min-height: 28px; }
   .zstudio-selection-badge { display: none; }
   .zstudio-bar { min-height: 38px; padding-block: 4px; }
-  .zstudio-bar .btn .ink-icon { display: none; }
+  .zstudio-bar .btn:not(.zstudio-bar-close) .ink-icon { display: none; }
   .zstudio-work { padding-bottom: 6px; }
   .zstudio-work[data-new="true"] .zstudio-composer { padding: 9px 13px; gap: 4px; }
   .zstudio-work[data-new="true"] .zstudio-instruction { font-size: var(--type-lg); line-height: 1.7; }

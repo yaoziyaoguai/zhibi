@@ -130,7 +130,7 @@ interface Props {
   readonly factClient: WorkspacePortClient;
   readonly onFactSaved: () => void;
   readonly onQuickCreateChapter?: (volumeId: string, title?: string, currentIdea?: string) => void;
-  readonly launchRequest?: { readonly id: string; readonly source?: StudioSource; readonly instruction?: string; readonly matrix?: boolean; readonly revise?: boolean; readonly inlineMode?: "selection" | "cursor"; readonly polish?: Polish };
+  readonly launchRequest?: { readonly id: string; readonly source?: StudioSource; readonly instruction?: string; readonly matrix?: boolean; readonly revise?: boolean; readonly inlineMode?: "selection" | "cursor"; readonly polish?: Polish; readonly autoSubmit?: boolean };
   readonly onCritiqueAnchorsChange?: (anchors: readonly ChapterCritiqueAnchor[]) => void;
   readonly focusOpinionRequest?: { readonly id: string; readonly opinionId: string };
   readonly onboardingEntry?: OnboardingEntry;
@@ -967,7 +967,8 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   const showTryExample = canShowStarterExample && instruction.trim() === "";
   const showClearExample = canShowStarterExample && starterExampleApplied && isStarterExampleText(instruction);
   const readingTrials = view === "discussion" && reply?.samples !== undefined;
-  const reading = !isNew && (readingTrials || view === "reading" && candidate !== null) && taskFocus === null && stream === undefined;
+  const readingOutline = view === "discussion" && reply?.outline !== undefined && !matrix;
+  const reading = !isNew && (readingTrials || readingOutline || view === "reading" && candidate !== null) && taskFocus === null && stream === undefined;
   const brief = topic && !continuing ? currentBrief(topic, destination, currentDecisions) : undefined;
 
   const onSourceChapter = companion !== null && chapter !== undefined && companion.snapshot.chapterId === chapterId;
@@ -976,9 +977,9 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     hasChapter: chapter !== undefined && (companion === null || onSourceChapter),
     onSourceChapter,
     wide,
-    matrix,
+    matrix: matrix && panel !== "seal",
     editing: edit !== null,
-    comparing: compare !== null || readingTrials,
+    comparing: panel !== "seal" && (compare !== null || readingTrials),
     factOpen: fact !== null,
     view,
     hasCandidate: candidate !== null,
@@ -1512,15 +1513,72 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       setPanel(null);
       setMatrix(false);
       setContinuing(false);
+      setWide(false);
       setExpanded(true);
       setView("reading");
       onShow();
+      const shouldAutoSubmit = Boolean(launchRequest.autoSubmit && launchRequest.instruction?.trim() && selectedProfile !== undefined);
       if (launchRequest.inlineMode === "selection" && chapter !== undefined) {
         work(async () => {
           const target = await captureSelection();
-          changeTask({ intent: "revise", target });
+          const focus: TaskFocus = { intent: "revise", target };
+          changeTask(focus);
           if (launchRequest.polish) setPolish(launchRequest.polish);
           if (launchRequest.instruction) setInstruction(launchRequest.instruction);
+          if (shouldAutoSubmit && selectedProfile !== undefined) {
+            const currentTopic = topicRef.current;
+            const task = assembleStudioTask({
+              topic: currentTopic,
+              intent: "revise",
+              instruction: launchRequest.instruction!.trim(),
+              target,
+              profileId: selectedProfile.id,
+              profileVersion: selectedVersion,
+              audition: false,
+              continuing: false,
+              allowDraft: false,
+              weaveForeshadowIds,
+              matrix: false,
+              restricted,
+              polish: launchRequest.polish,
+              useCurrent: false,
+              changedDirection: false,
+              decisions: currentTopic === null ? [] : taskDecisions(currentTopic, target),
+              taskFocus: focus,
+              reply,
+              optionReply,
+              canUseLenses,
+              lensChoice,
+              sources,
+              scene: sceneChoice(),
+              omitted: [],
+            });
+            const data = await client.preview(currentTopic?.id ?? null, task);
+            const readiness = evaluateSendReadiness({
+              showOnly: false,
+              firstGuideActive,
+              topicId: currentTopic?.id ?? null,
+              freshTask: task,
+              freshPreview: data,
+              activeOmitted: [],
+              summary: null,
+            });
+            if (readiness.kind === "review") {
+              showPreview({
+                topicId: currentTopic?.id ?? null,
+                task,
+                data,
+                omitted: [],
+                removed: [],
+                checkedKeys: computeCheckedMaterialKeys(data.materials, []),
+                syncLivePreview: false,
+              });
+              setPanel("materials");
+              return;
+            }
+            await send(task, data, readiness.omitted, readiness.checkedKeys);
+            return;
+          }
           requestAnimationFrame(() => focusInput());
         });
       } else {
@@ -1528,7 +1586,65 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         setEntrance("draft");
         setScope(chapter !== undefined ? "cursor" : "append");
         if (launchRequest.instruction) setInstruction(launchRequest.instruction);
-        requestAnimationFrame(() => focusInput());
+        if (shouldAutoSubmit && selectedProfile !== undefined && chapter !== undefined) {
+          work(async () => {
+            const target = await captureTarget("cursor", volumeId, title);
+            const currentTopic = topicRef.current;
+            const task = assembleStudioTask({
+              topic: currentTopic,
+              intent: "draft",
+              instruction: launchRequest.instruction!.trim(),
+              target,
+              profileId: selectedProfile.id,
+              profileVersion: selectedVersion,
+              audition: false,
+              continuing: false,
+              allowDraft: false,
+              weaveForeshadowIds,
+              deepMode: deepMode ? true : undefined,
+              matrix: false,
+              restricted,
+              polish: undefined,
+              useCurrent: false,
+              changedDirection: false,
+              decisions: currentTopic === null ? [] : taskDecisions(currentTopic, target),
+              taskFocus: null,
+              reply,
+              optionReply,
+              canUseLenses,
+              lensChoice,
+              sources,
+              scene: sceneChoice(),
+              omitted: [],
+            });
+            const data = await client.preview(currentTopic?.id ?? null, task);
+            const readiness = evaluateSendReadiness({
+              showOnly: false,
+              firstGuideActive,
+              topicId: currentTopic?.id ?? null,
+              freshTask: task,
+              freshPreview: data,
+              activeOmitted: [],
+              summary: null,
+            });
+            if (readiness.kind === "review") {
+              showPreview({
+                topicId: currentTopic?.id ?? null,
+                task,
+                data,
+                omitted: [],
+                removed: [],
+                checkedKeys: computeCheckedMaterialKeys(data.materials, []),
+                syncLivePreview: false,
+              });
+              setPanel("materials");
+              return;
+            }
+            await send(task, data, readiness.omitted, readiness.checkedKeys);
+          });
+        } else {
+          requestAnimationFrame(() => focusInput());
+        }
       }
       return;
     }
@@ -1676,7 +1792,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
           setPanel("opinions");
         } else {
           setView("discussion");
-          if (result.task.audition) setExpanded(false);
+          if (result.task.audition || result.task.matrix) setExpanded(false);
           setReference(activeReference(fresh));
         }
       }).catch(report).finally(() => {
@@ -2479,6 +2595,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     setSealBusy(true);
     setSealError(null);
     if (openPanelAfter) {
+      setWide(false);
       onShow();
       setPanel("seal");
     }
@@ -3343,9 +3460,11 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
               ? "开始精修"
               : intent === "review"
                 ? "开始审稿"
-                : continuing
-                  ? "续写下一章"
-                  : "开始起草";
+                : intent === "draft" && scope === "cursor"
+                  ? "光标处续写"
+                  : continuing
+                    ? "续写下一章"
+                    : "开始起草";
   const submitShowsArrow = !selectedProfile || Boolean(activeSummary?.data.blocked) || activeEmptyContinuation;
   const composer = <form className="zstudio-composer" data-testid="studio-composer" onChangeCapture={invalidate}
     onSubmit={(event) => { event.preventDefault(); if (!busy && !stream && !edit) submit(false); }}>
@@ -3886,7 +4005,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
                 setExpanded(!expanded);
                 if (!expanded) focusInput();
               }}><InkIcon name={expanded ? "down" : "edit"} size={14} /> {expanded ? "收起指令" : "写指令"}</button>
-              {!expanded && <small>{readingTrials ? "选好写法或填写反馈，再起草整章" : "选中原文或点「返修选区」定位"}</small>}
+              {!expanded && <small>{readingTrials ? "选好写法或填写反馈，再起草整章" : readingOutline ? "点选上方章名可调整安排，或展开写指令继续改卷纲" : "选中原文或点「返修选区」定位"}</small>}
             </div>}
             {(!stream || view !== "stream") && (!reading || expanded) && !(companionSide && candidate && view === "reading") && composer}
           </>}

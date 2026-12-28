@@ -231,7 +231,7 @@ export function App() {
     setSplitStudio(false);
   }, []);
   const [showStudioChapters, setShowStudioChapters] = useState(false);
-  const [launchRequest, setLaunchRequest] = useState<{ id: string; source?: Source; instruction?: string; matrix?: boolean; revise?: boolean; inlineMode?: "selection" | "cursor"; polish?: "dialogue" | "senses" | "plain" | "style" }>();
+  const [launchRequest, setLaunchRequest] = useState<{ id: string; source?: Source; instruction?: string; matrix?: boolean; revise?: boolean; inlineMode?: "selection" | "cursor"; polish?: "dialogue" | "senses" | "plain" | "style"; autoSubmit?: boolean }>();
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [styleWorkshopOpen, setStyleWorkshopOpen] = useState(false);
@@ -2031,6 +2031,7 @@ export function App() {
                     instruction: cmd.instruction,
                     inlineMode: cmd.mode,
                     polish: cmd.polish,
+                    autoSubmit: cmd.autoSubmit,
                   });
                   setStudioOpen(true);
                 }}

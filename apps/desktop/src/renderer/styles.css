@@ -1144,7 +1144,7 @@ button {
   flex-shrink: 0;
   padding-top: 2px;
   gap: 6px;
-  opacity: 0.6;
+  opacity: 0.85;
   transition: opacity 150ms ease;
 }
 
@@ -1158,7 +1158,7 @@ button {
   min-height: 28px;
   padding: 0 9px;
   font-size: var(--type-xs);
-  color: var(--ink-3);
+  color: var(--ink-2);
   background: transparent;
   border: 1px solid transparent;
 }

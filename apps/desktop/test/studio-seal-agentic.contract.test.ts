@@ -17,7 +17,7 @@ import type {
 } from "../src/shared/studio-contract.js";
 import { projectPremise } from "../src/utility/creative-methods.js";
 import { sceneFilter } from "../src/utility/studio-brief.js";
-import { draftDelta, readDiscussion, readDraft, taskInstructions } from "../src/utility/studio-output.js";
+import { draftDelta, normalizeCjkProsePunctuation, readDiscussion, readDraft, readReplacement, taskInstructions } from "../src/utility/studio-output.js";
 import { collectTimelineEvidence } from "../src/utility/studio-state-index.js";
 import { serveBookAndStudio } from "../src/utility/studio-port.js";
 import { StudioSession } from "../src/utility/studio-session.js";
@@ -797,5 +797,96 @@ describe("全书三层时间线记忆与反套路 sceneSources 容错", () => {
     expect(ledger!.text).not.toContain("真正纵火者是老站长");
     const c8Summary = preview.materials.find((m) => m.label === "封章滚动摘要" && m.text.includes("《第8章》"));
     expect(c8Summary?.text).toContain("章末定格：第8天清晨停在站台外。");
+  });
+
+  it("normalizeCjkProsePunctuation 修正中文半角标点，同时保留时钟、千分位、%% 批注与必留原句", () => {
+    const raw = [
+      '陈默压低声音说: "上午10:40前,把1,000份账单存进U盘,别让周经理发现。"',
+      "%% 内部备注: keep, ascii \"quote\" untouchable",
+      "参考链接 https://example.com/a,b:1",
+    ].join("\n");
+    expect(normalizeCjkProsePunctuation(raw)).toBe([
+      "陈默压低声音说：“上午10:40前，把1,000份账单存进U盘，别让周经理发现。”",
+      "%% 内部备注: keep, ascii \"quote\" untouchable",
+      "参考链接 https://example.com/a,b:1",
+    ].join("\n"));
+
+    // 必留原句含半角标点时逐字保留
+    const keep = '她说: "别动,等我。"';
+    expect(normalizeCjkProsePunctuation(`窗外下雨,${keep}他点点头,关上门。`, keep))
+      .toBe(`窗外下雨，${keep}他点点头，关上门。`);
+
+    // 串联验证 readDraft / readReplacement / audition
+    const draft = readDraft('{"kind":"chapter","title":"测试章"}\n陈默说: "走吧,十点四十见。"\n[[章末]]');
+    expect(draft.body).toBe("陈默说：“走吧，十点四十见。”");
+    expect(readReplacement('她冷笑一声: "门在那边,慢走。"')).toBe("她冷笑一声：“门在那边，慢走。”");
+    const longA = '林川看着杯底的茶渣,轻轻敲了敲桌面,说: "你以为签了字就能脱身?"'.repeat(3);
+    const longB = '玻璃门外雨点打在廊檐上,周岚没有抬头,只是把文件夹推了过去: "现在还来得及。"'.repeat(3);
+    const audition = readDiscussion(JSON.stringify({
+      samples: [
+        { text: longA, technique: "动作聚焦" },
+        { text: longB, technique: "环境反衬" },
+      ],
+    }), [], false, true);
+    expect(audition.samples![0]!.text).toContain("茶渣，轻轻敲了敲桌面，说：“你以为签了字就能脱身?”");
+    expect(audition.samples![1]!.text).toContain("推了过去：“现在还来得及。”");
+  });
+
+  it("章内光标续写（target.cursor）带入前段钟点链，且未封章大纲讨论带入章首主角原句", async () => {
+    const filler = Array.from({ length: 18 }, (_, i) => `走廊里第${i + 1}盏日光灯忽明忽暗，地毯边角卷起一截灰印。`).join("\n");
+    const longBody = [
+      "上午十点四十，林川把银色U盘塞进袖口，推开三楼茶水间的门。",
+      "周岚正在水池边冲洗瓷杯，抬眼看了他一下。",
+      filler,
+      "电梯门合上之前，他听见楼梯间传来急促的脚步声。",
+    ].join("\n");
+    const fixture = createFixture({
+      chapters: [{ id: "c1", title: "离职前夜", order: 1, body: longBody }],
+    });
+    const doc = fixture.repo.read({ id: "c1" });
+    if (doc.kind !== "chapter") throw new Error("missing c1");
+
+    // 1. 光标在章尾时，虽然中段有 18 句填充，仍能通过 state-evidence 带入章首「上午十点四十」钟点锚点
+    const cursorPreview = await fixture.session.preview(fixture.topic.id, {
+      expectedRevision: fixture.topic.revision,
+      intent: "draft",
+      instruction: "从光标处顺接写一段。",
+      target: {
+        kind: "chapter",
+        chapterId: "c1",
+        title: doc.title,
+        fileHashHex: doc.fileHashHex,
+        checkoutToken: doc.checkoutToken,
+        editSessionId: "ed1",
+        editSeq: 1,
+        span: null,
+        cursor: doc.body.length,
+      },
+      profileId: "p1",
+      decisions: [],
+    });
+    expect(cursorPreview.materials.some((m) => m.text.includes("上午十点四十"))).toBe(true);
+
+    // 2. 未封章时打开大纲矩阵（matrix: true）讨论整章，章首主角原句与钟点同样进入预览材料
+    const matrixPreview = await fixture.session.preview(fixture.topic.id, {
+      expectedRevision: fixture.topic.revision,
+      intent: "discuss",
+      matrix: true,
+      instruction: "按当前正文编排三章卷纲。",
+      target: {
+        kind: "chapter",
+        chapterId: "c1",
+        title: doc.title,
+        fileHashHex: doc.fileHashHex,
+        checkoutToken: doc.checkoutToken,
+        editSessionId: "ed1",
+        editSeq: 1,
+        span: null,
+      },
+      profileId: "p1",
+      decisions: [],
+    });
+    expect(matrixPreview.materials.some((m) => m.text.includes("林川") && m.text.includes("银色U盘"))).toBe(true);
+    expect(taskInstructions("discuss", false, undefined, true)).toContain("二至三条固定线名");
   });
 });

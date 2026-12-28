@@ -159,7 +159,7 @@ export function StyleWorkshopModal({ listing, client, activeChapterId, onSaved, 
         <header className="style-modal-head">
           <div>
             <h2 id="style-workshop-title">个人文风工坊</h2>
-            <p>从你的样章一键提炼句式节奏与忌用套话，全本地分析、零 Token 消耗，无需手写配置。</p>
+            <p>从你的样章一键提炼句式节奏与忌用套话，全本地分析、不消耗 AI 额度，无需手写配置。</p>
           </div>
           <button type="button" className="btn btn-ghost" disabled={saving} onClick={onClose}>
             关闭
