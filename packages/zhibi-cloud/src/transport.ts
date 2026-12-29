@@ -68,8 +68,8 @@ export function resolveEndpoint(profile: BoundProfile): ProviderEndpoint | null 
     }
   }
   const canonical = `${base.origin}${path}`;
-  // GPT 6.2 Sol 的函数调用走 Responses。兼容网关沿用 Chat Completions。
-  if (kind === "openai" && profile.model === "gpt-6.2-sol") {
+  // OpenAI GPT-6 Sol/Astra 与 5.6 Sol 走 Responses API；其余模型与兼容网关沿用 Chat Completions。
+  if (kind === "openai" && /^gpt-(?:5\.6-sol|6(?:\.\d+)?-(?:sol|astra))$/iu.test(profile.model)) {
     return { baseUrl: canonical, url: new URL(`${canonical}/responses`), api: "openai-responses" };
   }
   if (kind === "anthropic") return { baseUrl: canonical, url: new URL(`${canonical}/v1/messages?beta=true`), api: "anthropic-messages" };
