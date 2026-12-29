@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { lookup } from "node:dns";
 import { Agent, request as httpsRequest } from "node:https";
 import { BlockList, isIP, type LookupFunction } from "node:net";
@@ -79,10 +80,40 @@ export function resolveEndpoint(profile: BoundProfile): ProviderEndpoint | null 
 const DIRECT_AGENT = new Agent({ keepAlive: false });
 const SSE_CONTENT_TYPE = "text/event-stream";
 let openAiAgent: Agent | undefined;
+let cachedMacLoopbackProxy: string | null | undefined;
+
+/** macOS 下未显式传入 ZHIBI_OPENAI_PROXY 时，仅自动读取系统代理中的本机回环地址（127.0.0.1 / localhost / ::1），严禁转发至外部代理。 */
+function detectMacSystemLoopbackProxy(): string | undefined {
+  if (cachedMacLoopbackProxy !== undefined) return cachedMacLoopbackProxy ?? undefined;
+  cachedMacLoopbackProxy = null;
+  if (process.platform !== "darwin" || process.env.VITEST) return undefined;
+  try {
+    const out = execFileSync("/usr/sbin/scutil", ["--proxy"], { encoding: "utf8", timeout: 800 });
+    if (!/HTTPSEnable\s*:\s*1/u.test(out)) return undefined;
+    const host = /HTTPSProxy\s*:\s*(\S+)/u.exec(out)?.[1]?.trim().toLowerCase();
+    const portStr = /HTTPSPort\s*:\s*(\d+)/u.exec(out)?.[1];
+    const port = portStr ? Number(portStr) : NaN;
+    if (
+      host &&
+      (host === "127.0.0.1" || host === "localhost" || host === "::1") &&
+      Number.isInteger(port) &&
+      port >= 1 &&
+      port <= 65535
+    ) {
+      const normalizedHost = host === "::1" ? "[::1]" : host;
+      cachedMacLoopbackProxy = `http://${normalizedHost}:${port}`;
+      return cachedMacLoopbackProxy;
+    }
+  } catch {
+    // 忽略无系统代理或权限受限环境，回退直连
+  }
+  return undefined;
+}
 
 function agentFor(url: URL): Agent {
-  const proxy = process.env.ZHIBI_OPENAI_PROXY;
-  if (url.origin !== "https://api.openai.com" || proxy === undefined) return DIRECT_AGENT;
+  if (url.origin !== "https://api.openai.com") return DIRECT_AGENT;
+  const proxy = process.env.ZHIBI_OPENAI_PROXY ?? detectMacSystemLoopbackProxy();
+  if (proxy === undefined) return DIRECT_AGENT;
   const [major, minor] = process.versions.node.split(".");
   const version = Number(major);
   const minorVersion = Number(minor);
