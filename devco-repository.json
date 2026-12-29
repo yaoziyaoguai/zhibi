@@ -5,6 +5,7 @@
     "apps/": "Electron 桌面工作台壳层与 React/CM6 界面 (@zhibi/desktop)",
     "docs/": "当前状态记录、架构宪章与归档交互原型",
     "README.md": "安装、启动与验证说明",
+    "LICENSE": "项目源码许可协议（Apache-2.0 with Commons Clause）",
     "AGENTS.md": "项目协作约束与当前记录入口",
     "devco-repository.json": "仓库增量维护与归属规则",
     ".gitignore": "本地生成物与运行库忽略规则",
