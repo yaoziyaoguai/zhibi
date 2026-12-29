@@ -4,7 +4,7 @@ import { resolveBookQuote, type BookChapterDocument, type BookEntityDocument, ty
 import { comparePositions, compile, isObservableAction, observationRanges, privateFragmentCheck, privateNoteRanges, resolvePoint, resolveQuote, selectLorebookEntities, selectionBoundaries, stripPrivateNoteLines, viewAt, type CompileResult, type LorebookCandidateEntry, type NarrativeDiagnostic,
   type CompileInput, type NarrativeQuoteSource, type NarrativeSnapshot, type NarrativeSource, type NarrativeTarget, type NarrativeToolTurn,
   type QuoteEvidence, type SceneObservation, type TaskObject, type TextRange } from "@zhibi/narrative";
-import { exactSpan, locateSpan, sameCandidate, type AppendTarget, type AuthorPremise, type BriefRevision, type ChapterSealBundle, type StudioCandidate, type StudioDecision,
+import { exactSpan, locateSpan, sameCandidate, type AppendTarget, type AuthorPremise, type BriefRevision, type ChapterSealBundle, type StoryDirectorBlueprint, type StudioCandidate, type StudioDecision,
   type OpenThreadItem, type Polish, type StudioMaterial, type StudioMessage, type StudioOpinion, type StudioPreview, type StudioTaskInput } from "../shared/studio-contract.js";
 import { StudioError } from "./studio-input.js";
 import { normalizedClue, noteSafeExactSpan } from "./studio-output.js";
@@ -17,6 +17,7 @@ import { collectCharacterVoiceAnchors } from "./studio-voice.js";
 import { buildStyleRhythmGuidance, resolveEffectiveStyleId } from "./studio-style-evidence.js";
 
 const polish: Record<Polish, string> = {
+  vivid: "化平为奇：把抽象情绪标签和笼统过程流水账，改写为视点人物当场可感知的器物交互、肢体微动作、呼吸停顿与潜台词短句交锋；禁止堆砌「眼中闪过一丝/倒吸一口凉气/嘴角勾起一抹/空气仿佛凝固」等空洞套话，严守原意、数字、胜负关系与当前视角所知边界，不增添无依据的剧情事实。",
   dialogue: "对白精修：保留说话人的目的、言外之意和已知范围，改变措辞和停顿，使各人声音可辨。",
   senses: "五感扩写：从视点人物可感知的细节中取舍，写进动作，不机械罗列感官，不增添剧情事实。",
   plain: "去套话：删去重复总结和惯用比喻，用具体动作承载语气，保留原意。",
@@ -565,6 +566,7 @@ export interface GroundingInput {
   readonly finalRound?: boolean;
   readonly strict: boolean;
   readonly chapterSeals?: readonly ChapterSealBundle[];
+  readonly blueprint?: StoryDirectorBlueprint | null;
 }
 
 export interface Grounded {
@@ -704,7 +706,7 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
     }
     const chapter = chapterById.get(thread.plantedAt.chapter);
     const plant = chapter && !blind ? plantEvidence(chapter, thread.plantedAt, start.offsetU16) : null;
-    return [{ thread, plant }];
+    return [{ thread, plant, start }];
   }) : [];
   const openThreads = task.continuation ? pending.map(({ thread }) => thread.note) : [];
   const limited = view.kind === "ready" && view.pov !== null && view.pov.mode !== "omniscient";
@@ -896,6 +898,16 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
     for (const { id, evidence } of plants) {
       if (task.weaveForeshadowIds?.includes(id) && publicPlants.has(id)) quote(evidence, "state-evidence", true);
     }
+    if (task.craftMode === "plot_reversal" || task.craftMode === "proactive_next") {
+      const recentPublicPlants = pending
+        .filter((item): item is typeof item & { readonly plant: QuoteEvidence } =>
+          item.plant !== null && publicPlants.has(item.thread.id))
+        .sort((a, b) => comparePositions(b.start, a.start))
+        .slice(0, 4);
+      for (const { plant } of recentPublicPlants) {
+        quote(plant, "state-evidence", false);
+      }
+    }
     if (previous !== null) {
       const anchorChapter = tailChapter ?? previous;
       const targetIndex = flashbackTargetIndex ?? rawBook.chapters.findIndex((chapter) => chapter.id === previous.id) + 1;
@@ -1004,9 +1016,7 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
         for (const [vpIdx, vp] of seal.voiceprints.entries()) {
           const speaker = vp.speaker.trim();
           if (!speaker) continue;
-          const isRelevant = activeCharacterTerms.size > 0
-            ? activeCharacterTerms.has(speaker)
-            : task.instruction.includes(speaker) || sceneContext.includes(speaker);
+          const isRelevant = activeCharacterTerms.has(speaker) || task.instruction.includes(speaker) || sceneContext.includes(speaker);
           if (!isRelevant) continue;
           const used = speakerQuoteCount.get(speaker) ?? 0;
           if (used >= 2) continue;
@@ -1141,14 +1151,23 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
       const officialIndex = rawBook.chapters.findIndex((item) => item.id === official.id);
       if (officialIndex >= 0) {
         const povEntity = view.kind === "ready" ? view.pov?.entity : undefined;
-        for (const source of collectTimelineEvidence({
+        const reviewScene = {
           chapters: rawBook.chapters,
           targetIndex: officialIndex + 1,
           entities: listing.entities,
           instruction: task.instruction,
           povEntity,
-          context: official.body.slice(0, 1500),
+          context: stripPrivateNoteLines(official.body).slice(-3000),
           tailStart: official.body.length,
+        };
+        if (task.craftMode === "plot_reversal" || task.craftMode === "proactive_next") {
+          for (const source of collectPriorStateEvidence(reviewScene)) {
+            quote(alignEvidence(source), "state-evidence");
+          }
+        }
+        for (const source of collectTimelineEvidence({
+          ...reviewScene,
+          context: official.body.slice(0, 1500),
         })) {
           quote(alignEvidence(source), "state-evidence");
         }
@@ -1190,6 +1209,31 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
     }
     if (keep && task.intent === "draft") {
       sources.push({ id: "keep", role: "decision", required: true, text: `必留原句（逐字）：${keep}` });
+    }
+    if (input.blueprint != null && !restricted && (task.intent === "draft" || task.intent === "discuss") && !removed.has("director-blueprint")) {
+      const bp = input.blueprint;
+      const chapterIndex = target?.kind === "chapter" ? listing.chapters.findIndex((c) => c.id === target.chapterId) : -1;
+      const matchedPlan = target?.kind === "chapter"
+        ? (bp.plannedChapters.find((c) => c.chapterId === target.chapterId)
+          ?? (chapterIndex >= 0 ? bp.plannedChapters.find((c) => c.order === chapterIndex + 1) : undefined))
+        : target?.kind === "append"
+          ? bp.plannedChapters.find((c) => c.order === listing.chapters.length + 1)
+          : (bp.plannedChapters.find((c) => c.status === "planned") ?? bp.plannedChapters[0]);
+      const anchorLines: string[] = [
+        `【本书网文总导演章纲锚点】`,
+        `书名：《${bp.suggestedTitle}》｜核心卖点：${bp.coreSellingPoint}${bp.goldenFinger ? `｜金手指/杠杆：${bp.goldenFinger}` : ""}`,
+      ];
+      if (matchedPlan !== undefined) {
+        anchorLines.push(`当前章规划：第${matchedPlan.order}章《${matchedPlan.title}》（${matchedPlan.phaseLabel}）`);
+        anchorLines.push(`核心爽点：${matchedPlan.corePayoff}｜章末钩子：${matchedPlan.endingHook}`);
+        const beatsBrief = matchedPlan.beats.map((b) => `${b.phase}·${b.title}（${b.actionSummary}）`).join(" → ");
+        if (beatsBrief) anchorLines.push(`四幕节拍：${beatsBrief}`);
+      }
+      const anchorText = anchorLines.join("\n");
+      const isPrivateAnchor = privateFragmentCheck(book.privateNotes, publicTerms);
+      if (!isPrivateAnchor(anchorText) && current(anchorText)) {
+        sources.push({ id: "director-blueprint", role: "history", priority: 18, required: false, text: anchorText });
+      }
     }
   }
 
@@ -1356,7 +1400,7 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
     }
     const title = ref === null ? null : listing.chapters.find((entry) => entry.id === ref.chapter)?.title;
     const removable = !item.id.startsWith("sample:") && (item.id.startsWith("seal-summary:") || item.id.startsWith("seal-voice:") ||
-      item.id === "seal-timeline-ledger" ||
+      item.id === "seal-timeline-ledger" || item.id === "director-blueprint" ||
       item.role === "context" || item.role === "search" || item.role === "style-example" ||
       item.role === "voice-example" || item.role === "state-evidence" || item.role === "tool-result" ||
       item.role === "fact" || item.role === "style" || item.role === "premise");
@@ -1366,6 +1410,7 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
     materials.push({ key, ...(handoff && { handoff }), label: item.label !== undefined ? item.label : item.id.startsWith("author:") ? "作者前提" :
       item.id === "keep" ? "必留原句" : item.id.startsWith("brief:") ? "本章约定" : item.id.startsWith("sample:") ? "所选写法" :
       item.id === "seal-timeline-ledger" ? "全书时间线账本" :
+      item.id === "director-blueprint" ? "本书网文总导演章纲锚点" :
       item.id.startsWith("seal-summary:") ? "封章滚动摘要" : item.id.startsWith("seal-voice:") ? "封章角色声纹" :
       item.id === "signal-minimum" ? "传播时间下限 · 按条件推算" : title !== null && title !== undefined ?
         `《${title}》${item.role === "voice-example" ? "角色原声" : item.role === "state-evidence" ? "前文状态" : "原文"}` :

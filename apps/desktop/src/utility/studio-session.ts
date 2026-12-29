@@ -6,10 +6,21 @@ import { preservesPrivateNoteLines } from "./studio-adoption.js";
 import { adoptedNarration, amendPremises, currentPremises, extendLine, premiseLine } from "./studio-premises.js";
 import { arrangeScenes, briefFor, checkLock, sampleFor } from "./studio-brief.js";
 import { limitedInstruction } from "./creative-methods.js";
-import { currentBrief, locateSpan, quotedLine, sameCandidate, sameChapter, sameKeepLine, type AuthorPremise, type BlindGuessAlert, type CandidateRef, type ChapterSealBundle, type DecisionRef, type DirectionOption, type ExactSpan, type RunOutcome,
-  type StudioCandidate, type StudioDecision, type StudioMessage, type StudioOpinion, type StudioRun, type StudioRunEvent,
-  type StudioRunNotice, type StudioTaskInput, type StudioTopic, type StudioTopicSummary, type StudioUsage, type TopicEdit, type WritingTarget } from "../shared/studio-contract.js";
+import { currentBrief, locateSpan, quotedLine, sameCandidate, sameChapter, sameKeepLine, type AuthorPremise, type BlindGuessAlert, type CandidateRef, type ChapterAuthorNote, type ChapterBeatPlan, type ChapterSealBundle, type DecisionRef, type DirectionOption, type DirectorDraftProgress, type DirectorDraftResult, type DirectorRefineMode, type ExactSpan, type HitNovelDna, type RunOutcome,
+  type StoryDirectorBlueprint, type StudioCandidate, type StudioDecision, type StudioMessage, type StudioOpinion, type StudioRun, type StudioRunEvent,
+  type StudioRunNotice, type StudioTaskInput, type StudioTopic, type StudioTopicSummary, type StudioUsage, type TopicEdit, type WebNovelChannel, type WritingTarget } from "../shared/studio-contract.js";
 import { runChapterSeal } from "./chapter-seal.js";
+import {
+  bootstrapBlueprintFromManuscript as runBootstrapBlueprintFromManuscript,
+  cascadeUpdatePlannedBeats as runCascadeUpdatePlannedBeats,
+  deconstructHitSample as runDeconstructHitSample,
+  draftChapterByBeats as runDraftChapterByBeats,
+  generateChapterAuthorNote as runGenerateChapterAuthorNote,
+  generateStoryBlueprint as runGenerateStoryBlueprint,
+  refineDirectorDraft as runRefineDirectorDraft,
+  regenerateChapterBeats as runRegenerateChapterBeats,
+  regenerateTitleCandidates as runRegenerateTitleCandidates,
+} from "./webnovel-director.js";
 import { MAX_STUDIO_TEXT, StudioError } from "./studio-input.js";
 import { verifyReplacementSafety } from "../shared/prose-quality.js";
 import { suggestLenses, type CreativeLens } from "../shared/creative-lenses.js";
@@ -262,6 +273,7 @@ export class StudioSession {
   private readonly active = new Map<string, ActiveRun>();
   private readonly terminalOverrides = new Map<string, StudioRun>();
   private readonly raceSnapshots = new Map<string, string>();
+  private readonly directorAbort = new AbortController();
   private closed = false;
 
   constructor(readonly repo: BookRepository, private readonly index: BookIndex, bookId: string, root: string,
@@ -534,7 +546,8 @@ export class StudioSession {
     if (task.intent === "revise" && targetCandidate) {
       for (const lock of new Set([previousLock, keep])) checkLock(lock, targetCandidate.text, task.span);
     }
-    const allowDraft = task.allowDraft === true && task.target !== null && optionMessage !== null && optionMessage.options.length > 0;
+    const allowDraft = task.allowDraft === true && task.unstuck !== true && task.craftMode === undefined &&
+      task.target !== null && optionMessage !== null && optionMessage.options.length > 0;
     const framing = parents.length === 2 ? "\n只按【候选 A】、【候选 B】的面板标记取材，正式基稿不是候选。按作者要求合写为一份连续章稿。" : "";
     const restricted = task.restricted || original?.task.restricted || context?.restricted || planning.some((reply) => reply.restricted) ||
       parents.some((parent) => topic?.runs.find((run) => run.id === parent.runId)?.task.restricted) ||
@@ -547,6 +560,7 @@ export class StudioSession {
       system: taskInstructions(task.intent, allowDraft, task.reviewMode, task.matrix, task.audition, {
         unstuck: task.unstuck, readerJury: task.readerJury, raceVariant: task.raceVariant,
         hasKeep: Boolean(keep), microPolish: task.microPolish, rehearsal: task.rehearsal,
+        craftMode: task.craftMode, hookArchetype: task.hookArchetype, restricted: Boolean(restricted),
       }) + framing, strict: false };
   }
 
@@ -647,6 +661,7 @@ export class StudioSession {
       ...input,
       ...live,
       chapterSeals: input.chapterSeals ?? this.store.listChapterSeals(),
+      blueprint: input.blueprint !== undefined ? input.blueprint : this.store.getBlueprint(),
     });
     this.checkedPrivacy(input, basePrivacy);
     this.assertBlindOpinion(input, prepared);
@@ -656,27 +671,126 @@ export class StudioSession {
     return prepared;
   }
 
+  isClosed(): boolean {
+    return this.closed;
+  }
+
+  get directorSignal(): AbortSignal {
+    return this.directorAbort.signal;
+  }
+
+  async resolveDirectorProfile(profileId: string): Promise<BoundProfile> {
+    if (this.closed) throw new StudioError("WORKSPACE_CLOSED", "创作会话已断开。");
+    let profile: BoundProfile | null;
+    if (this.guard) {
+      const resolved = await this.guard.resolveDetailed(profileId, this.repo.mountId);
+      if (this.closed) throw new StudioError("WORKSPACE_CLOSED", "创作会话已断开。");
+      if (!resolved.ok || resolved.profile.id !== profileId) {
+        throw new StudioError("PROFILE_REQUIRED", profileDenialMessage(resolved.ok ? "invalid_response" : resolved.reason, "prepare"));
+      }
+      profile = resolved.profile;
+    } else {
+      profile = await this.resolveProfile(profileId, this.repo.mountId);
+      if (this.closed) throw new StudioError("WORKSPACE_CLOSED", "创作会话已断开。");
+      if (profile === null || profile.id !== profileId) {
+        throw new StudioError("PROFILE_REQUIRED", profileDenialMessage(undefined, "prepare"));
+      }
+    }
+    return profile;
+  }
+
+  getBlueprint(): StoryDirectorBlueprint | null {
+    return this.store.getBlueprint();
+  }
+
+  saveBlueprint(blueprint: StoryDirectorBlueprint | null): StoryDirectorBlueprint | null {
+    return this.store.saveBlueprint(blueprint);
+  }
+
+  deconstructHitSample(input: {
+    readonly sampleText: string;
+    readonly sampleTitle?: string;
+    readonly profileId: string;
+  }): Promise<HitNovelDna> {
+    return runDeconstructHitSample(this, input);
+  }
+
+  generateStoryBlueprint(input: {
+    readonly idea: string;
+    readonly channel: WebNovelChannel;
+    readonly referenceDna?: HitNovelDna;
+    readonly profileId: string;
+  }): Promise<StoryDirectorBlueprint> {
+    return runGenerateStoryBlueprint(this, input);
+  }
+
+  regenerateChapterBeats(input: {
+    readonly order: number;
+    readonly twistHint?: string;
+    readonly profileId: string;
+  }): Promise<StoryDirectorBlueprint> {
+    return runRegenerateChapterBeats(this, input);
+  }
+
+  draftChapterByBeats(input: {
+    readonly chapterId?: string;
+    readonly order: number;
+    readonly beatPlan: ChapterBeatPlan;
+    readonly targetChars: number;
+    readonly profileId: string;
+    readonly onProgress?: (progress: DirectorDraftProgress) => void;
+  }): Promise<DirectorDraftResult> {
+    return runDraftChapterByBeats(this, input);
+  }
+
+  refineDirectorDraft(input: {
+    readonly candidateRef: CandidateRef;
+    readonly order: number;
+    readonly beatPlan: ChapterBeatPlan;
+    readonly mode: DirectorRefineMode;
+    readonly hint?: string;
+    readonly profileId: string;
+    readonly onProgress?: (progress: DirectorDraftProgress) => void;
+  }): Promise<DirectorDraftResult> {
+    return runRefineDirectorDraft(this, input);
+  }
+
+  bootstrapBlueprintFromManuscript(input: {
+    readonly channel: WebNovelChannel;
+    readonly hint?: string;
+    readonly profileId: string;
+  }): Promise<StoryDirectorBlueprint> {
+    return runBootstrapBlueprintFromManuscript(this, input);
+  }
+
+  cascadeUpdatePlannedBeats(input: {
+    readonly fromOrder: number;
+    readonly driftReason?: string;
+    readonly profileId: string;
+  }): Promise<StoryDirectorBlueprint> {
+    return runCascadeUpdatePlannedBeats(this, input);
+  }
+
+  regenerateTitleCandidates(input: {
+    readonly profileId: string;
+  }): Promise<StoryDirectorBlueprint> {
+    return runRegenerateTitleCandidates(this, input);
+  }
+
+  generateChapterAuthorNote(input: {
+    readonly chapterId: string;
+    readonly order: number;
+    readonly profileId: string;
+  }): Promise<ChapterAuthorNote> {
+    return runGenerateChapterAuthorNote(this, input);
+  }
+
   listChapterSeals(): readonly ChapterSealBundle[] {
     return this.store.listChapterSeals();
   }
 
   async sealChapter(input: { readonly chapterId: string; readonly profileId: string }): Promise<ChapterSealBundle> {
-    if (this.closed) throw new StudioError("WORKSPACE_CLOSED", "创作会话已断开。");
-    let profile: BoundProfile | null;
-    if (this.guard) {
-      const resolved = await this.guard.resolveDetailed(input.profileId, this.repo.mountId);
-      if (this.closed) throw new StudioError("WORKSPACE_CLOSED", "创作会话已断开。");
-      if (!resolved.ok || resolved.profile.id !== input.profileId) {
-        throw new StudioError("PROFILE_REQUIRED", profileDenialMessage(resolved.ok ? "invalid_response" : resolved.reason, "prepare"));
-      }
-      profile = resolved.profile;
-    } else {
-      profile = await this.resolveProfile(input.profileId, this.repo.mountId);
-      if (this.closed) throw new StudioError("WORKSPACE_CLOSED", "创作会话已断开。");
-      if (profile === null || profile.id !== input.profileId) {
-        throw new StudioError("PROFILE_REQUIRED", profileDenialMessage(undefined, "prepare"));
-      }
-    }
+    const profile = await this.resolveDirectorProfile(input.profileId);
     const bundle = await runChapterSeal({ repo: this.repo, chapterId: input.chapterId, profile });
     if (this.closed) throw new StudioError("WORKSPACE_CLOSED", "创作会话已断开。");
     this.store.upsertChapterSeal(bundle);
@@ -1111,7 +1225,16 @@ export class StudioSession {
       let decisionRefs = task.decisions;
       const line = input.correction || task.audition || task.continuation ? prepared.premises : extendLine(task, prepared.premises, task.topicId, task.id);
       if (task.intent === "discuss") {
-        const discussion = readDiscussion(response, input.task.lenses, task.matrix, task.audition, prepared.choices, task.unstuck === true);
+        const discussion = readDiscussion(
+          response,
+          input.task.lenses,
+          task.matrix,
+          task.audition,
+          prepared.choices,
+          task.unstuck === true || task.craftMode !== undefined,
+          task.craftMode,
+          Boolean(task.rehearsal?.length),
+        );
         reply = { id: randomUUID(), role: "assistant", text: discussion.reply, target: task.target,
           replyTo: task.id, premises: line, restricted: task.restricted,
           ...("samples" in discussion ? { samples: discussion.samples } : {}),
@@ -1181,17 +1304,21 @@ export class StudioSession {
           }
         }
       } else if (task.intent === "revise" && task.target !== null) {
-        if (task.microPolish && response.trim() === "[[删除选区]]") {
+        if ((task.microPolish || task.craftMode !== undefined) && response.trim() === "[[删除选区]]") {
           throw new StudioError("INVALID_MODEL_OUTPUT", "微创润色不允许把原选区替换为纯空白或删除标记。");
         }
         const replacement = readReplacement(response, { keep: input.keep });
         const parent = input.targetCandidate;
         const object = prepared.object;
         if (object === null) throw new StudioError("TARGET_REQUIRED", "返修没有对应原文。");
-        if (task.microPolish) {
+        if (task.microPolish || task.craftMode !== undefined) {
           const safety = verifyReplacementSafety(object.text, replacement, input.keep);
           if (!safety.ok) throw new StudioError("INVALID_MODEL_OUTPUT", safety.reason);
-          if (safety.warnings.length) active.state = { ...active.state, warnings: safety.warnings };
+          const nextWarnings = [...(active.state.warnings ?? []), ...safety.warnings];
+          if (task.craftMode !== undefined && touchesBlindSecret(replacement, this.blindSecrets(prepared))) {
+            nextWarnings.push("改写结果疑似触及本机未公开底牌，采纳前请核对是否提前剧透。");
+          }
+          if (nextWarnings.length) active.state = { ...active.state, warnings: nextWarnings };
         }
         if (parent === null) {
           results = [{ ref: { id: randomUUID(), version: 1 }, title: task.target.title, text: replacement, target: task.target,
@@ -1263,6 +1390,7 @@ export class StudioSession {
 
   close(): void {
     this.closed = true;
+    this.directorAbort.abort();
     for (const active of this.active.values()) {
       active.abort.abort();
       this.finish(active, "cancelled", "书库已切换或断开。", [], []);

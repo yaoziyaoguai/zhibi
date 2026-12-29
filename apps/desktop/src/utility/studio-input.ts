@@ -130,7 +130,7 @@ function task(raw: unknown): StudioTaskInput {
   if (reviewMode !== undefined && reviewMode !== "blind" && reviewMode !== "continuity" && reviewMode !== "facts") invalid("审稿方式");
   if (p.allowDraft !== undefined && typeof p.allowDraft !== "boolean") invalid("讨论的起草权限");
   const polish = p.polish;
-  if (polish !== undefined && (p.intent !== "revise" || (polish !== "dialogue" && polish !== "senses" && polish !== "plain" && polish !== "style"))) invalid("精修方式");
+  if (polish !== undefined && (p.intent !== "revise" || (polish !== "vivid" && polish !== "dialogue" && polish !== "senses" && polish !== "plain" && polish !== "style"))) invalid("精修方式");
   if (p.audition !== undefined && (p.audition !== true || p.intent !== "discuss" || p.matrix || p.allowDraft || p.target === null)) invalid("试写任务");
   if (p.continuation !== undefined && (p.continuation !== true || p.intent !== "draft" || writingTarget(p.target).kind !== "append" ||
       p.parents !== undefined || p.contextId !== undefined || !Array.isArray(p.decisions) || p.decisions.length > 0)) invalid("正式稿接续");
@@ -157,6 +157,44 @@ function task(raw: unknown): StudioTaskInput {
   if (p.microPolish !== undefined && (p.microPolish !== true || p.intent !== "revise" ||
       (parsedSpan === undefined && (parsedTarget?.kind !== "chapter" || parsedTarget.span === null)))) {
     invalid("微创润色任务");
+  }
+  const hasReviseSpan = parsedSpan !== undefined || (parsedTarget?.kind === "chapter" && parsedTarget.span !== null);
+  const isPlainDiscuss = p.intent === "discuss" && !p.matrix && !p.audition && p.allowDraft !== true;
+  const craftMode = p.craftMode;
+  if (craftMode !== undefined) {
+    if (
+      (craftMode !== "story_ignite" &&
+        craftMode !== "opening_grab" &&
+        craftMode !== "chapter_hook" &&
+        craftMode !== "plot_reversal" &&
+        craftMode !== "proactive_next") ||
+      p.unstuck === true
+    ) {
+      invalid("叙事技法模式");
+    }
+    if ((craftMode === "story_ignite" || craftMode === "proactive_next") && !isPlainDiscuss) {
+      invalid("叙事技法模式");
+    }
+    if (craftMode === "opening_grab" && (p.intent !== "revise" || !hasReviseSpan)) {
+      invalid("叙事技法模式");
+    }
+    if ((craftMode === "chapter_hook" || craftMode === "plot_reversal") &&
+        !((p.intent === "revise" && hasReviseSpan) || isPlainDiscuss)) {
+      invalid("叙事技法模式");
+    }
+  }
+  const hookArchetype = p.hookArchetype;
+  if (hookArchetype !== undefined) {
+    if (
+      craftMode !== "chapter_hook" ||
+      (hookArchetype !== "suspense_question" &&
+        hookArchetype !== "imminent_crisis" &&
+        hookArchetype !== "cognitive_reversal" &&
+        hookArchetype !== "temptation_secret" &&
+        hookArchetype !== "identity_glimpse")
+    ) {
+      invalid("章末钩子母型");
+    }
   }
   const weaveForeshadowIds = p.weaveForeshadowIds === undefined
     ? undefined
@@ -210,6 +248,8 @@ function task(raw: unknown): StudioTaskInput {
     ...(p.microPolish === true ? { microPolish: true } : {}),
     ...(weaveForeshadowIds === undefined || weaveForeshadowIds.length === 0 ? {} : { weaveForeshadowIds }),
     ...(p.contextId === undefined ? {} : { contextId: identifier(p.contextId, "前提来源") }),
+    ...(craftMode === undefined ? {} : { craftMode }),
+    ...(hookArchetype === undefined ? {} : { hookArchetype }),
   };
 }
 

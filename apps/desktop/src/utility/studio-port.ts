@@ -1,9 +1,15 @@
 import { BookReadError, BookSaveError, serveWorkspacePort, type MessagePortEndpoint,
   type ServeWorkspaceOptions, type WorkspacePortResponse } from "@zhibi/book";
-import type { StudioResponse, StudioTaskInput } from "../shared/studio-contract.js";
+import type { DirectorProgressEvent, DirectorRefineMode, StudioResponse, StudioTaskInput } from "../shared/studio-contract.js";
 import { observeAdoption, prepareAdoption } from "./studio-adoption.js";
-import { identifier, items, nonempty, record, studioCommand, StudioError } from "./studio-input.js";
+import { candidateRef as parseCandidateRef, identifier, items, nonempty, record, sequence, studioCommand, StudioError, text } from "./studio-input.js";
 import type { StudioSession } from "./studio-session.js";
+import {
+  validateBlueprint,
+  validateChapterBeatPlan,
+  validateHitNovelDna,
+  validateWebNovelChannel,
+} from "./studio-store.js";
 
 /** 在不改 studio-input.ts 的边界内，对扩展任务字段做严格 IPC 校验并附加到解析后的任务对象。 */
 function withExtendedTaskFields(rawTask: unknown, parsed: StudioTaskInput): StudioTaskInput {
@@ -58,6 +64,133 @@ export function serveBookAndStudio(endpoint: MessagePortEndpoint, studio: Studio
         const chapterId = nonempty(params.chapterId, "章 ID", 512);
         const profileId = identifier(params.profileId, "模型档案");
         result = await studio.sealChapter({ chapterId, profileId });
+      } else if (frame.method === "getBlueprint") {
+        if (frame.params !== undefined) throw new StudioError("INVALID_STUDIO_REQUEST", "读取蓝图命令不接受参数。");
+        result = studio.getBlueprint();
+      } else if (frame.method === "saveBlueprint") {
+        const params = record(frame.params, "保存蓝图参数");
+        const blueprint = params.blueprint === null
+          ? null
+          : validateBlueprint(params.blueprint, "INVALID_STUDIO_REQUEST");
+        result = studio.saveBlueprint(blueprint);
+      } else if (frame.method === "deconstructHitSample") {
+        const params = record(frame.params, "爆款拆书参数");
+        const sampleText = nonempty(params.sampleText, "爆款样章", 32_000);
+        const rawTitle = params.sampleTitle === undefined ? undefined : text(params.sampleTitle, "样章标题", 200).trim();
+        const profileId = identifier(params.profileId, "模型档案");
+        result = await studio.deconstructHitSample({
+          sampleText,
+          ...(rawTitle ? { sampleTitle: rawTitle } : {}),
+          profileId,
+        });
+      } else if (frame.method === "generateStoryBlueprint") {
+        const params = record(frame.params, "生成立项蓝图参数");
+        const idea = nonempty(params.idea, "核心脑洞", 4_000);
+        const channel = validateWebNovelChannel(params.channel, "INVALID_STUDIO_REQUEST");
+        const referenceDna = params.referenceDna === undefined
+          ? undefined
+          : validateHitNovelDna(params.referenceDna, "INVALID_STUDIO_REQUEST");
+        const profileId = identifier(params.profileId, "模型档案");
+        result = await studio.generateStoryBlueprint({
+          idea,
+          channel,
+          ...(referenceDna === undefined ? {} : { referenceDna }),
+          profileId,
+        });
+      } else if (frame.method === "regenerateChapterBeats") {
+        const params = record(frame.params, "重排章纲节拍参数");
+        const order = sequence(params.order, "章序", 1);
+        const rawTwist = params.twistHint === undefined ? undefined : text(params.twistHint, "改写指令", 2_000).trim();
+        const profileId = identifier(params.profileId, "模型档案");
+        result = await studio.regenerateChapterBeats({
+          order,
+          ...(rawTwist ? { twistHint: rawTwist } : {}),
+          profileId,
+        });
+      } else if (frame.method === "draftChapterByBeats") {
+        const params = record(frame.params, "分场成章参数");
+        const chapterId = params.chapterId === undefined ? undefined : nonempty(params.chapterId, "章 ID", 512).trim();
+        const order = sequence(params.order, "章序", 1);
+        const beatPlan = validateChapterBeatPlan(params.beatPlan, "INVALID_STUDIO_REQUEST");
+        const targetChars = sequence(params.targetChars, "目标字数", 500);
+        if (targetChars > 20_000) throw new StudioError("INVALID_STUDIO_REQUEST", "目标字数超出上限。");
+        const profileId = identifier(params.profileId, "模型档案");
+        result = await studio.draftChapterByBeats({
+          ...(chapterId === undefined ? {} : { chapterId }),
+          order,
+          beatPlan,
+          targetChars,
+          profileId,
+          onProgress: (progress) => {
+            if (!closed) {
+              endpoint.postMessage({
+                type: "director_event",
+                mountId: studio.repo.mountId,
+                reqId,
+                progress,
+              } satisfies DirectorProgressEvent);
+            }
+          },
+        });
+      } else if (frame.method === "refineDirectorDraft") {
+        const params = record(frame.params, "总导演精修成稿参数");
+        const candidateRef = parseCandidateRef(params.candidateRef);
+        const order = sequence(params.order, "章序", 1);
+        const beatPlan = validateChapterBeatPlan(params.beatPlan, "INVALID_STUDIO_REQUEST");
+        if (params.mode !== "amplify_payoff" && params.mode !== "sharpen_hook") {
+          throw new StudioError("INVALID_STUDIO_REQUEST", "精修模式须为 amplify_payoff 或 sharpen_hook。");
+        }
+        const mode: DirectorRefineMode = params.mode;
+        const rawHint = params.hint === undefined ? undefined : text(params.hint, "精修补充指令", 2_000).trim();
+        const profileId = identifier(params.profileId, "模型档案");
+        result = await studio.refineDirectorDraft({
+          candidateRef,
+          order,
+          beatPlan,
+          mode,
+          ...(rawHint ? { hint: rawHint } : {}),
+          profileId,
+          onProgress: (progress) => {
+            if (!closed) {
+              endpoint.postMessage({
+                type: "director_event",
+                mountId: studio.repo.mountId,
+                reqId,
+                progress,
+              } satisfies DirectorProgressEvent);
+            }
+          },
+        });
+      } else if (frame.method === "bootstrapBlueprintFromManuscript") {
+        const params = record(frame.params, "旧书反推蓝图参数");
+        const channel = validateWebNovelChannel(params.channel, "INVALID_STUDIO_REQUEST");
+        const rawHint = params.hint === undefined ? undefined : text(params.hint, "接管补充方向", 2_000).trim();
+        const profileId = identifier(params.profileId, "模型档案");
+        result = await studio.bootstrapBlueprintFromManuscript({
+          channel,
+          ...(rawHint ? { hint: rawHint } : {}),
+          profileId,
+        });
+      } else if (frame.method === "cascadeUpdatePlannedBeats") {
+        const params = record(frame.params, "顺延调纲参数");
+        const fromOrder = sequence(params.fromOrder, "起始章序", 1);
+        const rawReason = params.driftReason === undefined ? undefined : text(params.driftReason, "偏离原因", 2_000).trim();
+        const profileId = identifier(params.profileId, "模型档案");
+        result = await studio.cascadeUpdatePlannedBeats({
+          fromOrder,
+          ...(rawReason ? { driftReason: rawReason } : {}),
+          profileId,
+        });
+      } else if (frame.method === "regenerateTitleCandidates") {
+        const params = record(frame.params, "重抽书名简介参数");
+        const profileId = identifier(params.profileId, "模型档案");
+        result = await studio.regenerateTitleCandidates({ profileId });
+      } else if (frame.method === "generateChapterAuthorNote") {
+        const params = record(frame.params, "生成作者有话说参数");
+        const chapterId = nonempty(params.chapterId, "章 ID", 512).trim();
+        const order = sequence(params.order, "章序", 1);
+        const profileId = identifier(params.profileId, "模型档案");
+        result = await studio.generateChapterAuthorNote({ chapterId, order, profileId });
       } else {
         const command = studioCommand(frame.method, frame.params);
         switch (command.method) {
