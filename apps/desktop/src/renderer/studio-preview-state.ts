@@ -8,6 +8,8 @@ import {
   type BriefRevision,
   type DecisionRef,
   type ExactSpan,
+  type HookArchetype,
+  type NarrativeCraftMode,
   type Polish,
   type RaceVariant,
   type ReviewMode,
@@ -38,6 +40,8 @@ export interface TaskAssemblyInput {
   readonly weaveForeshadowIds?: readonly string[];
   readonly readerJury?: boolean;
   readonly unstuck?: boolean;
+  readonly craftMode?: NarrativeCraftMode;
+  readonly hookArchetype?: HookArchetype;
   readonly raceVariant?: RaceVariant;
   readonly raceGroupId?: string;
   readonly deepMode?: true;
@@ -52,6 +56,8 @@ export interface TaskAssemblyInput {
     readonly parents?: readonly StudioCandidate[];
     readonly span?: ExactSpan;
     readonly microPolish?: true;
+    readonly craftMode?: NarrativeCraftMode;
+    readonly hookArchetype?: HookArchetype;
     readonly opinion?: StudioOpinion;
     readonly reviewMode?: ReviewMode;
   } | null;
@@ -71,20 +77,63 @@ export interface InstructionResolveInput {
   readonly audition: boolean;
   readonly continuing: boolean;
   readonly polish: Polish | undefined;
+  readonly craftMode?: NarrativeCraftMode;
+  readonly hookArchetype?: HookArchetype;
   readonly hasBriefOrDecisions: boolean;
   readonly taskFocus: {
     readonly parents?: readonly StudioCandidate[];
     readonly opinion?: StudioOpinion;
     readonly reviewMode?: ReviewMode;
+    readonly craftMode?: NarrativeCraftMode;
+    readonly hookArchetype?: HookArchetype;
   } | null;
   readonly allowEmpty?: boolean;
+}
+
+const HOOK_ARCHETYPE_PROMPTS: Readonly<Record<HookArchetype, string>> = {
+  suspense_question: "悬念未决",
+  imminent_crisis: "危机降临",
+  cognitive_reversal: "认知颠覆",
+  temptation_secret: "利益诱惑",
+  identity_glimpse: "身份线索半露",
+};
+
+function resolveCraftDefaultInstruction(
+  craftMode: NarrativeCraftMode,
+  intent: "discuss" | "draft" | "revise" | "review",
+  hookArchetype?: HookArchetype,
+): string {
+  switch (craftMode) {
+    case "story_ignite":
+      return "帮我构思三个抓人的第一章开局方案。";
+    case "proactive_next":
+      return "帮我设计三个贴合前文期待的下一步剧情抓手。";
+    case "plot_reversal":
+      return intent === "revise"
+        ? "在这段埋入合理的反套路反转伏线，保留人物口吻与视角边界。"
+        : "帮我设计三个有前文依据的反套路反转方案。";
+    case "opening_grab":
+      return "强化这段开篇抓手，用当场动作、反差细节和迫切处境抓住读者。";
+    case "chapter_hook":
+      if (intent === "discuss") {
+        return "帮我设计三个抓人的章末断章钩子方案。";
+      }
+      return hookArchetype !== undefined
+        ? `改写这段章末收尾，按「${HOOK_ARCHETYPE_PROMPTS[hookArchetype]}」留出断章钩子，停在局势未决处。`
+        : "改写这段章末收尾，去掉平淡总结，停在动作悬念或局势变化处留出断章钩子。";
+  }
 }
 
 /** 唯一指令文本解析规则：供后台预览、显式预览与实际发送共用。 */
 export function resolveStudioInstruction(input: InstructionResolveInput): string {
   if (input.instruction.trim().length > 0) return input.instruction;
   if (input.audition) return "按当前选择试写同一场面。";
-  if (input.continuing) return "继续";
+  const activeCraftMode = input.craftMode ?? input.taskFocus?.craftMode;
+  const activeHookArchetype = input.hookArchetype ?? input.taskFocus?.hookArchetype;
+  if (activeCraftMode !== undefined) {
+    return resolveCraftDefaultInstruction(activeCraftMode, input.intent, activeHookArchetype);
+  }
+  if (input.continuing && input.intent === "draft") return "继续";
   if (input.taskFocus?.opinion !== undefined) return "只对照这条审稿意见，修改指定范围的文字。";
   if (input.intent === "revise" && input.polish !== undefined) {
     return `对指定选区进行${polishLabels[input.polish]}。`;
@@ -182,6 +231,8 @@ export function assembleStudioTask(input: TaskAssemblyInput): StudioTaskInput {
     weaveForeshadowIds,
     readerJury,
     unstuck,
+    craftMode,
+    hookArchetype,
     raceVariant,
     raceGroupId,
     deepMode,
@@ -203,8 +254,25 @@ export function assembleStudioTask(input: TaskAssemblyInput): StudioTaskInput {
   } = input;
 
   const selection = taskFocus?.span;
+  const hasReviseSpan = selection !== undefined || (target?.kind === "chapter" && target.span !== null);
+  const plainDiscuss = intent === "discuss" && !matrix && !audition && !allowDraft && !unstuck;
+  const rawCraftMode = craftMode ?? taskFocus?.craftMode;
+  const rawHookArchetype = hookArchetype ?? taskFocus?.hookArchetype;
+  const activeCraftMode: NarrativeCraftMode | undefined =
+    rawCraftMode === undefined
+      ? undefined
+      : (rawCraftMode === "story_ignite" || rawCraftMode === "proactive_next")
+        ? (plainDiscuss ? rawCraftMode : undefined)
+        : rawCraftMode === "opening_grab"
+          ? (intent === "revise" && !unstuck && hasReviseSpan ? rawCraftMode : undefined)
+          : (rawCraftMode === "chapter_hook" || rawCraftMode === "plot_reversal")
+            ? (((intent === "revise" && !unstuck && hasReviseSpan) || plainDiscuss) ? rawCraftMode : undefined)
+            : undefined;
+  const activeHookArchetype: HookArchetype | undefined =
+    activeCraftMode === "chapter_hook" ? rawHookArchetype : undefined;
+  const activeContinuation = continuing && intent === "draft";
   const includeContextId =
-    !continuing &&
+    !activeContinuation &&
     intent === "draft" &&
     taskFocus === null &&
     reply !== undefined &&
@@ -221,18 +289,19 @@ export function assembleStudioTask(input: TaskAssemblyInput): StudioTaskInput {
     profileId,
     ...(profileVersion === undefined ? {} : { profileVersion }),
     ...(audition ? { audition: true } : {}),
-    ...(continuing ? { continuation: true } : {}),
+    ...(activeContinuation ? { continuation: true } : {}),
     decisions,
     ...(useCurrent && changedDirection ? { useCurrent: true } : {}),
     ...(intent === "revise" && polish !== undefined ? { polish } : {}),
-    ...(intent === "revise" && taskFocus?.microPolish === true &&
-      (selection !== undefined || target?.kind === "chapter" && target.span !== null) ? { microPolish: true } : {}),
+    ...(intent === "revise" && taskFocus?.microPolish === true && hasReviseSpan ? { microPolish: true } : {}),
     ...(restricted ? { restricted: true } : {}),
     ...(matrix && intent === "discuss" ? { matrix: true } : {}),
     ...(weaveForeshadowIds?.length && (intent !== "review" || taskFocus?.reviewMode === "continuity")
       ? { weaveForeshadowIds } : {}),
     ...(readerJury && intent === "review" && taskFocus?.reviewMode === "blind" ? { readerJury: true } : {}),
     ...(unstuck && intent === "discuss" && !matrix && !audition && !allowDraft ? { unstuck: true } : {}),
+    ...(activeCraftMode === undefined ? {} : { craftMode: activeCraftMode }),
+    ...(activeHookArchetype === undefined ? {} : { hookArchetype: activeHookArchetype }),
     ...(intent === "draft" && raceVariant !== undefined
       ? { raceVariant, ...(raceGroupId === undefined ? {} : { raceGroupId }) } : {}),
     ...(deepMode && intent === "draft" ? { deepMode: true } : {}),
@@ -254,7 +323,7 @@ export function assembleStudioTask(input: TaskAssemblyInput): StudioTaskInput {
       : {}),
     ...(canUseLenses && lensChoice !== undefined ? { lenses: lensChoice } : {}),
     ...(sources.length === 0 || intent === "review" ? {} : { sources }),
-    ...(pickup === undefined ? {} : { pickup }),
+    ...(pickup === undefined || !activeContinuation ? {} : { pickup }),
     ...(omitted !== undefined && omitted.length > 0 ? { omitted } : {}),
     scene,
   };
@@ -519,6 +588,8 @@ export function buildLivePreviewFingerprint(input: {
   readonly sourcesHash: string;
   readonly weaveForeshadowIds?: readonly string[];
   readonly readerJury?: boolean;
+  readonly craftMode?: NarrativeCraftMode;
+  readonly hookArchetype?: HookArchetype;
   readonly deepMode?: true;
   readonly rehearsal?: readonly string[];
   readonly decisionsKey: string;

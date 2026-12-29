@@ -76,7 +76,10 @@ export function SearchPanel({ client, entities, chapterCount, hasChapter, isWork
     return latestRequest.current === request && isWorkspaceCurrent(client);
   }
 
-  async function search(find: (isCurrent: () => boolean) => Promise<BookFindResult | null>) {
+  async function search(
+    find: (isCurrent: () => boolean) => Promise<BookFindResult | null>,
+    emptyMessage = "未找到原文。",
+  ) {
     const request = clearResults();
     const isCurrent = () => isLatest(request);
     if (!isCurrent()) return;
@@ -91,7 +94,7 @@ export function SearchPanel({ client, entities, chapterCount, hasChapter, isWork
       setResult({ request, hits: found.hits });
       const { progress: index, notice: message } = found;
       setNotice(message !== null ? message : found.hits.length > 0 ? null :
-        index.state === "unavailable" ? index.message : index.state === "ready" ? "未找到原文。" : "索引尚未完成。");
+        index.state === "unavailable" ? index.message : index.state === "ready" ? emptyMessage : "索引尚未完成。");
     } catch (error) {
       if (isCurrent()) setNotice(errorMessage(error));
     }
@@ -148,7 +151,10 @@ export function SearchPanel({ client, entities, chapterCount, hasChapter, isWork
           </select>
           <button type="button" className="btn" data-testid="search-last-mention"
             disabled={!hasChapter || selected === undefined || unavailable}
-            onClick={() => void search((isCurrent) => onLastMention(entityId, progress?.state === "ready", isCurrent))}>最后提及</button>
+            onClick={() => void search(
+              (isCurrent) => onLastMention(entityId, progress?.state === "ready", isCurrent),
+              `当前光标之前未提及「${selected?.name ?? "该角色"}」（可将光标移至后章末尾再查）。`,
+            )}>最后提及</button>
         </div>
         {notice !== null && <div className="search-notice" role="status">{notice}</div>}
         {jumpNotice !== null && <div className="search-notice notice-box" role="status" data-testid="quote-jump-notice">{jumpNotice}</div>}

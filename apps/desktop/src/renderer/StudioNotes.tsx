@@ -191,11 +191,20 @@ export function resolveDiscussionScrollTarget(input: {
   }
   const trial = input.messages.find((item) => item.id === input.reference && item.samples !== undefined);
   const message = trial ?? input.messages.at(-1);
-  if (message !== undefined && (message.samples !== undefined || message.expertise !== undefined || message.outline !== undefined)) {
+  if (
+    message !== undefined &&
+    (message.samples !== undefined ||
+      message.expertise !== undefined ||
+      message.outline !== undefined ||
+      message.options.length > 0)
+  ) {
     return {
       kind: "message",
       messageId: message.id,
-      preferDirections: message.samples === undefined && message.outline === undefined,
+      preferDirections:
+        message.expertise !== undefined &&
+        message.samples === undefined &&
+        message.outline === undefined,
     };
   }
   return { kind: "bottom" };

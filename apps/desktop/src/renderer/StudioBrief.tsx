@@ -1,8 +1,65 @@
 import { useState } from "react";
 import { InkIcon } from "./InkIcon.js";
-import { voiceFeedback, type BriefRevision, type ChapterBrief, type StudioDecision, type StudioMessage, type StudioTopic } from "../shared/studio-contract.js";
+import {
+  voiceFeedback,
+  type BriefRevision,
+  type ChapterBrief,
+  type DirectionOption,
+  type StudioDecision,
+  type StudioMessage,
+  type StudioTopic,
+} from "../shared/studio-contract.js";
 
 const blank: ChapterBrief = { change: "", cost: "", visible: "", preference: "", keep: "" };
+
+const BRIEF_FIELD_META = [
+  ["change", "这章要改变什么", "可留空 · 例：两人从互相试探变成彻底撕破脸，主角拿到半张残图"],
+  ["cost", "谁在选择，代价是什么", "可留空 · 例：主角决定冒险开箱，代价是暴露行踪、失去退路"],
+  ["visible", "读者能看到什么", "可留空 · 例：只写门外脚步声和桌上的裂痕，暂不揭开来人身份"],
+  ["preference", "写法偏好", "可留空 · 例：多用动作和短对白推进，少写心理总结"],
+  ["keep", "必留原句 · 逐字核对", "可留空 · 填入正文必须原封不动保留的一句话（不含换行）"],
+] as const;
+
+export const BRIEF_PREFERENCE_PRESETS: ReadonlyArray<{ readonly label: string; readonly value: string }> = [
+  { label: "短句快节奏", value: "短句快节奏，靠动作推进" },
+  { label: "潜台词交锋", value: "多用带潜台词的短对白与停顿" },
+  { label: "器物五感细节", value: "融入现场器物与五感细节，少直白解释" },
+  { label: "克制留白", value: "克制少形容词，结尾停在未决动作处" },
+];
+
+const BACKSTAGE_GUARD_RE =
+  /(?:真相[是为：:]|幕后|底牌|谜底|秘密|暗中|私下|偷偷|内心|心里|暗想|伪造|造假|作假|嫁祸|实际[上是]|其实|原来是|凶手|主使|不要告诉|只有.+知道)/u;
+
+/** 从已选走向提取公开内容一键回填至本章约定，严禁读取或回填 option.secret 及受限隐藏字段。 */
+export function fillBriefFromDecision(current: ChapterBrief, option: DirectionOption): ChapterBrief {
+  const safeScenes = option.scenes.filter((scene) => scene.trim() !== "" && !BACKSTAGE_GUARD_RE.test(scene));
+  const hasSecretTrack = option.secret !== undefined || option.clue !== undefined;
+  if (hasSecretTrack) {
+    const safeClue = option.clue !== undefined && !BACKSTAGE_GUARD_RE.test(option.clue) ? option.clue.trim() : "";
+    return {
+      ...current,
+      change: safeScenes[0] ?? current.change,
+      visible: [safeClue, safeScenes.join(" → ")].filter(Boolean).join(" · ").slice(0, 1000) || current.visible,
+    };
+  }
+  const nextCost = option.plot
+    ? option.plot.lines.map((line) => `${line.name}：${line.choice} → ${line.consequence}`).join("；")
+    : option.consequence;
+  return {
+    ...current,
+    change: option.title.trim().slice(0, 1000) || current.change,
+    cost: nextCost.trim().slice(0, 1000) || current.cost,
+    visible: (option.scenes.join(" → ").trim() || current.visible).slice(0, 1000),
+  };
+}
+
+export function appendBriefPreference(current: string, snippet: string): string {
+  const trimmed = current.trim();
+  if (!trimmed) return snippet;
+  if (trimmed.includes(snippet)) return current;
+  const sep = /[。；;，,]$/.test(trimmed) ? "" : "；";
+  return `${trimmed}${sep}${snippet}`.slice(0, 2000);
+}
 
 export function LocalNote({ note, busy, onNote }: { note?: string; busy: boolean; onNote: (text: string) => void }) {
   return <form className="zstudio-field zstudio-brief" onSubmit={(event) => {
@@ -26,8 +83,7 @@ export function BriefEditor({ topic, brief, decisions, busy, onSave, onLocate }:
 }) {
   const [value, setValue] = useState<ChapterBrief>(brief ?? blank);
   const sample = value.sample;
-  const fields = [["change", "这章要改变什么"], ["cost", "谁在选择，代价是什么"], ["visible", "读者能看到什么"],
-    ["preference", "写法偏好"], ["keep", "必留原句 · 逐字核对"]] as const;
+  const primaryDecision = decisions.at(-1);
   return <>
     {decisions.map(({ ref, option, messageId }) => <section className="zstudio-brief" key={ref.id}>
       <button className="zstudio-link" type="button" onClick={() => onLocate(messageId)}>回到走向 · v{ref.version}</button>
@@ -38,16 +94,50 @@ export function BriefEditor({ topic, brief, decisions, busy, onSave, onLocate }:
       <blockquote>{option.scenes.join(" → ")}</blockquote>
     </section>)}
     <form className="zstudio-field zstudio-brief" onSubmit={(event) => { event.preventDefault(); onSave(value); }}>
-      <h3>本章约定{brief && ` · v${brief.version}`}</h3>
-      <small>只填本章可发送的要求，留空即可撤下。计划不作为事实。</small>
+      <div className="zstudio-inline zstudio-spread">
+        <h3>本章约定{brief && ` · v${brief.version}`}</h3>
+        {primaryDecision !== undefined && (
+          <button
+            type="button"
+            className="zstudio-link zstudio-brief-autofill"
+            data-testid="studio-brief-fill-decision"
+            disabled={busy}
+            title="将当前已选走向的公开要点填入下方，不包含幕后秘密"
+            onClick={() => setValue((prev) => fillBriefFromDecision(prev, primaryDecision.option))}
+          >
+            <InkIcon name="sparkle" size={13} />填入已选走向公开要点
+          </button>
+        )}
+      </div>
+      <small>只填本章可发送的要求，全部可留空；留空保存即可撤下。</small>
       {sample && <div>
         <button type="button" className="zstudio-link" onClick={() => onLocate(sample.messageId)}>回到试写原文</button>
         <blockquote>{topic.messages.find((item) => item.id === sample.messageId)?.samples?.[sample.index]?.text}</blockquote>
         <button className="zstudio-link" type="button" onClick={() => setValue({ ...value, sample: undefined })}>放弃所选样段</button>
       </div>}
-      {fields.map(([key, label]) => <label key={key}>{label}
-        <textarea rows={2} data-testid={`studio-brief-${key}`} value={value[key]} maxLength={key === "preference" ? 2000 : 1000}
-          onChange={(event) => setValue({ ...value, [key]: event.target.value })} /></label>)}
+      {BRIEF_FIELD_META.map(([key, label, placeholder]) => <div key={key} className="zstudio-field">
+        <label>{label}
+          <textarea rows={2} data-testid={`studio-brief-${key}`} value={value[key]} placeholder={placeholder}
+            maxLength={key === "preference" ? 2000 : 1000}
+            onChange={(event) => setValue({ ...value, [key]: event.target.value })} /></label>
+        {key === "preference" && (
+          <div className="zstudio-brief-chips" role="group" aria-label="快捷写法偏好">
+            {BRIEF_PREFERENCE_PRESETS.map((preset) => (
+              <button
+                key={preset.label}
+                type="button"
+                className="zstudio-chip"
+                data-testid="studio-brief-pref-chip"
+                aria-pressed={value.preference.includes(preset.value)}
+                disabled={busy}
+                onClick={() => setValue((prev) => ({ ...prev, preference: appendBriefPreference(prev.preference, preset.value) }))}
+              >
+                + {preset.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>)}
       <div className="zstudio-inline">
         <button className="btn" data-testid="studio-save-brief" disabled={busy}>采用约定</button>
         <button type="button" className="zstudio-link" disabled={busy} onClick={() => onSave(blank)}>撤回本章约定</button>
@@ -100,12 +190,13 @@ export function VoicePair({ message, brief, busy, history, onPick, onWrite }: {
               onClick={used.read} title={used.label}>回读{used.label}</button>}
           </div> : <button type="button" className="btn btn-ghost" aria-pressed={active === index} disabled={busy} data-testid="studio-choose-sample"
             onClick={() => choose(index)}>{active === index && <InkIcon name="check" />}{active === index ? "已选" : "采用"}{label}</button>}
+          <div className="zstudio-trial-technique" data-testid="studio-sample-technique">{item.technique}</div>
           <p data-testid="studio-sample">{item.text}</p>
-          <details><summary>{history ? "写法区别" : "写法区别 · 选一句保留"}</summary><p>{item.technique}</p>
-            {!history && item.text.match(/[^。！？\n]+[。！？]?[”」』]?/gu)?.map((sentence, i) =>
+          {!history && <details><summary>选一句保留</summary>
+            {item.text.match(/[^。！？\n]+[。！？]?[”」』]?/gu)?.map((sentence, i) =>
               <button key={i} className="zstudio-segment" type="button" disabled={busy} data-testid="studio-keep-line"
                 onClick={() => choose(index, sentence)}>这句保留 · {sentence}</button>)}
-          </details>
+          </details>}
         </article>;
       })}
     </div>

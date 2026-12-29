@@ -13,6 +13,65 @@
   opacity: 0.85;
 }
 
+/* 行尾 +++ 零鼠标续写幽灵提示胶囊（纯装饰，不写入文档） */
+.cm-plus-ghost-hint {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line-hair));
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font-ui);
+  font-size: var(--type-xs);
+  font-weight: 500;
+  line-height: 1.5;
+  letter-spacing: 0.01em;
+  text-indent: 0;
+  vertical-align: middle;
+  pointer-events: none;
+  user-select: none;
+  opacity: 0.88;
+}
+
+/* 行内浮层双向 Flip 130ms 高阻尼微弹入动效 */
+@keyframes editor-popover-in-bottom {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes editor-popover-in-top {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.inline-ai-bar[data-placement="bottom"],
+.inline-critique-card[data-placement="bottom"],
+.entity-hover-card[data-placement="bottom"] {
+  transform-origin: top left;
+  animation: editor-popover-in-bottom 130ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.inline-ai-bar[data-placement="top"],
+.inline-critique-card[data-placement="top"],
+.entity-hover-card[data-placement="top"] {
+  transform-origin: bottom left;
+  animation: editor-popover-in-top 130ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
 /* 正文已登记实体微光下划线 */
 .cm-entity-mention {
   text-decoration: underline dotted color-mix(in srgb, var(--reference) 55%, transparent);
@@ -79,8 +138,10 @@
 }
 
 .inline-critique-close-icon {
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -244,7 +305,7 @@
 }
 
 .cm-hunk-btn {
-  min-height: 26px;
+  min-height: 28px;
   padding: 0 10px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--line-bezel);
@@ -285,13 +346,22 @@
   .cm-hunk-btn {
     transition: none;
   }
+
+  .inline-ai-bar[data-placement="bottom"],
+  .inline-ai-bar[data-placement="top"],
+  .inline-critique-card[data-placement="bottom"],
+  .inline-critique-card[data-placement="top"],
+  .entity-hover-card[data-placement="bottom"],
+  .entity-hover-card[data-placement="top"] {
+    animation: none;
+  }
 }
 
 /* ⌘K 原位 AI 指令毛玻璃浮条 */
 .inline-ai-bar {
   position: fixed;
   z-index: 45;
-  width: min(460px, calc(100vw - 32px));
+  width: min(512px, calc(100vw - 32px));
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -320,27 +390,46 @@
 
 .inline-ai-chips {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  min-width: 0;
 }
 
 .inline-ai-chip-group {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  align-items: center;
   gap: 5px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.inline-ai-chip-group::-webkit-scrollbar {
+  display: none;
 }
 
 .inline-ai-chip {
-  min-height: 26px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
   padding: 0 9px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--line-hair);
   background: var(--bg-elevated);
   color: var(--ink-2);
   font-size: var(--type-xs);
+  white-space: nowrap;
   cursor: pointer;
+}
+
+.inline-ai-chip-craft {
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--line-hair));
+  background: color-mix(in srgb, var(--accent-soft) 52%, var(--bg-elevated));
+  color: var(--ink-1);
 }
 
 .inline-ai-chip:hover {
@@ -350,8 +439,10 @@
 }
 
 .inline-ai-hint {
+  flex: none;
   font-size: var(--type-xs);
   color: var(--ink-3);
+  white-space: nowrap;
 }
 
 /* 正文人物/设定悬停小卡（仅显示当前章可见事实） */
@@ -584,7 +675,7 @@
 }
 
 .daily-target-chip {
-  min-height: 26px;
+  min-height: 28px;
   padding: 0 8px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--line-hair);
@@ -620,18 +711,13 @@
   cursor: pointer;
 }
 
-/* 创作叮嘱快捷胶囊与双槽模型路由（单行横向轻滑，防窄分屏多行折行挤压阅读区） */
+/* 创作叮嘱快捷胶囊与双槽模型路由（展开后优雅折行，避免 360px 窄分屏右侧硬裁切） */
 .zstudio-taste-row {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   gap: 5px;
   margin-top: 6px;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.zstudio-taste-row::-webkit-scrollbar {
-  display: none;
 }
 .zstudio-taste-row > button {
   flex: none;
@@ -639,7 +725,7 @@
 }
 
 .zstudio-taste-chip {
-  min-height: 26px;
+  min-height: 28px;
   padding: 0 9px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--line-hair);

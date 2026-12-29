@@ -212,10 +212,14 @@
   transition: opacity 150ms ease, box-shadow 150ms ease, border-color 150ms ease;
 }
 .zstudio-launcher:hover,
-.zstudio-launcher:focus-within {
+.zstudio-launcher:focus-within,
+.zstudio-launcher:has(.zstudio-adopted-pill) {
   opacity: 1;
   border-color: var(--line-bezel);
   box-shadow: var(--shadow-card);
+}
+.workspace-center:has(.formal-stage .cm-focused) > .zstudio-launcher:not(:hover):not(:focus-within):not(:has(.zstudio-adopted-pill)) {
+  opacity: 0.46;
 }
 .zstudio-launcher > .zstudio-kicker { flex: none; margin-right: 4px; }
 .zstudio-launcher-intents {
@@ -442,10 +446,24 @@
   white-space: nowrap;
 }
 .zstudio-selection .zstudio-link:focus-visible { outline-offset: -1px; }
+.zstudio-selection [data-testid="studio-inline-ai-trigger"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+.zstudio-selection [data-testid="studio-inline-ai-trigger"]:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
 .zstudio-selection [data-testid="studio-polish-formal"] {
   color: var(--accent);
   background: var(--accent-soft);
   font-weight: 600;
+}
+.zstudio-selection:has([data-testid="studio-inline-ai-trigger"]) [data-testid="studio-polish-formal"] {
+  color: var(--ink-1);
+  background: var(--surface-subtle);
+  font-weight: 540;
 }
 .zstudio-selection [data-testid="studio-polish-formal"]:hover:not(:disabled) {
   background: var(--accent);
@@ -762,24 +780,7 @@
 .zstudio-work[data-new="true"] .zstudio-intro .zstudio-kicker::before { content: ""; width: 24px; height: 1px; background: var(--accent); }
 .zstudio-intro, .zstudio-composer { width: min(100%, 760px); align-self: center; }
 .zstudio-intro { position: relative; isolation: isolate; margin-bottom: 24px; }
-.zstudio-intro .shelf-landscape {
-  --landscape-paper: var(--bg-studio);
-  position: absolute;
-  z-index: -1;
-  right: 0;
-  bottom: 0;
-  width: min(44%, 300px);
-  height: auto;
-  max-height: 102px;
-  pointer-events: none;
-  opacity: .72;
-  mask-image: linear-gradient(90deg, transparent 0%, black 36%, black 90%, transparent 100%);
-}
-.zstudio-intro:has(.shelf-landscape) > :is(span, p, h1) { max-width: 56%; overflow-wrap: anywhere; }
-@container studio (max-width: 660px) {
-  .zstudio-intro .shelf-landscape { display: none; }
-  .zstudio-intro:has(.shelf-landscape) > :is(span, p, h1) { max-width: none; }
-}
+.zstudio-intro:has(.zstudio-next-handoff) { margin-bottom: 12px; }
 .zstudio-intro h1 { margin-top: 8px; }
 .zstudio-intro p { margin-top: 8px; color: var(--ink-2); }
 .zstudio-intro .zstudio-intro-actions { margin-top: 14px; gap: 6px 8px; flex-wrap: wrap; }
@@ -800,8 +801,14 @@
   background: var(--bg-elevated);
   color: var(--ink-2);
   font: 500 var(--type-xs)/1.35 var(--font-ui);
-  box-shadow: var(--shadow-soft);
+  box-shadow: inset 0 1px 0 var(--line-specular), var(--shadow-soft);
   transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+}
+.zstudio-quick-chip-primary {
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--line-bezel));
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--bg-elevated));
+  color: var(--accent);
+  font-weight: 580;
 }
 .zstudio-quick-chip .ink-icon {
   color: var(--accent);
@@ -1071,13 +1078,29 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  box-shadow: var(--shadow-soft);
+  box-shadow: inset 0 1px 0 var(--line-specular), var(--shadow-soft);
   transition: border-color 140ms ease, box-shadow 160ms ease;
 }
 .zstudio-composer:hover { border-color: color-mix(in srgb, var(--ink-3) 40%, var(--line-bezel)); }
 .zstudio-composer:focus-within {
   border-color: var(--ink-2);
-  box-shadow: var(--shadow-card);
+  box-shadow: inset 0 1px 0 var(--line-specular), var(--shadow-card);
+}
+.zstudio-composer[data-empty-welcome="true"] :is(.zstudio-composer-context, .zstudio-composer-meta) .zstudio-link:not(:hover):not(:focus-visible):not([aria-expanded="true"]):not([data-tone="blocked"]):not([data-tone="warn"]) {
+  opacity: 0.66;
+  color: var(--ink-3);
+}
+.zstudio-craft-shortcuts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.zstudio-craft-shortcuts .zstudio-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
 }
 .zstudio .zstudio-instruction {
   resize: none;
@@ -1090,7 +1113,7 @@
   flex: none;
 }
 .zstudio .zstudio-instruction:focus-visible { outline: none; }
-.zstudio-composer-context { color: var(--accent); font-size: var(--type-sm); gap: 4px 8px; }
+.zstudio-composer-context { color: var(--accent); font-size: var(--type-xs); gap: 3px 6px; }
 .zstudio-target, .zstudio-picked { min-width: 0; max-width: 48%; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .zstudio-picked {
   max-width: 16em;
@@ -1119,8 +1142,8 @@
 }
 .zstudio-composer-context .zstudio-link {
   min-height: 28px;
-  padding: 2px 7px;
-  font-size: var(--type-sm);
+  padding: 2px 5px;
+  font-size: var(--type-xs);
 }
 .zstudio-composer-foot { border-top: 1px solid var(--line-hair); padding-top: 8px; }
 .zstudio-composer-foot .zstudio-link { display: inline-flex; align-items: center; gap: 5px; }
@@ -1432,6 +1455,7 @@
   .zstudio-versionbar,
   .zstudio-manuscript-toolbar,
   .zstudio-opening,
+  .zstudio-retention-bar,
   .zstudio-quality,
   .zstudio-change
 ) {
@@ -1443,6 +1467,7 @@
   .zstudio-manuscript-toolbar,
   .zstudio-compare-controls,
   .zstudio-readers,
+  .zstudio-retention-bar,
   .zstudio-quality,
   .zstudio-change
 ) {
@@ -1663,6 +1688,107 @@
   border-color: transparent;
   color: var(--accent);
   font-weight: 560;
+}
+.zstudio .zstudio-manuscript-toolbar .btn-ghost.zstudio-hunk-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 26%, transparent);
+  color: var(--accent);
+  font-weight: 560;
+}
+.zstudio .zstudio-manuscript-toolbar .btn-ghost.zstudio-hunk-trigger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-stage));
+  border-color: color-mix(in srgb, var(--accent) 44%, transparent);
+  color: var(--accent);
+}
+.zstudio-hook-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--type-xs);
+  font-weight: 550;
+  line-height: 1.45;
+}
+.zstudio-retention-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-height: 28px;
+  min-width: 0;
+  padding-block: 3px;
+  border-top: 1px solid var(--line-hair);
+}
+.zstudio-retention-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 150px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 2px 6px;
+  font-size: var(--type-xs);
+  color: var(--ink-2);
+  text-align: left;
+}
+.zstudio-retention-summary .ink-icon {
+  flex: none;
+  color: var(--accent);
+}
+.zstudio-retention-summary span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.zstudio-retention-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-left: auto;
+}
+.zstudio .zstudio-retention-select {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--line-hair);
+  background: var(--surface-subtle);
+  color: var(--ink-2);
+  font-size: var(--type-xs);
+}
+.zstudio-retention-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line-hair));
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: 560 var(--type-xs)/1.3 var(--font-ui);
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.zstudio-retention-btn:hover:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.zstudio-retention-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .zstudio-adopt-wrap {
   margin-left: auto;
@@ -1918,6 +2044,29 @@
 
 /* 本章约定与同场试写 A/B */
 .zstudio-brief { border-bottom: 1px solid var(--line-hair); padding: 4px 0 16px; }
+.zstudio-brief-autofill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent);
+  font-size: var(--type-xs);
+  font-weight: 550;
+}
+.zstudio-brief-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+.zstudio-trial-technique {
+  margin-top: 10px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border-left: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--bg-stage));
+  color: var(--ink-1);
+  font: 550 var(--type-xs)/1.5 var(--font-ui);
+}
 .zstudio-trials { display: grid; gap: 14px; padding-top: 10px; }
 .zstudio-trials .zstudio-link { display: inline-flex; align-items: center; gap: 5px; }
 .zstudio-pair {
@@ -2043,9 +2192,9 @@
   .zstudio-work { padding-bottom: 6px; }
   .zstudio-work[data-new="true"] .zstudio-composer { padding: 9px 13px; gap: 4px; }
   .zstudio-work[data-new="true"] .zstudio-instruction { font-size: var(--type-lg); line-height: 1.7; }
-  .zstudio-work[data-new="true"] .zstudio-intro { margin-bottom: 14px; }
+  .zstudio-work[data-new="true"] .zstudio-intro { margin-bottom: 12px; }
+  .zstudio-work[data-new="true"] .zstudio-intro:has(.zstudio-next-handoff) { margin-bottom: 6px; }
   .zstudio-intro .zstudio-intro-actions { margin-top: 10px; gap: 5px 6px; }
-  .zstudio-intro .shelf-landscape { max-height: 80px; opacity: .56; }
   .zstudio-manuscript-head { padding-block: 6px 3px; gap: 2px; }
   .zstudio-manuscript-head h2 { font-size: var(--type-xl); }
   .zstudio-manuscript { padding-bottom: 16px; }
@@ -2213,11 +2362,131 @@
   background: var(--bg-stage);
 }
 .zstudio-mode-pill[aria-pressed="true"] {
-  border-color: color-mix(in srgb, var(--accent) 70%, var(--accent-2));
+  border-color: color-mix(in srgb, var(--accent) 70%, var(--line-focus));
   background: var(--accent-soft);
   color: var(--accent);
   font-weight: 600;
   box-shadow: 0 0 12px -3px color-mix(in srgb, var(--accent) 36%, transparent);
+}
+
+/* 续写承接与期待感推荐/反转合并卡 */
+.zstudio-next-handoff {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--line-bezel);
+  background: var(--bg-elevated);
+  box-shadow: inset 0 1px 0 var(--line-specular), var(--shadow-soft);
+}
+.zstudio-next-handoff[data-suppress-warning="true"] {
+  border-color: color-mix(in srgb, var(--signal-warn) 38%, var(--line-bezel));
+}
+.zstudio-handoff-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.zstudio-handoff-title {
+  font: 600 var(--type-xs)/1.4 var(--font-ui);
+  color: var(--ink-1);
+}
+.zstudio-handoff-pulse {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: 540 var(--type-xs)/1.35 var(--font-ui);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.zstudio-handoff-pulse[data-warn="true"] {
+  background: var(--signal-warn-soft);
+  color: var(--signal-warn);
+}
+.zstudio .zstudio-intro .zstudio-handoff-state {
+  margin-top: 0;
+  font-size: var(--type-xs);
+  line-height: 1.55;
+  color: var(--ink-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.zstudio-handoff-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.zstudio-handoff-chips .zstudio-chip {
+  min-height: 28px;
+  max-width: min(100%, 18em);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.zstudio-handoff-pacing {
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--line-hair));
+  color: var(--ink-1);
+}
+.zstudio-handoff-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line-hair);
+}
+.zstudio .zstudio-handoff-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: 1 1 136px;
+  min-height: 28px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: var(--type-xs);
+  font-weight: 560;
+}
+.zstudio .zstudio-handoff-btn-primary {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 34%, transparent);
+  color: var(--accent);
+}
+.zstudio .zstudio-handoff-btn-primary:hover:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+@media (max-height: 720px) {
+  .zstudio-next-handoff {
+    margin-top: 6px;
+    padding: 8px 10px;
+    gap: 5px;
+  }
+  .zstudio .zstudio-intro .zstudio-handoff-state {
+    -webkit-line-clamp: 1;
+  }
+  .zstudio-handoff-actions {
+    padding-top: 4px;
+    gap: 5px;
+  }
+  .zstudio .zstudio-handoff-btn {
+    height: 28px;
+    min-height: 28px;
+  }
 }
 
 /* 封章记忆官：白话变更单与原生折叠高级时点 */

@@ -79,9 +79,32 @@ import { SearchPanel, type QuoteJump } from "./SearchPanel.js";
 import { StudioDesk, type StudioOpenSource as Source } from "./StudioDesk.js";
 import { StudioImpact } from "./StudioImpact.js";
 import { connectBookAndStudio, type StudioClient } from "./studio-client.js";
+import { DirectorWorkbench, type DirectorMemoryStatus } from "./DirectorWorkbench.js";
+import { autoSealAndSyncChapter, seedBlueprintToBookCodex } from "./director-codex-sync.js";
 import "./navigation.css";
-import { adoptionCreationId, exactSpan, locateSpan, sameCandidate, type OfficialTarget, type StudioCandidate,
-  type WritingTarget } from "../shared/studio-contract.js";
+import {
+  adoptionCreationId,
+  buildUntitledBookFolderName,
+  detectBlueprintDrift,
+  displayDirectorBookTitle,
+  exactSpan,
+  inheritChapterNumbering,
+  locateSpan,
+  parentDirectoryOf,
+  resolveDirectorProfileIds,
+  sameCandidate,
+  suggestSubfolderBookDir,
+  type ChapterBeatPlan,
+  type DirectorDraftResult,
+  type HookArchetype,
+  type NarrativeCraftMode,
+  type OfficialTarget,
+  type Polish,
+  type StoryDirectorBlueprint,
+  type StudioCandidate,
+  type WebNovelChannel,
+  type WritingTarget,
+} from "../shared/studio-contract.js";
 
 interface WorkspaceBinding {
   readonly payload: WorkspacePortDeliveryPayload;
@@ -211,6 +234,7 @@ export function App() {
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [hasSelection, setHasSelection] = useState(false);
   const [selectedQuote, setSelectedQuote] = useState<string | undefined>(undefined);
+  const [inlineAiOpen, setInlineAiOpen] = useState(false);
   const [docked, setDocked] = useState<OfficialTarget | null>(null);
   const [splitStudio, setSplitStudio] = useState(false);
   const [creatingEntity, setCreatingEntity] = useState(false);
@@ -231,7 +255,18 @@ export function App() {
     setSplitStudio(false);
   }, []);
   const [showStudioChapters, setShowStudioChapters] = useState(false);
-  const [launchRequest, setLaunchRequest] = useState<{ id: string; source?: Source; instruction?: string; matrix?: boolean; revise?: boolean; inlineMode?: "selection" | "cursor"; polish?: "dialogue" | "senses" | "plain" | "style"; autoSubmit?: boolean }>();
+  const [launchRequest, setLaunchRequest] = useState<{
+    id: string;
+    source?: Source;
+    instruction?: string;
+    matrix?: boolean;
+    revise?: boolean;
+    inlineMode?: "selection" | "cursor";
+    polish?: Polish;
+    craftMode?: NarrativeCraftMode;
+    hookArchetype?: HookArchetype;
+    autoSubmit?: boolean;
+  }>();
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [styleWorkshopOpen, setStyleWorkshopOpen] = useState(false);
@@ -241,6 +276,18 @@ export function App() {
   const dailyPopoverRef = useRef<HTMLDivElement>(null);
   const [critiqueAnchors, setCritiqueAnchors] = useState<readonly ChapterCritiqueAnchor[]>([]);
   const [focusOpinionRequest, setFocusOpinionRequest] = useState<{ id: string; opinionId: string }>();
+  const [selectedChannel, setSelectedChannel] = useState<WebNovelChannel>("urban_hook");
+  const [heroIdeaForDirector, setHeroIdeaForDirector] = useState("");
+  const [directorBlueprint, setDirectorBlueprint] = useState<StoryDirectorBlueprint | null>(null);
+  const [directorBlueprintLoadedMountId, setDirectorBlueprintLoadedMountId] = useState<string | null>(null);
+  const [dismissedTakeoverMountId, setDismissedTakeoverMountId] = useState<string | null>(null);
+  const [takeoverBootstrapping, setTakeoverBootstrapping] = useState(false);
+  const [directorOverviewOpen, setDirectorOverviewOpen] = useState(false);
+  const [directorMemoryStatus, setDirectorMemoryStatus] = useState<DirectorMemoryStatus>({ state: "idle" });
+  const lastAdoptedDirectorBodyRef = useRef<Map<string, string>>(new Map());
+  const directorBlueprintRef = useRef<StoryDirectorBlueprint | null>(null);
+  directorBlueprintRef.current = directorBlueprint;
+  const lastCreateContextRef = useRef<{ readonly idea?: string; readonly intent?: OnboardingEntryIntent }>({});
 
   const mountedBookId = shellState.session.kind === "mounted" ? shellState.session.bookId : null;
   const handleWordCountChange = useCallback((chapterId: string, count: number) => {
@@ -266,6 +313,18 @@ export function App() {
   const composing = useSyncExternalStore(
     useCallback((notify) => chapter?.subscribe(notify) ?? (() => {}), [chapter]),
     () => chapter?.view.composing ?? false,
+  );
+  const activeChapterBody = useSyncExternalStore(
+    useCallback((notify) => chapter?.subscribe(notify) ?? (() => {}), [chapter]),
+    () => chapter?.confirmedBody ?? "",
+  );
+  const activeChapterTitle = useSyncExternalStore(
+    useCallback((notify) => chapter?.subscribe(notify) ?? (() => {}), [chapter]),
+    () => chapter?.view.title ?? "",
+  );
+  const activeChapterSha = useSyncExternalStore(
+    useCallback((notify) => chapter?.subscribe(notify) ?? (() => {}), [chapter]),
+    () => chapter?.view.sha ?? "",
   );
   const [recoveries, setRecoveries] = useState<ReadonlyArray<BookRecoveryCandidate>>([]);
   const [candidate, setCandidate] = useState<BookRecoveryCandidate | null>(null);
@@ -360,6 +419,7 @@ export function App() {
     chapterRef.current?.dispose();
     setHasSelection(false);
     setSelectedQuote(undefined);
+    setInlineAiOpen(false);
     const nextChapter = doc?.kind === "chapter" && workspace !== null
       ? new ChapterSession(doc, workspace, () => void refreshRecoveries(), (title) => {
           setListing((previous) => previous === null ? null : {
@@ -404,6 +464,7 @@ export function App() {
       setSplitStudio(false);
       setCreatingEntity(false);
       setSelectedQuote(undefined);
+      setInlineAiOpen(false);
       setMaintenance(null);
       setMaintenanceNotice(null);
     }
@@ -424,6 +485,13 @@ export function App() {
       setFirstChapter(null);
       setResumableFirstChapter(null);
       setGuideOpen(false);
+      setDirectorBlueprint(null);
+      setDirectorBlueprintLoadedMountId(null);
+      setDismissedTakeoverMountId(null);
+      setTakeoverBootstrapping(false);
+      setDirectorOverviewOpen(false);
+      setDirectorMemoryStatus({ state: "idle" });
+      lastAdoptedDirectorBodyRef.current.clear();
       showDocument(null, null, null);
       if (next.session.kind === "diagnostic") {
         mainLeaving.current = false;
@@ -450,6 +518,7 @@ export function App() {
         setSplitStudio(false);
         setCreatingEntity(false);
         setSelectedQuote(undefined);
+        setInlineAiOpen(false);
         setRailTab("chapters");
         setCollapsedVolumes(new Set());
         setOpenThreadIds(new Set());
@@ -463,6 +532,13 @@ export function App() {
         setShelfOnboardingReplay(false);
         setShelfGuidedOpen(false);
         setGuideOpen(false);
+        setDirectorBlueprint(null);
+        setDirectorBlueprintLoadedMountId(null);
+        setDismissedTakeoverMountId(null);
+        setTakeoverBootstrapping(false);
+        setDirectorOverviewOpen(false);
+        setDirectorMemoryStatus({ state: "idle" });
+        lastAdoptedDirectorBodyRef.current.clear();
         showDocument(null, null, null);
         mainLeaving.current = false;
       }
@@ -485,53 +561,78 @@ export function App() {
           const batch = pending.payload;
           const volId = nextListing.book.volumes[0].id;
           let firstCreatedId: string | null = null;
+          let importedCount = 0;
+          let importFailure: string | null = null;
           setMaintenanceNotice(`正在导入「${batch.bookTitle}」（共 ${batch.chapters.length} 章）…`);
-          for (let i = 0; i < batch.chapters.length; i += 1) {
-            if (bindingRef.current !== binding) return;
-            const item = batch.chapters[i]!;
-            const created = await connected.createChapter({
-              mountId: payload.mountId,
-              saveId: `imp_create_${crypto.randomUUID()}`,
-              volumeId: volId,
-              title: item.title,
-              editSeq: 1,
-            });
-            if (created.status !== "saved") {
-              setReadError(`导入第 ${i + 1} 章《${item.title}》失败：${created.message}`);
-              break;
-            }
-            const disk = await connected.read({ id: created.chapterId });
-            if (disk.kind === "chapter" && item.body.length > 0) {
-              const saved = await connected.save({
+          try {
+            for (let i = 0; i < batch.chapters.length; i += 1) {
+              if (bindingRef.current !== binding) return;
+              const item = batch.chapters[i]!;
+              const created = await connected.createChapter({
                 mountId: payload.mountId,
-                saveId: `imp_save_${crypto.randomUUID()}`,
-                chapterId: disk.id,
-                editSeq: 2,
-                expectedFileHash: disk.fileHashHex,
-                expectedCheckoutToken: disk.checkoutToken,
-                target: {
-                  rawText: `${disk.rawText}${item.body}`,
-                  hasBom: disk.hasBom,
-                },
+                saveId: `imp_create_${crypto.randomUUID()}`,
+                volumeId: volId,
+                title: item.title,
+                editSeq: 1,
               });
-              if (saved.status !== "saved") {
-                setReadError(`写入第 ${i + 1} 章正文失败：${saved.message}`);
+              if (created.status !== "saved") {
+                importFailure = `导入第 ${i + 1} 章《${item.title}》失败：${created.message}`;
+                break;
               }
+              // createChapter 落盘后须刷新一次目录索引，否则紧随其后的 read({ id }) 会在旧缓存快照中报 UNKNOWN_DOCUMENT_ID。
+              await connected.list();
+              if (bindingRef.current !== binding) return;
+              const disk = await connected.read({ id: created.chapterId });
+              if (disk.kind === "chapter" && item.body.length > 0) {
+                const head = disk.rawText.endsWith("\n") ? disk.rawText : `${disk.rawText}\n`;
+                const saved = await connected.save({
+                  mountId: payload.mountId,
+                  saveId: `imp_save_${crypto.randomUUID()}`,
+                  chapterId: disk.id,
+                  editSeq: 2,
+                  expectedFileHash: disk.fileHashHex,
+                  expectedCheckoutToken: disk.checkoutToken,
+                  target: {
+                    rawText: `${head}${item.body}`,
+                    hasBom: disk.hasBom,
+                  },
+                });
+                if (saved.status !== "saved") {
+                  importFailure = `写入第 ${i + 1} 章正文失败：${saved.message}`;
+                  break;
+                }
+              }
+              importedCount += 1;
+              if (firstCreatedId === null) firstCreatedId = created.chapterId;
             }
-            if (firstCreatedId === null) firstCreatedId = created.chapterId;
-          }
-          const refreshed = await connected.list();
-          if (bindingRef.current !== binding) return;
-          setListing(refreshed);
-          setClient(connected);
-          setStudio(connectedPorts.studio);
-          setLauncherOpen(false);
-          setActionError(null);
-          setMaintenanceNotice(`已完成导入「${batch.bookTitle}」，共 ${batch.chapters.length} 章。`);
-          if (firstCreatedId) {
-            const firstDoc = await connected.read({ id: firstCreatedId });
-            if (bindingRef.current === binding && firstDoc.kind === "chapter") {
-              showDocument(firstDoc, `id:${firstDoc.id}`, connected);
+          } catch (importErr) {
+            importFailure = `导入「${batch.bookTitle}」中断：${errorMessage(importErr)}`;
+          } finally {
+            if (bindingRef.current === binding) {
+              const refreshed = await connected.list().catch(() => nextListing);
+              if (bindingRef.current === binding) {
+                setListing(refreshed);
+                setClient(connected);
+                setStudio(connectedPorts.studio);
+                setDirectorBlueprint(null);
+                setDirectorBlueprintLoadedMountId(payload.mountId);
+                setLauncherOpen(false);
+                setActionError(null);
+                if (importFailure !== null) {
+                  setReadError(importFailure);
+                  setMaintenanceNotice({ error: importFailure });
+                } else {
+                  setReadError(null);
+                  setMaintenanceNotice(`已完成导入「${batch.bookTitle}」，共 ${importedCount} 章。`);
+                }
+                const targetChapterId = firstCreatedId ?? refreshed.chapters[0]?.id ?? null;
+                if (targetChapterId) {
+                  const firstDoc = await connected.read({ id: targetChapterId }).catch(() => null);
+                  if (bindingRef.current === binding && firstDoc?.kind === "chapter") {
+                    showDocument(firstDoc, `id:${firstDoc.id}`, connected);
+                  }
+                }
+              }
             }
           }
           return;
@@ -539,6 +640,16 @@ export function App() {
         setListing(nextListing);
         setClient(connected);
         setStudio(connectedPorts.studio);
+        void connectedPorts.studio.getBlueprint?.().then((bp) => {
+          if (bindingRef.current === binding) {
+            setDirectorBlueprint(bp ?? null);
+            setDirectorBlueprintLoadedMountId(payload.mountId);
+          }
+        }).catch(() => {
+          if (bindingRef.current === binding) {
+            setDirectorBlueprintLoadedMountId(payload.mountId);
+          }
+        });
         if (!sameBook && nextListing.chapters.length === 0 && nextListing.book.volumes.length > 0 &&
             nextListing.diagnostics.length === 0 && nextListing.entities.length === 0) {
           setStudioOpen(true);
@@ -695,9 +806,16 @@ export function App() {
       setPendingHandoff(nextPending);
       if (active === null) return;
       setFirstChapter(active);
+      setHeroIdeaForDirector(active.idea);
       setResumableFirstChapter(null);
       setOnboardingEntry(undefined);
       setShowStarterExample(false);
+      setSelectedShelfPath(null);
+      setShelfOnboardingReplay(false);
+      // 携带灵感新建的空白书默认直达「爆款网文总导演立项舱」，不再被旧侧栏全屏盖住；作者仍可随时切去自由伴写台。
+      setStudioOpen(false);
+      setShowStudioChapters(false);
+      return;
     } else {
       const { entry, nextPending } = consumeNewBookHandoff({ ...context, pending: pendingHandoff });
       setPendingHandoff(nextPending);
@@ -777,14 +895,26 @@ export function App() {
     }
   }
 
+  function suggestRecentBookSubfolder(rawTitle: string): string | null {
+    const recentFirst = shellState.recentBooks[0];
+    if (!recentFirst) return null;
+    const parent = parentDirectoryOf(recentFirst.bookDir);
+    if (parent.length === 0) return null;
+    const effectiveFolder = rawTitle.trim() || buildUntitledBookFolderName();
+    return suggestSubfolderBookDir(parent, effectiveFolder, "新作品");
+  }
+
   async function handleHeroCreate(idea: string, intent: OnboardingEntryIntent) {
     pendingImportRef.current = null;
+    setHeroIdeaForDirector(idea);
+    lastCreateContextRef.current = { idea, intent };
     const trimmedDir = dirInput.trim();
-    const targetDir = trimmedDir.length > 0 ? trimmedDir : await handlePickDirectory();
-    if (targetDir === null || targetDir.trim().length === 0) return;
     const title = titleInput.trim();
+    const autoDir = trimmedDir.length === 0 ? suggestRecentBookSubfolder(title) : null;
+    const targetDir = trimmedDir.length > 0 ? trimmedDir : (autoDir ?? await handlePickDirectory());
+    if (targetDir === null || targetDir.trim().length === 0) return;
     await openBook(
-      { mode: "new", bookDir: targetDir.trim(), ...(title.length > 0 ? { title } : {}) },
+      { mode: "new", bookDir: targetDir.trim(), title: title || "未命名新书" },
       idea,
       intent,
     );
@@ -799,6 +929,23 @@ export function App() {
 
   async function handleCreateNew(guidedIdea?: string) {
     pendingImportRef.current = null;
+    if (guidedIdea !== undefined && guidedIdea.trim().length > 0) {
+      setHeroIdeaForDirector(guidedIdea);
+      lastCreateContextRef.current = { idea: guidedIdea };
+    } else {
+      lastCreateContextRef.current = {};
+    }
+    const title = titleInput.trim();
+    if (dirInput.trim().length === 0 && guidedIdea !== undefined) {
+      const autoDir = suggestRecentBookSubfolder(title);
+      if (autoDir !== null) {
+        await openBook(
+          { mode: "new", bookDir: autoDir, title: title || "未命名新书" },
+          guidedIdea,
+        );
+        return;
+      }
+    }
     const resolved = await resolveCreateDirectory({
       dirInput,
       guidedIdea,
@@ -809,10 +956,32 @@ export function App() {
       setActionError(resolved.message);
       return;
     }
-    const title = titleInput.trim();
     await openBook(
-      { mode: "new", bookDir: resolved.bookDir, ...(title.length > 0 ? { title } : {}) },
+      {
+        mode: "new",
+        bookDir: resolved.bookDir,
+        ...(title.length > 0 ? { title } : guidedIdea !== undefined ? { title: "未命名新书" } : {}),
+      },
       guidedIdea,
+    );
+  }
+
+  async function handleAutoSubfolderCreate(baseDir: string, idea?: string, intent?: OnboardingEntryIntent) {
+    pendingImportRef.current = null;
+    const effectiveIdea = idea?.trim() || lastCreateContextRef.current.idea;
+    const effectiveIntent = intent ?? lastCreateContextRef.current.intent;
+    if (effectiveIdea) setHeroIdeaForDirector(effectiveIdea);
+    const title = titleInput.trim();
+    const subfolder = suggestSubfolderBookDir(baseDir, title || buildUntitledBookFolderName(), "新作品");
+    setDirInput(subfolder);
+    await openBook(
+      {
+        mode: "new",
+        bookDir: subfolder,
+        ...(title.length > 0 ? { title } : effectiveIdea ? { title: "未命名新书" } : {}),
+      },
+      effectiveIdea,
+      effectiveIntent,
     );
   }
 
@@ -860,6 +1029,39 @@ export function App() {
     setReadError(null);
     try {
       if (previous !== null && !(await previous.prepareLeave())) return;
+      if (bindingRef.current !== binding) return;
+      // 离开当前章时仅执行纯本地手改偏离检测并落盘至本机 studio.json（零云端请求）
+      const activeBp = directorBlueprintRef.current;
+      const baseline = previous !== null ? lastAdoptedDirectorBodyRef.current.get(previous.document.id) : undefined;
+      if (previous !== null && baseline !== undefined && activeBp !== null && previous.confirmedBody !== baseline) {
+        const chapterOrder =
+          activeBp.plannedChapters.find((p) => p.chapterId === previous.document.id)?.order ??
+          listing?.chapters.find((c) => c.id === previous.document.id)?.order ??
+          0;
+        if (chapterOrder > 0) {
+          const drift = detectBlueprintDrift({
+            chapterId: previous.document.id,
+            chapterOrder,
+            chapterBody: previous.confirmedBody,
+            baselineAdoptedBody: baseline,
+            blueprint: activeBp,
+          });
+          if (drift !== null) {
+            lastAdoptedDirectorBodyRef.current.set(previous.document.id, previous.confirmedBody);
+            const bpWithDrift: StoryDirectorBlueprint = {
+              ...activeBp,
+              driftNotice: drift,
+              updatedAt: Date.now(),
+            };
+            const persisted = await binding.studio.saveBlueprint(bpWithDrift).catch(() => bpWithDrift);
+            if (bindingRef.current === binding) {
+              const resolvedBp = persisted ?? bpWithDrift;
+              directorBlueprintRef.current = resolvedBp;
+              setDirectorBlueprint(resolvedBp);
+            }
+          }
+        }
+      }
       if (bindingRef.current === binding) await action(binding);
     } catch (error) {
       if (bindingRef.current === binding) reportError(errorMessage(error));
@@ -1285,6 +1487,374 @@ export function App() {
     }
   }
 
+  function triggerBackgroundMemorySync(
+    chapterId: string,
+    listingSnapshot: BookWorkspaceListing,
+    blueprintOverride?: StoryDirectorBlueprint | null,
+  ) {
+    const binding = bindingRef.current;
+    const activeBlueprint = blueprintOverride !== undefined ? blueprintOverride : directorBlueprint;
+    const { writerProfileId } = resolveDirectorProfileIds(
+      shellState.profilesCorrupt ? [] : shellState.profiles,
+      activeBlueprint?.modelRouting,
+    );
+    if (binding === null || writerProfileId === null) return;
+    const matchedIdx = listingSnapshot.chapters.findIndex((item) => item.id === chapterId);
+    const chapterOrder =
+      listingSnapshot.chapters[matchedIdx]?.order ??
+      (matchedIdx >= 0 ? matchedIdx + 1 : undefined);
+    const baselineAdoptedBody = lastAdoptedDirectorBodyRef.current.get(chapterId);
+    setDirectorMemoryStatus({ state: "syncing", chapterId });
+    void autoSealAndSyncChapter({
+      studioClient: binding.studio,
+      bookClient: binding.client,
+      listing: listingSnapshot,
+      chapterId,
+      profileId: writerProfileId,
+      blueprint: activeBlueprint,
+      ...(chapterOrder !== undefined ? { chapterOrder } : {}),
+      ...(baselineAdoptedBody !== undefined ? { baselineAdoptedBody } : {}),
+    }).then(async (result) => {
+      if (bindingRef.current !== binding) return;
+      setDirectorMemoryStatus({
+        state: "synced",
+        chapterId,
+        syncedCount: result.syncedCount,
+        oneLiner: result.seal.oneLiner,
+      });
+      if (result.driftNotice !== null && activeBlueprint !== null) {
+        const latestBp = (await binding.studio.getBlueprint().catch(() => null)) ?? activeBlueprint;
+        if (bindingRef.current === binding && latestBp !== null) {
+          const bpWithDrift: StoryDirectorBlueprint = {
+            ...latestBp,
+            driftNotice: result.driftNotice,
+            updatedAt: Date.now(),
+          };
+          const persisted = await binding.studio.saveBlueprint(bpWithDrift).catch(() => bpWithDrift);
+          if (bindingRef.current === binding) {
+            setDirectorBlueprint(persisted ?? bpWithDrift);
+          }
+        }
+      }
+      const freshListing = await binding.client.list().catch(() => null);
+      if (bindingRef.current === binding && freshListing !== null) {
+        setListing(freshListing);
+      }
+    }).catch((cause: unknown) => {
+      if (bindingRef.current !== binding) return;
+      setDirectorMemoryStatus({
+        state: "error",
+        chapterId,
+        message: errorMessage(cause),
+      });
+    });
+  }
+
+  async function seedTakeoverCodexInBackground(
+    binding: WorkspaceBinding,
+    currentListing: BookWorkspaceListing,
+    bootstrapped: StoryDirectorBlueprint,
+  ): Promise<number> {
+    const firstChapterId = currentListing.chapters[0]?.id;
+    if (!firstChapterId || bootstrapped.entities.length === 0) return 0;
+    const seedResult = await seedBlueprintToBookCodex({
+      client: binding.client,
+      listing: currentListing,
+      chapterId: firstChapterId,
+      blueprint: bootstrapped,
+    }).catch(() => ({ seededEntities: 0, seededFacts: 0, styleSaved: false, warnings: [] }));
+    if (bindingRef.current !== binding) return 0;
+    if (seedResult.seededEntities > 0 || seedResult.seededFacts > 0 || seedResult.styleSaved) {
+      const freshListing = await binding.client.list().catch(() => null);
+      if (bindingRef.current === binding && freshListing !== null) {
+        setListing(freshListing);
+      }
+    }
+    return seedResult.seededEntities;
+  }
+
+  function handleDirectorBlueprintChange(nextBp: StoryDirectorBlueprint | null) {
+    const prevBp = directorBlueprintRef.current;
+    directorBlueprintRef.current = nextBp;
+    setDirectorBlueprint(nextBp);
+
+    const binding = bindingRef.current;
+    if (binding === null || listing === null || nextBp === null) return;
+
+    // 1. 旧书在总览舱点反推接管拿到首份蓝图时，立即幂等种入人设卡，防止作者跳步直接点左栏待写章时设定为空
+    if (prevBp === null && listing.chapters.length > 0 && nextBp.entities.length > 0) {
+      void seedTakeoverCodexInBackground(binding, listing, nextBp);
+    }
+
+    // 2. 若当前打开的是刚物化但尚未写正文的空章，且重排/顺延更新了该章标题，则自动同步空章章题（绝不触碰已有正文）
+    const cur = chapterRef.current;
+    if (cur !== null && cur.confirmedBody.trim().length === 0 && !cur.needsProtection) {
+      const matched = nextBp.plannedChapters.find((plan) => plan.chapterId === cur.document.id);
+      if (matched !== undefined && matched.title.trim().length > 0) {
+        const otherTitles = listing.chapters.filter((c) => c.id !== cur.document.id).map((c) => c.title);
+        const desiredTitle = inheritChapterNumbering(otherTitles, matched.order, matched.title);
+        if (desiredTitle.length > 0 && desiredTitle !== cur.document.title) {
+          cur.confirm({ ...cur.initialText, title: desiredTitle, rawBody: cur.confirmedBody });
+          void cur.flush().then(async (ok) => {
+            if (!ok || bindingRef.current !== binding || chapterRef.current !== cur) return;
+            const fresh = await binding.client.read({ id: cur.document.id }).catch(() => null);
+            if (
+              bindingRef.current === binding &&
+              chapterRef.current === cur &&
+              fresh?.kind === "chapter" &&
+              fresh.body.trim().length === 0
+            ) {
+              showDocument(fresh, `id:${fresh.id}`, binding.client);
+            }
+          });
+        }
+      }
+    }
+  }
+
+  async function handleQuickTakeoverManuscript() {
+    const binding = bindingRef.current;
+    if (binding === null || listing === null || takeoverBootstrapping) return;
+    const { plannerProfileId } = resolveDirectorProfileIds(
+      shellState.profilesCorrupt ? [] : shellState.profiles,
+    );
+    if (plannerProfileId === null) {
+      setDirectorOverviewOpen(true);
+      openProfileWindow();
+      return;
+    }
+    setTakeoverBootstrapping(true);
+    setReadError(null);
+    try {
+      const bootstrapped = await binding.studio.bootstrapBlueprintFromManuscript({
+        channel: selectedChannel,
+        profileId: plannerProfileId,
+      });
+      if (bindingRef.current !== binding) return;
+      directorBlueprintRef.current = bootstrapped;
+      setDirectorBlueprint(bootstrapped);
+      setDirectorOverviewOpen(true);
+      const seededCount = await seedTakeoverCodexInBackground(binding, listing, bootstrapped);
+      if (bindingRef.current !== binding) return;
+      setMaintenanceNotice(
+        seededCount > 0
+          ? `已通读现有章节、同步 ${seededCount} 项人物设定并续排后 3 章分场，请确认或直接切去写作。`
+          : "已通读现有章节并反推总导演蓝图与后 3 章分场，请确认或直接切去写作。",
+      );
+    } catch (cause) {
+      if (bindingRef.current === binding) {
+        setMaintenanceNotice({ error: `反推接管失败：${errorMessage(cause)}` });
+      }
+    } finally {
+      if (bindingRef.current === binding) setTakeoverBootstrapping(false);
+    }
+  }
+
+  async function handleCommitDirectorBlueprint(nextBlueprint: StoryDirectorBlueprint) {
+    const binding = bindingRef.current;
+    if (binding === null || listing === null) {
+      throw new Error("当前书库尚未就绪，请稍后再试。");
+    }
+    const firstVolume = listing.book.volumes[0];
+    if (firstVolume === undefined) {
+      throw new Error("当前书库缺少可用卷目录，无法创建第一章。");
+    }
+    const hadExistingChapters = listing.chapters.length > 0;
+    let workingListing = listing;
+    let firstChapterId = listing.chapters[0]?.id ?? null;
+    const firstPlan = nextBlueprint.plannedChapters[0];
+    if (firstChapterId === null) {
+      const ch1Title = inheritChapterNumbering(
+        listing.chapters.map((ch) => ch.title),
+        firstPlan?.order ?? 1,
+        firstPlan?.title || "开篇",
+      );
+      const created = await binding.client.createChapter({
+        mountId: binding.payload.mountId,
+        volumeId: firstVolume.id,
+        title: ch1Title,
+        saveId: crypto.randomUUID(),
+        editSeq: 1,
+      });
+      if (created.status !== "saved") {
+        throw new Error(created.message);
+      }
+      workingListing = await binding.client.list();
+      if (bindingRef.current !== binding) return;
+      firstChapterId = created.chapterId;
+    }
+
+    const seedResult = await seedBlueprintToBookCodex({
+      client: binding.client,
+      listing: workingListing,
+      chapterId: firstChapterId,
+      blueprint: nextBlueprint,
+    });
+    if (bindingRef.current !== binding) return;
+
+    const linkedBlueprint: StoryDirectorBlueprint = {
+      ...nextBlueprint,
+      plannedChapters: nextBlueprint.plannedChapters.map((plan, idx) =>
+        plan.chapterId
+          ? plan
+          : idx === 0 && plan.order === 1
+            ? { ...plan, chapterId: firstChapterId }
+            : plan,
+      ),
+      updatedAt: Date.now(),
+    };
+    const savedBlueprint = await binding.studio.saveBlueprint(linkedBlueprint);
+    if (bindingRef.current !== binding) return;
+
+    const refreshedListing = await binding.client.list();
+    if (bindingRef.current !== binding) return;
+
+    setDirectorBlueprint(savedBlueprint ?? linkedBlueprint);
+    setDirectorOverviewOpen(false);
+    setListing(refreshedListing);
+    setResumableFirstChapter(null);
+    setRailTab("chapters");
+    closeStudio();
+
+    if (!hadExistingChapters || chapterRef.current === null) {
+      const firstDoc = await binding.client.read({ id: firstChapterId });
+      if (bindingRef.current !== binding) return;
+      showDocument(firstDoc, `id:${firstChapterId}`, binding.client);
+    }
+    const seedSummary = hadExistingChapters
+      ? `已接管本书并同步写入 ${seedResult.seededEntities} 项设定${seedResult.styleSaved ? "与拆书文风" : ""}。`
+      : `已立项并写入 ${seedResult.seededEntities} 项设定${seedResult.styleSaved ? "与拆书文风" : ""}，开始撰写第一章。`;
+    setMaintenanceNotice(seedResult.warnings.length > 0 ? { error: `${seedSummary}（注意：${seedResult.warnings[0]}）` } : seedSummary);
+  }
+
+  async function handleMaterializePlannedChapter(plan: ChapterBeatPlan) {
+    const binding = bindingRef.current;
+    if (binding === null || listing === null) return;
+    const existingById = plan.chapterId ? listing.chapters.find((ch) => ch.id === plan.chapterId) : undefined;
+    const existingByOrder = listing.chapters.find((ch) => ch.order === plan.order);
+    const existing = existingById ?? existingByOrder;
+    if (existing !== undefined) {
+      setDirectorOverviewOpen(false);
+      handleReadById(existing.id);
+      return;
+    }
+    const targetVolume = listing.book.volumes.at(-1) ?? listing.book.volumes[0];
+    if (targetVolume === undefined) return;
+    const chapterTitle = inheritChapterNumbering(
+      listing.chapters.map((ch) => ch.title),
+      plan.order,
+      plan.title,
+    );
+    await navigate(async (b) => {
+      const created = await b.client.createChapter({
+        mountId: b.payload.mountId,
+        volumeId: targetVolume.id,
+        title: chapterTitle,
+        saveId: crypto.randomUUID(),
+        editSeq: 1,
+      });
+      if (created.status !== "saved") {
+        throw new Error(created.message);
+      }
+      const nextListing = await b.client.list();
+      const doc = await b.client.read({ id: created.chapterId });
+      if (bindingRef.current !== b) return;
+      const latestBp = directorBlueprintRef.current;
+      if (latestBp !== null) {
+        const updatedBp: StoryDirectorBlueprint = {
+          ...latestBp,
+          plannedChapters: latestBp.plannedChapters.map((item) =>
+            item.order === plan.order ? { ...item, chapterId: created.chapterId } : item,
+          ),
+          updatedAt: Date.now(),
+        };
+        const persisted = await b.studio.saveBlueprint(updatedBp).catch(() => updatedBp);
+        if (bindingRef.current === b) {
+          const resolvedBp = persisted ?? updatedBp;
+          directorBlueprintRef.current = resolvedBp;
+          setDirectorBlueprint(resolvedBp);
+        }
+      }
+      setListing(nextListing);
+      setRailTab("chapters");
+      setCollapsedVolumes((prev) => {
+        if (!prev.has(targetVolume.id)) return prev;
+        const next = new Set(prev);
+        next.delete(targetVolume.id);
+        return next;
+      });
+      setDirectorOverviewOpen(false);
+      closeStudio();
+      showDocument(doc, `id:${created.chapterId}`, b.client);
+    });
+  }
+
+  async function handleAdoptDirectorDraft(result: DirectorDraftResult, plan: ChapterBeatPlan) {
+    const binding = bindingRef.current;
+    if (binding === null) throw new Error("当前书库尚未连接，请稍后重试。");
+    const adoptedChapterId = await adoptWritingCandidate(result.topicId, result.candidate);
+    if (bindingRef.current !== binding) return;
+    lastAdoptedDirectorBodyRef.current.set(adoptedChapterId, result.candidate.text);
+
+    let nextBlueprint = directorBlueprint;
+    if (nextBlueprint !== null) {
+      const updated: StoryDirectorBlueprint = {
+        ...nextBlueprint,
+        plannedChapters: nextBlueprint.plannedChapters.map((item) =>
+          item.order === plan.order
+            ? { ...plan, chapterId: adoptedChapterId, status: "drafted" }
+            : item,
+        ),
+        updatedAt: Date.now(),
+      };
+      nextBlueprint = (await binding.studio.saveBlueprint(updated).catch(() => updated)) ?? updated;
+      if (bindingRef.current === binding) setDirectorBlueprint(nextBlueprint);
+    }
+
+    const refreshedListing = await binding.client.list().catch(() => listing);
+    if (bindingRef.current !== binding) return;
+    if (refreshedListing !== null) {
+      setListing(refreshedListing);
+      if (nextBlueprint === null || nextBlueprint.autoMemoryEnabled) {
+        triggerBackgroundMemorySync(adoptedChapterId, refreshedListing, nextBlueprint);
+      }
+    }
+    setMaintenanceNotice("已采纳落稿，正在后台同步本章时间线与人物设定。");
+  }
+
+  async function handleAdvanceToNextPlannedChapter(currentOrder: number) {
+    const binding = bindingRef.current;
+    if (binding === null || listing === null) return;
+    const nextOrder = currentOrder + 1;
+    const existingPlan = directorBlueprint?.plannedChapters.find((item) => item.order === nextOrder);
+    if (existingPlan !== undefined) {
+      await handleMaterializePlannedChapter(existingPlan);
+      return;
+    }
+    const { plannerProfileId } = resolveDirectorProfileIds(
+      shellState.profilesCorrupt ? [] : shellState.profiles,
+      directorBlueprint?.modelRouting,
+    );
+    if (plannerProfileId === null) {
+      setMaintenanceNotice({ error: "已到达当前章纲末尾，请先配置可用 AI 模型以续排后续章节。" });
+      openProfileWindow();
+      return;
+    }
+    const extended = await binding.studio.regenerateChapterBeats({
+      order: nextOrder,
+      twistHint: "紧接上一章章末钩子，自动续排后 3 章剧情推进与爽点高潮",
+      profileId: plannerProfileId,
+    });
+    if (bindingRef.current !== binding) return;
+    setDirectorBlueprint(extended);
+    const nextPlan =
+      extended.plannedChapters.find((item) => item.order === nextOrder) ??
+      extended.plannedChapters.find((item) => !item.chapterId && item.order > currentOrder);
+    if (nextPlan !== undefined) {
+      await handleMaterializePlannedChapter(nextPlan);
+    }
+  }
+
   function handleRead(ref: BookReadRef, key: string) {
     return navigate(async (binding) => {
       const doc = await binding.client.read(ref);
@@ -1551,6 +2121,32 @@ export function App() {
     selectedQuote,
   });
 
+  // 专注模式下即使焦点落在 document.body（左侧栏已卸载），按 Esc 也必须稳定退出专注。
+  useEffect(() => {
+    if (!focused) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key !== "Escape" ||
+        event.isComposing ||
+        event.defaultPrevented ||
+        launcherOpen ||
+        guideOpen ||
+        importModalOpen ||
+        styleWorkshopOpen ||
+        document.querySelector("dialog[open], :popover-open")
+      ) {
+        return;
+      }
+      if (studioOpen && (docked !== null || splitStudio) && event.target instanceof Element && event.target.closest(".formal-stage")) {
+        return;
+      }
+      event.preventDefault();
+      setFocused(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [focused, launcherOpen, guideOpen, importModalOpen, styleWorkshopOpen, studioOpen, docked, splitStudio]);
+
   function handleToggleVolume(volumeId: string) {
     setCollapsedVolumes((prev) => {
       const next = new Set(prev);
@@ -1612,14 +2208,40 @@ export function App() {
             data-testid="session-status-pill"
           >
             {session.kind === "idle" && "未打开书库"}
-            {session.kind === "mounted" && session.title}
-            {session.kind === "reconnecting" && `${session.title} · 正在重新连接文件仓`}
+            {session.kind === "mounted" && displayDirectorBookTitle(session.title, directorBlueprint)}
+            {session.kind === "reconnecting" && `${displayDirectorBookTitle(session.title, directorBlueprint)} · 正在重新连接文件仓`}
             {session.kind === "diagnostic" &&
               `只读诊断 · ${session.diagnostic.code} · ${session.bookDir}`}
           </span>
         </div>
 
         <div className="chrome-actions">
+          {listing !== null && studio !== null && !focused && (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              data-testid="director-blueprint-toggle"
+              aria-pressed={directorOverviewOpen || (listing.chapters.length === 0 && !studioOpen)}
+              title="打开或收起爆款网文总导演蓝图总览"
+              onClick={() => {
+                setGuideOpen(false);
+                closeMoreMenu();
+                if (listing.chapters.length === 0) {
+                  if (studioOpen) closeStudio();
+                  setDirectorOverviewOpen(false);
+                  return;
+                }
+                if (studioOpen) {
+                  closeStudio();
+                  setDirectorOverviewOpen(true);
+                } else {
+                  setDirectorOverviewOpen((prev) => !prev);
+                }
+              }}
+            >
+              <InkIcon name="sparkle" size={14} />总导演
+            </button>
+          )}
           {!focused && <button type="button" className="btn btn-ghost" data-testid="profile-manage"
             title="管理 AI 模型、密钥与切换常用档案" onClick={openProfileWindow}>
             <span className="profile-status-dot" data-ready={hasConfiguredProfile && !shellState.profilesCorrupt} aria-hidden="true" />
@@ -1796,6 +2418,9 @@ export function App() {
         onGuidedCreate={(idea) => void handleCreateNew(idea)}
         onHeroCreate={(idea, intent) => void handleHeroCreate(idea, intent)}
         onImportManuscript={() => setImportModalOpen(true)}
+        selectedChannel={selectedChannel}
+        onSelectChannel={setSelectedChannel}
+        onAutoSubfolderCreate={(baseDir, idea, intent) => void handleAutoSubfolderCreate(baseDir, idea, intent)}
         guidedOpen={shelfGuidedOpen}
         onGuidedOpenChange={setShelfGuidedOpen}
         onDismiss={() => { setLauncherOpen(false); shelfToggle.current?.focus(); }}
@@ -1904,6 +2529,8 @@ export function App() {
             onStartCreateEntity={handleStartCreateEntity}
             onShowCandidate={(item) => void showCandidate(item)}
             onOpenStyleWorkshop={client !== null ? () => setStyleWorkshopOpen(true) : undefined}
+            plannedChapters={directorBlueprint?.plannedChapters}
+            onMaterializePlannedChapter={(plan) => void handleMaterializePlannedChapter(plan)}
           />
 
           <div className="workspace-center" data-companion={companionLayout}>
@@ -1913,6 +2540,10 @@ export function App() {
               onShow={() => { setStudioOpen(true); setShowStudioChapters(false); }} onClose={closeStudio}
               captureTarget={captureWritingTarget} onAdopt={adoptWritingCandidate} onReadChapter={handleReadById}
               onOpenHunkDiff={handleOpenHunkDiff}
+              inlineAiOpen={inlineAiOpen}
+              onRequestInlineAi={() => {
+                chapterEditorRef.current?.openInlineAi?.("selection");
+              }}
               hasSelection={hasSelection} session={chapter} onDockChange={setDocked} onSplitChange={setSplitStudio}
               onPlant={() => beginMaintenance({ kind: "plant" })} maintenanceEpoch={maintenanceEpoch}
               onOpenSource={openSource} onFocusBody={() => chapterEditorRef.current?.focusBody(true)}
@@ -1967,46 +2598,83 @@ export function App() {
                 </div>
               )}
 
-              {!activeDoc && !creatingEntity && (
-                <div className="empty-stage" data-testid="mounted-empty-stage">
-                  <h1>{listing.book.title}</h1>
-                  <p>{listing.book.volumes.length} 卷 · {listing.chapters.length} 章 · {listing.entities.length} 项设定</p>
-                  {diagnosticItems.length > 0 ? <p>左侧有 {diagnosticItems.length} 条文件诊断待核对。</p> :
-                    firstChapterStudioActive && listing.chapters.length === 0 ? (
-                      <p data-testid="first-empty-cue">
-                        点「新建第一章」就能跟着提示动笔。想用 AI 起草，可以回到工作台。
-                      </p>
-                    ) : (
-                      <p>直接新建第一章开始自己写，或打开创作工作台构思与起草。</p>
+              {!activeDoc && !creatingEntity && (() => {
+                const emptyStageDirectorActive =
+                  studio !== null && client !== null && listing.chapters.length === 0 && listing.book.volumes.length > 0;
+                const stageTitle = displayDirectorBookTitle(listing.book.title, directorBlueprint);
+                return (
+                  <div
+                    className={emptyStageDirectorActive ? "empty-stage empty-stage-director" : "empty-stage"}
+                    data-testid="mounted-empty-stage"
+                  >
+                    {emptyStageDirectorActive && (
+                      <DirectorWorkbench
+                        studioClient={studio}
+                        bookClient={client}
+                        listing={listing}
+                        profiles={shellState.profiles}
+                        profilesCorrupt={shellState.profilesCorrupt}
+                        blueprint={directorBlueprint}
+                        onBlueprintChange={setDirectorBlueprint}
+                        initialChannel={selectedChannel}
+                        onChannelChange={setSelectedChannel}
+                        initialIdea={heroIdeaForDirector || activeFirstStudio?.idea}
+                        activeChapter={null}
+                        mode="setup"
+                        memoryStatus={directorMemoryStatus}
+                        onConfigure={openProfileWindow}
+                        onCommitBlueprint={handleCommitDirectorBlueprint}
+                        onAdoptDraft={handleAdoptDirectorDraft}
+                        onAdvanceNextChapter={handleAdvanceToNextPlannedChapter}
+                      />
                     )}
-                  {listing.chapters.length === 0 && listing.book.volumes[0] && (
-                    <div className="empty-stage-actions">
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        data-testid="empty-stage-new-chapter"
-                        disabled={client === null || busy}
-                        onClick={() => void handleCreateChapter(
-                          listing.book.volumes[0]!.id,
-                          listing.chapters.filter((ch) => ch.volumeId === listing.book.volumes[0]!.id).length,
-                        )}
-                      >
-                        <InkIcon name="add" />新建第一章
-                      </button>
-                      {studio !== null && (
-                        <button
-                          type="button"
-                          className="btn"
-                          data-testid="empty-stage-open-studio"
-                          onClick={() => setStudioOpen(true)}
-                        >
-                          <InkIcon name="quill" />打开创作工作台
-                        </button>
+                    <div className={emptyStageDirectorActive ? "director-empty-fallback" : undefined}>
+                      <div className={emptyStageDirectorActive ? "director-empty-fallback-meta" : undefined}>
+                        <h1>{stageTitle}</h1>
+                        <p>{listing.book.volumes.length} 卷 · {listing.chapters.length} 章 · {listing.entities.length} 项设定</p>
+                        {diagnosticItems.length > 0 ? <p>左侧有 {diagnosticItems.length} 条文件诊断待核对。</p> :
+                          firstChapterStudioActive && listing.chapters.length === 0 ? (
+                            <p data-testid="first-empty-cue">
+                              点「新建第一章」就能跟着提示动笔。想用 AI 起草，可以回到工作台。
+                            </p>
+                          ) : (
+                            <p>
+                              {emptyStageDirectorActive
+                                ? "不想走总导演引导？也可直接手动新建空白第一章或打开自由伴写台。"
+                                : "直接新建第一章开始自己写，或打开创作工作台构思与起草。"}
+                            </p>
+                          )}
+                      </div>
+                      {listing.chapters.length === 0 && listing.book.volumes[0] && (
+                        <div className="empty-stage-actions">
+                          <button
+                            type="button"
+                            className={emptyStageDirectorActive ? "btn btn-ghost" : "btn btn-primary"}
+                            data-testid="empty-stage-new-chapter"
+                            disabled={client === null || busy}
+                            onClick={() => void handleCreateChapter(
+                              listing.book.volumes[0]!.id,
+                              listing.chapters.filter((ch) => ch.volumeId === listing.book.volumes[0]!.id).length,
+                            )}
+                          >
+                            <InkIcon name="add" />新建第一章
+                          </button>
+                          {studio !== null && (
+                            <button
+                              type="button"
+                              className={emptyStageDirectorActive ? "btn btn-ghost" : "btn"}
+                              data-testid="empty-stage-open-studio"
+                              onClick={() => setStudioOpen(true)}
+                            >
+                              <InkIcon name="quill" />打开创作工作台
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
-                  )}
-                </div>
-              )}
+                  </div>
+                );
+              })()}
 
               {orphan !== null && <OrphanRecovery candidate={orphan.candidate} comparison={orphan.comparison} onClose={() => setOrphan(null)} />}
               {creatingEntity && client !== null && (
@@ -2018,6 +2686,82 @@ export function App() {
                   onCreateFirstChapter={handleCreateFirstChapterFromEntity}
                 />
               )}
+              {chapter !== null &&
+                studio !== null &&
+                client !== null &&
+                !directorOverviewOpen &&
+                directorBlueprint === null &&
+                directorBlueprintLoadedMountId === listing.mountId &&
+                listing.chapters.length > 0 &&
+                dismissedTakeoverMountId !== listing.mountId && (
+                  <div
+                    className="director-takeover-bar"
+                    data-testid="director-takeover-bar"
+                    role="region"
+                    aria-label="总导演旧书接管提示"
+                  >
+                    <div className="director-takeover-bar-left">
+                      <span className="director-kicker">
+                        <InkIcon name="sparkle" size={11} />
+                        总导演接管
+                      </span>
+                      <span className="director-takeover-bar-text">
+                        检测到本书已有 {listing.chapters.length} 章手稿，可一键反推人设与卷级地图并续排后 3 章分场
+                      </span>
+                    </div>
+                    <div className="director-takeover-bar-actions">
+                      <button
+                        type="button"
+                        className="btn btn-primary director-primary-cta director-next-btn"
+                        data-testid="director-takeover-btn"
+                        disabled={takeoverBootstrapping}
+                        onClick={() => void handleQuickTakeoverManuscript()}
+                      >
+                        {takeoverBootstrapping ? "正在通读并反推蓝图…" : "🎬 一键接管并续排后 3 章"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost director-collapse-btn"
+                        data-testid="director-takeover-dismiss"
+                        disabled={takeoverBootstrapping}
+                        onClick={() => setDismissedTakeoverMountId(listing.mountId)}
+                      >
+                        暂不需要
+                      </button>
+                    </div>
+                  </div>
+                )}
+              {chapter !== null && studio !== null && client !== null && (directorOverviewOpen || directorBlueprint !== null) && (
+                <DirectorWorkbench
+                  studioClient={studio}
+                  bookClient={client}
+                  listing={listing}
+                  profiles={shellState.profiles}
+                  profilesCorrupt={shellState.profilesCorrupt}
+                  blueprint={directorBlueprint}
+                  onBlueprintChange={handleDirectorBlueprintChange}
+                  initialChannel={selectedChannel}
+                  onChannelChange={setSelectedChannel}
+                  initialIdea={heroIdeaForDirector || activeFirstStudio?.idea}
+                  activeChapter={{
+                    id: chapter.document.id,
+                    order:
+                      listing.chapters.find((item) => item.id === chapter.document.id)?.order ??
+                      Math.max(1, listing.chapters.findIndex((item) => item.id === chapter.document.id) + 1),
+                    title: activeChapterTitle || chapter.document.title,
+                    body: activeChapterBody,
+                    fileHashHex: activeChapterSha || chapter.document.fileHashHex,
+                  }}
+                  mode={directorOverviewOpen ? "setup" : "chapter"}
+                  onCloseOverview={directorOverviewOpen ? () => setDirectorOverviewOpen(false) : undefined}
+                  memoryStatus={directorMemoryStatus}
+                  onConfigure={openProfileWindow}
+                  onCommitBlueprint={handleCommitDirectorBlueprint}
+                  onAdoptDraft={handleAdoptDirectorDraft}
+                  onAdvanceNextChapter={handleAdvanceToNextPlannedChapter}
+                  onRetryMemorySync={(chapterId) => triggerBackgroundMemorySync(chapterId, listing)}
+                />
+              )}
               {chapter !== null && <ChapterEditor key={chapter.id} session={chapter}
                 bookId={session.kind === "mounted" ? session.bookId : undefined}
                 orderedChapterIds={listing.chapters.map((item) => item.id)}
@@ -2025,12 +2769,15 @@ export function App() {
                 entities={listing.entities} styles={listing.styles.profiles}
                 critiqueAnchors={critiqueAnchors}
                 onSelectionChange={setHasSelection} onSelectionQuoteChange={setSelectedQuote}
+                onInlineAiOpenChange={setInlineAiOpen}
                 onInlineAiCommand={(cmd) => {
                   setLaunchRequest({
                     id: crypto.randomUUID(),
                     instruction: cmd.instruction,
                     inlineMode: cmd.mode,
                     polish: cmd.polish,
+                    craftMode: cmd.craftMode,
+                    hookArchetype: cmd.hookArchetype,
                     autoSubmit: cmd.autoSubmit,
                   });
                   setStudioOpen(true);

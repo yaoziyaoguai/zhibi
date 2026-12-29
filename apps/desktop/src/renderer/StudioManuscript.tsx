@@ -1,9 +1,10 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { InkIcon } from "./InkIcon.js";
 import { manuscriptCount } from "./chapter-editor-state.js";
-import { analyzeProseQuality, createProseSpanBuilder, publicProseLines } from "../shared/prose-quality.js";
+import { analyzeNarrativeRetention, analyzeProseQuality, createProseSpanBuilder, publicProseLines } from "../shared/prose-quality.js";
 import {
-  exactSpan, locateSpan, sameCandidate, sameChapter, targetLabel, type CandidateRef, type ExactSpan, type StudioCandidate, type StudioMaterial,
+  exactSpan, locateSpan, sameCandidate, sameChapter, targetLabel, type CandidateRef, type ExactSpan, type HookArchetype,
+  type NarrativeRetentionDiagnosis, type StudioCandidate, type StudioMaterial,
   type ProseIssue, type ProseIssueKind, type StudioUsage,
   type WritingTarget, repeatedOpening,
 } from "../shared/studio-contract.js";
@@ -221,8 +222,120 @@ function Reader({ candidate, label, text, active, editing, jump, position, onCha
 
 const issueLabels: Record<ProseIssueKind, string> = {
   cliche_phrase: "AI 套话", structural_template: "句式雷同", action_repetition: "动作雷同",
-  explain_over_action: "解释过满", tail_moralizing: "章末说理",
+  explain_over_action: "解释过满", tail_moralizing: "章末说理", flat_telling: "直白流水账",
 };
+
+const HOOK_ARCHETYPE_OPTIONS: ReadonlyArray<{ readonly value: HookArchetype; readonly label: string }> = [
+  { value: "suspense_question", label: "悬念未决" },
+  { value: "imminent_crisis", label: "危机降临" },
+  { value: "cognitive_reversal", label: "认知颠覆" },
+  { value: "temptation_secret", label: "利益诱惑" },
+  { value: "identity_glimpse", label: "底牌半露" },
+];
+
+function RetentionPulseBar({
+  retention,
+  isOpeningChapter,
+  busy,
+  onLocateSpan,
+  onCraftRevise,
+}: {
+  readonly retention: NarrativeRetentionDiagnosis;
+  readonly isOpeningChapter: boolean;
+  readonly busy: boolean;
+  readonly onLocateSpan: (span: ExactSpan) => void;
+  readonly onCraftRevise?: (input: {
+    readonly span: ExactSpan;
+    readonly craftMode: "chapter_hook" | "opening_grab";
+    readonly hookArchetype?: HookArchetype;
+  }) => void;
+}) {
+  const [archetype, setArchetype] = useState<HookArchetype | "">("");
+  const flatTailSpan = retention.hook.tier === "flat" ? retention.hook.tailSpan : null;
+  const slowOpeningSpan = isOpeningChapter && retention.opening.tier === "slow" ? retention.opening.openingSpan : null;
+  if (flatTailSpan === null && slowOpeningSpan === null) return null;
+
+  const primarySpan = slowOpeningSpan ?? flatTailSpan!;
+  const summaryParts: string[] = [];
+  const adviceParts: string[] = [];
+  if (slowOpeningSpan !== null) {
+    summaryParts.push(retention.opening.label);
+    adviceParts.push(retention.opening.advice);
+  }
+  if (flatTailSpan !== null) {
+    summaryParts.push(retention.hook.label);
+    adviceParts.push(retention.hook.advice);
+  }
+
+  return (
+    <section className="zstudio-retention-bar" data-testid="studio-retention-bar" aria-label="追读留存提示">
+      <button
+        type="button"
+        className="zstudio-link zstudio-retention-summary"
+        disabled={busy}
+        title={adviceParts.join(" ")}
+        onClick={() => onLocateSpan(primarySpan)}
+      >
+        <InkIcon name="sparkle" size={13} />
+        <span>{summaryParts.join(" · ")}</span>
+      </button>
+      <div className="zstudio-retention-actions">
+        {slowOpeningSpan !== null && (
+          <button
+            type="button"
+            className="zstudio-retention-btn"
+            data-testid="studio-craft-opening-btn"
+            disabled={busy}
+            title={retention.opening.advice}
+            onClick={() => {
+              if (onCraftRevise) onCraftRevise({ span: slowOpeningSpan, craftMode: "opening_grab" });
+              else onLocateSpan(slowOpeningSpan);
+            }}
+          >
+            强化开篇抓手
+          </button>
+        )}
+        {flatTailSpan !== null && (
+          <>
+            <select
+              aria-label="章末钩子类型"
+              className="zstudio-retention-select"
+              data-testid="studio-hook-archetype-select"
+              value={archetype}
+              disabled={busy}
+              onChange={(event) => setArchetype(event.target.value as HookArchetype | "")}
+            >
+              <option value="">自动选钩子</option>
+              {HOOK_ARCHETYPE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="zstudio-retention-btn"
+              data-testid="studio-craft-hook-btn"
+              disabled={busy}
+              title={retention.hook.advice}
+              onClick={() => {
+                if (onCraftRevise) {
+                  onCraftRevise({
+                    span: flatTailSpan,
+                    craftMode: "chapter_hook",
+                    ...(archetype === "" ? {} : { hookArchetype: archetype }),
+                  });
+                } else {
+                  onLocateSpan(flatTailSpan);
+                }
+              }}
+            >
+              章末留钩子
+            </button>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
 
 interface QualityProps {
   readonly candidate: StudioCandidate;
@@ -294,6 +407,12 @@ interface Props extends QualityProps {
   readonly jump: ReaderJump | null;
   readonly edit: { readonly text: string; readonly saving: boolean } | null;
   readonly adoptedChapter?: string;
+  readonly isOpeningChapter?: boolean;
+  readonly onCraftRevise?: (input: {
+    readonly span: ExactSpan;
+    readonly craftMode: "chapter_hook" | "opening_grab";
+    readonly hookArchetype?: HookArchetype;
+  }) => void;
   readonly onPick: (candidate: StudioCandidate, keepCompare?: boolean) => void;
   readonly onAssignCompare: (side: 0 | 1, candidate: StudioCandidate) => void;
   readonly onCompare: () => void;
@@ -314,7 +433,7 @@ interface Props extends QualityProps {
 
 export function StudioManuscript({ candidate, materials, warnings, usage, versions, compare, compareOptions, raceNames, chapterId, positions, jump, edit, busy,
   onLocateIssue, onPolishIssue,
-  adoptedChapter, onPick, onAssignCompare, onCompare, onMerge, onSwap, onContinueRevision, onDiscard, onEdit, onChange, onSave, onVariant, onReview, onRevise, onOpenHunkDiff, onReadChapter, onAdopt }: Props) {
+  adoptedChapter, isOpeningChapter, onCraftRevise, onPick, onAssignCompare, onCompare, onMerge, onSwap, onContinueRevision, onDiscard, onEdit, onChange, onSave, onVariant, onReview, onRevise, onOpenHunkDiff, onReadChapter, onAdopt }: Props) {
   const label = candidateLabel(candidate.ref, versions);
   const offChapter = candidate.target.kind === "chapter" && chapterId !== candidate.target.chapterId ? candidate.target.chapterId : null;
   const original = candidate.revision === undefined ? (candidate.target.kind === "chapter" ? candidate.target.span : null) : candidate.revision.span;
@@ -361,6 +480,11 @@ export function StudioManuscript({ candidate, materials, warnings, usage, versio
   const hasOtherTargets = targetSplit !== null;
   const adopt = adoptMeta(candidate);
   const usageDisplay = usage != null ? formatManuscriptUsage(usage) : null;
+  const openingFlag = Boolean(isOpeningChapter);
+  const retention = useMemo(
+    () => (candidate.replacement === null ? analyzeNarrativeRetention(candidate.text, { isOpeningChapter: openingFlag }) : null),
+    [candidate.replacement, candidate.text, openingFlag],
+  );
 
   return <article className="zstudio-manuscript" data-testid="studio-result" data-compare={compare !== null} data-candidate-id={candidate.ref.id} data-version={candidate.ref.version}
     onClickCapture={(event) => {
@@ -374,8 +498,13 @@ export function StudioManuscript({ candidate, materials, warnings, usage, versio
     }}>
     <header className="zstudio-manuscript-head">
       <div className="zstudio-manuscript-eyebrow">
-        <span className="zstudio-kicker">{compare === null ? "候选稿" : "赛马审稿"} · {label}{adoptedChapter !== undefined && " · 已有正式采纳记录"}</span>
+        <span className="zstudio-kicker">{compare === null ? "候选稿" : "双稿对照"} · {label}{adoptedChapter !== undefined && " · 已有正式采纳记录"}</span>
         <small className="zstudio-count" data-testid="studio-count" title="不计空白，含标点">{length} 字符</small>
+        {retention !== null && retention.hook.tier === "strong" && (
+          <small className="zstudio-hook-badge" data-testid="studio-hook-badge" title={retention.hook.advice}>
+            {retention.hook.label}
+          </small>
+        )}
         {usageDisplay !== null && (
           <small className="zstudio-usage-badge" data-testid="studio-usage-badge" title={usageDisplay.title}>
             {usageDisplay.label}
@@ -415,21 +544,21 @@ export function StudioManuscript({ candidate, materials, warnings, usage, versio
         <button className="btn btn-ghost" type="button" data-testid="studio-variant" disabled={toolbarDisabled} onClick={onVariant}>另写一版</button>
         <button className="btn btn-ghost" type="button" data-testid="studio-compare" disabled={!canCompare || toolbarDisabled}
           title={canCompare ? "对照同一目标的两个版本" : "另写一版后可以对照"} aria-pressed={compare !== null} onClick={onCompare}>
-          <InkIcon name="compare" size={15} />{compare === null ? "赛马审稿 · A/B" : "结束比较"}
+          <InkIcon name="compare" size={15} />{compare === null ? "双稿对照 · A/B" : "结束比较"}
         </button>
         <button className="btn btn-ghost" type="button" data-testid="studio-review" disabled={toolbarDisabled} onClick={onReview}>审稿</button>
         <button className="btn btn-ghost" type="button" data-testid="studio-revise" data-selected={selected > 0}
           disabled={toolbarDisabled} onClick={onRevise}>{selected ? `返修已选 ${selected} 字符` : "返修选区"}</button>
         {candidate.target.kind === "chapter" && onOpenHunkDiff !== undefined && (
           <button
-            className="btn btn-ghost"
+            className="btn btn-ghost zstudio-hunk-trigger"
             type="button"
             data-testid="studio-open-hunk-diff"
             disabled={toolbarDisabled || offChapter !== null || edit !== null}
             title={offChapter !== null ? "回到原章后即可在正文区逐段对比" : "在左侧正文区拉起逐段原位对比，可逐段采纳或保留"}
             onClick={onOpenHunkDiff}
           >
-            逐段原位对比
+            <InkIcon name="compare" size={14} />逐段原位对比
           </button>
         )}
       </div>
@@ -503,6 +632,16 @@ export function StudioManuscript({ candidate, materials, warnings, usage, versio
         </div>;
       })}
     </div>
+    {edit === null && retention !== null && (
+      <RetentionPulseBar
+        key={`retention:${key}`}
+        retention={retention}
+        isOpeningChapter={openingFlag}
+        busy={busy}
+        onLocateSpan={onLocateIssue}
+        onCraftRevise={onCraftRevise}
+      />
+    )}
     {edit === null && <QualityBar key={key} candidate={candidate} busy={busy}
       onLocateIssue={onLocateIssue} onPolishIssue={onPolishIssue} />}
     {original !== null && insert !== null && <details className="zstudio-change" data-testid="studio-diff" open>

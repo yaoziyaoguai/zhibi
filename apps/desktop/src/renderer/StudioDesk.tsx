@@ -5,10 +5,11 @@ import type { DesktopShellState } from "../shared/shell-contract.js";
 import { suggestLenses, type CreativeLens } from "../shared/creative-lenses.js";
 import { lensNames, StudioLensSettings, StudioPreviewLenses } from "./StudioLenses.js";
 import {
-  currentBrief, sameChapter, type ChapterSealBundle, type ChapterSealFactProposal, type DecisionDestination, type ChapterBrief, exactSpan, polishLabels, sameCandidate, targetLabel, type Polish, type CandidateRef, type DecisionRef, type ExactSpan, type OfficialTarget,
+  currentBrief, sameChapter, type ChapterSealBundle, type ChapterSealFactProposal, type DecisionDestination, type ChapterBrief, exactSpan, polishLabels, sameCandidate, targetLabel, type Polish, type CandidateRef, type DecisionRef, type ExactSpan, type HookArchetype, type NarrativeCraftMode, type OfficialTarget, type OpenThreadItem, type PacingPhase,
   type ReviewMode, type SceneChoice, type StudioCandidate, type StudioDecision, type StudioIntent, type StudioMaterial, type StudioMessage, type StudioOpinion,
   type StudioPreview, type StudioRun, type StudioTaskInput, type StudioTopic, type StudioTopicSummary, type WritingTarget,
 } from "../shared/studio-contract.js";
+import { analyzeNarrativeRetention, publicProseLines } from "../shared/prose-quality.js";
 import { errorMessage } from "./chapter-session.js";
 import { StudioRpcError, type StudioClient } from "./studio-client.js";
 import { StudioFactForm, StudioPointOptions, chapterPoint, collectReservedEntityIds, suggestEntityId } from "./StudioFactForm.js";
@@ -36,6 +37,7 @@ import {
   type PreviewSnapshot,
 } from "./studio-preview-state.js";
 import { useStudioLivePreview } from "./useStudioLivePreview.js";
+import { formatBookPointLabel } from "./EntityPanel.js";
 import { loadModelRouting, resolveRoutedProfileId, saveModelRouting, type ModelRoutingPreference } from "./model-routing.js";
 import type { ChapterCritiqueAnchor } from "./ChapterEditor.js";
 import "./editor-flow.css";
@@ -89,6 +91,8 @@ type TaskFocus = {
   readonly reviewMode?: ReviewMode;
   readonly readerJury?: true;
   readonly microPolish?: true;
+  readonly craftMode?: NarrativeCraftMode;
+  readonly hookArchetype?: HookArchetype;
   readonly priorInstruction?: string;
 };
 
@@ -130,7 +134,20 @@ interface Props {
   readonly factClient: WorkspacePortClient;
   readonly onFactSaved: () => void;
   readonly onQuickCreateChapter?: (volumeId: string, title?: string, currentIdea?: string) => void;
-  readonly launchRequest?: { readonly id: string; readonly source?: StudioSource; readonly instruction?: string; readonly matrix?: boolean; readonly revise?: boolean; readonly inlineMode?: "selection" | "cursor"; readonly polish?: Polish; readonly autoSubmit?: boolean };
+  readonly inlineAiOpen?: boolean;
+  readonly onRequestInlineAi?: () => void;
+  readonly launchRequest?: {
+    readonly id: string;
+    readonly source?: StudioSource;
+    readonly instruction?: string;
+    readonly matrix?: boolean;
+    readonly revise?: boolean;
+    readonly inlineMode?: "selection" | "cursor";
+    readonly polish?: Polish;
+    readonly craftMode?: NarrativeCraftMode;
+    readonly hookArchetype?: HookArchetype;
+    readonly autoSubmit?: boolean;
+  };
   readonly onCritiqueAnchorsChange?: (anchors: readonly ChapterCritiqueAnchor[]) => void;
   readonly focusOpinionRequest?: { readonly id: string; readonly opinionId: string };
   readonly onboardingEntry?: OnboardingEntry;
@@ -157,8 +174,388 @@ interface EditBuffer {
 const intents = { draft: "写成整章", discuss: "剧情讨论", revise: "返修选区", review: "审稿" };
 const outcomes = { running: "进行中", failed: "未完成", cancelled: "已停止", completed: "已完成" };
 const raceLabels = { action: "动作博弈", subtext: "潜台词感官" };
+const craftActionLabels: Readonly<Record<NarrativeCraftMode, string>> = {
+  story_ignite: "开篇三选一",
+  opening_grab: "强化开篇抓手",
+  chapter_hook: "章末留钩子",
+  plot_reversal: "反套路反转",
+  proactive_next: "下一步抓手",
+};
 const unstuckPrompt = "结合当前进度，给我三个反套路的下一步走向";
 const weaveHint = "只能织入已埋下并对当前视角公开的伏笔，备注会留在本机。";
+
+const EMPTY_BOOK_SLOT_PROMPTS = [
+  {
+    id: "conflict",
+    testId: "studio-quick-slot-conflict",
+    label: "冲突直切开场",
+    template: "主角是【身份与反差特点】，开场正遇上【眼前的棘手困境】，本章停在【留给下章的悬念】",
+  },
+  {
+    id: "anomaly",
+    testId: "studio-quick-slot-anomaly",
+    label: "反常细节开场",
+    template: "从【一件反常的器物或现场细节】切入，引出主角与【对手或关键人物】的当场试探",
+  },
+] as const;
+
+const EARLY_CHAPTER_PACING_HINTS: Readonly<Record<number, { readonly label: string; readonly directive: string }>> = {
+  2: {
+    label: "第2章节奏 · 试探与代价",
+    directive: "承接上章处境，让主角在初次试探中付出具体代价并摸清规则边界",
+  },
+  3: {
+    label: "第3章节奏 · 局部反击",
+    directive: "利用前两章露出的细节打一次局部反击，兑现首轮读者期待",
+  },
+  4: {
+    label: "第4章节奏 · 余波与深水区",
+    directive: "处理反击后的余波与对手反扑，自然掀开更深一层的利益或悬念",
+  },
+  5: {
+    label: "第5章节奏 · 小闭环扩图",
+    directive: "完成开篇小闭环，亮明下一阶段的核心赌注与新舞台",
+  },
+};
+
+export interface SealCharacterPoolInput {
+  readonly chapters: BookWorkspaceListing["chapters"];
+  readonly entities: BookWorkspaceListing["entities"];
+  readonly seals: readonly ChapterSealBundle[];
+  readonly targetMode:
+    | { readonly kind: "none" }
+    | { readonly kind: "chapter"; readonly chapterId: string }
+    | { readonly kind: "append"; readonly precedingChapterId: string | null };
+  readonly worldAsOf?: { readonly chapter: string; readonly edge: "start" | "end" } | null;
+  readonly liveChapterHashes?: ReadonlyMap<string, string>;
+}
+
+function resolveExpectedChapterHash(
+  ch: BookWorkspaceListing["chapters"][number],
+  liveChapterHashes?: ReadonlyMap<string, string>,
+): string | undefined {
+  if (liveChapterHashes?.has(ch.id)) return liveChapterHashes.get(ch.id);
+  const inlineHash = (ch as BookWorkspaceListing["chapters"][number] & { readonly fileHashHex?: unknown }).fileHashHex;
+  return typeof inlineHash === "string" && inlineHash.length > 0 ? inlineHash : undefined;
+}
+
+export interface SealCharacterPoolView {
+  readonly characterNames: readonly string[];
+  readonly sealOnlyCharacters: readonly string[];
+  readonly rehearsalCast: readonly string[];
+}
+
+/**
+ * 封章角色池双护栏：
+ * 1) 严格仅合并目标章 / worldAsOf 时点之前（chapterIndex < targetIndex）且 seal.fileHashHex === chapter.fileHashHex 的有效封章角色；
+ * 2) 组装 rehearsalCast 时强制截断至 <= 8 人（严守 studio-port.ts IPC 上限）。
+ */
+export function resolveEligibleSealCharacterPool(input: SealCharacterPoolInput): SealCharacterPoolView {
+  const seenNames = new Set<string>();
+  const characterNames: string[] = [];
+  const knownEntityTerms = new Set<string>();
+
+  for (const entity of input.entities) {
+    const trimmedName = entity.name.trim();
+    if (trimmedName) knownEntityTerms.add(trimmedName);
+    for (const alias of entity.aliases) {
+      const trimmedAlias = alias.trim();
+      if (trimmedAlias) knownEntityTerms.add(trimmedAlias);
+    }
+    if (entity.kind?.trim().toLowerCase() === "character" && trimmedName && !seenNames.has(trimmedName)) {
+      seenNames.add(trimmedName);
+      for (const alias of entity.aliases) {
+        const trimmedAlias = alias.trim();
+        if (trimmedAlias) seenNames.add(trimmedAlias);
+      }
+      characterNames.push(trimmedName);
+    }
+  }
+
+  let targetIndex = 0;
+  if (input.targetMode.kind === "chapter") {
+    const targetChapterId = input.targetMode.chapterId;
+    const idx = input.chapters.findIndex((ch) => ch.id === targetChapterId);
+    targetIndex = idx > 0 ? idx : 0;
+  } else if (input.targetMode.kind === "append" && input.targetMode.precedingChapterId !== null) {
+    const precedingChapterId = input.targetMode.precedingChapterId;
+    const idx = input.chapters.findIndex((ch) => ch.id === precedingChapterId);
+    targetIndex = idx >= 0 ? idx + 1 : 0;
+  }
+
+  if (input.worldAsOf != null) {
+    const worldChapterId = input.worldAsOf.chapter;
+    const wIdx = input.chapters.findIndex((ch) => ch.id === worldChapterId);
+    const worldCap = wIdx < 0 ? 0 : input.worldAsOf.edge === "end" ? wIdx + 1 : wIdx;
+    targetIndex = Math.min(targetIndex, worldCap);
+  }
+
+  const sealById = new Map<string, ChapterSealBundle>();
+  for (const seal of input.seals) sealById.set(seal.chapterId, seal);
+
+  const sealOnlyCharacters: string[] = [];
+  for (let i = 0; i < targetIndex && i < input.chapters.length; i += 1) {
+    const ch = input.chapters[i]!;
+    if (ch.hasOrderConflict) continue;
+    const expectedHash = resolveExpectedChapterHash(ch, input.liveChapterHashes);
+    const seal = sealById.get(ch.id);
+    if (!seal || expectedHash === undefined || seal.fileHashHex !== expectedHash) continue;
+    for (const rawName of seal.activeCharacters) {
+      const name = rawName.trim();
+      if (!name || seenNames.has(name)) continue;
+      seenNames.add(name);
+      characterNames.push(name);
+      if (!knownEntityTerms.has(name)) sealOnlyCharacters.push(name);
+    }
+  }
+
+  return {
+    characterNames,
+    sealOnlyCharacters,
+    rehearsalCast: characterNames.slice(0, 8),
+  };
+}
+
+export interface EarlyChapterPacingHint {
+  readonly chapterNumber: number;
+  readonly label: string;
+  readonly directive: string;
+}
+
+export interface NextChapterHandoffView {
+  readonly precedingId: string;
+  readonly precedingTitle: string;
+  readonly nextChapterNumber: number;
+  readonly endStateSummary: string;
+  readonly pulseLabel: string;
+  readonly suppressStreak: number;
+  readonly suppressWarning: boolean;
+  readonly hookTier: "strong" | "moderate" | "flat" | undefined;
+  readonly pacingHint: EarlyChapterPacingHint | null;
+  readonly publicThreads: readonly OpenThreadItem[];
+  readonly castChips: readonly string[];
+}
+
+export function buildNextChapterHandoffView(input: {
+  readonly chapters: BookWorkspaceListing["chapters"];
+  readonly preceding: BookWorkspaceListing["chapters"][number];
+  readonly seals: readonly ChapterSealBundle[];
+  readonly precedingBody?: string | null;
+  readonly tailExcerpt?: string | null;
+  readonly publicThreads?: readonly OpenThreadItem[];
+  readonly characterNames?: readonly string[];
+  readonly liveChapterHashes?: ReadonlyMap<string, string>;
+}): NextChapterHandoffView {
+  const { chapters, preceding, seals, precedingBody, tailExcerpt, liveChapterHashes } = input;
+  const precedingIndex = chapters.findIndex((item) => item.id === preceding.id);
+  const nextChapterNumber = precedingIndex >= 0 ? precedingIndex + 2 : chapters.length + 1;
+  const sealById = new Map<string, ChapterSealBundle>();
+  for (const seal of seals) sealById.set(seal.chapterId, seal);
+
+  const validSeal = (ch: BookWorkspaceListing["chapters"][number]): ChapterSealBundle | undefined => {
+    if (ch.hasOrderConflict) return undefined;
+    const expectedHash = resolveExpectedChapterHash(ch, liveChapterHashes);
+    const seal = sealById.get(ch.id);
+    return seal && expectedHash !== undefined && seal.fileHashHex === expectedHash ? seal : undefined;
+  };
+
+  const precedingSeal = validSeal(preceding);
+  const liveDiagnosis =
+    precedingBody != null && precedingBody.trim() !== ""
+      ? analyzeNarrativeRetention(precedingBody, { isOpeningChapter: precedingIndex === 0 })
+      : null;
+
+  const hookTier = precedingSeal?.endingHookTier ?? liveDiagnosis?.hook.tier;
+  const precedingPhase: PacingPhase | undefined = precedingSeal?.pacingPhase ?? liveDiagnosis?.pacingPhase;
+
+  let suppressStreak = 0;
+  if (precedingIndex >= 0) {
+    for (let i = precedingIndex; i >= 0; i -= 1) {
+      const ch = chapters[i]!;
+      const seal = validSeal(ch);
+      const phase: PacingPhase | undefined =
+        seal?.pacingPhase ?? (i === precedingIndex ? liveDiagnosis?.pacingPhase : undefined);
+      if (phase === "suppress") suppressStreak += 1;
+      else break;
+    }
+  } else if (precedingPhase === "suppress") {
+    suppressStreak = 1;
+  }
+
+  const suppressWarning = suppressStreak >= 3;
+  let pulseLabel: string;
+  if (suppressWarning) {
+    pulseLabel = `连续 ${suppressStreak} 章蓄力压抑未兑现 · 本章宜安排阶段反击或兑现`;
+  } else if (hookTier === "strong") {
+    pulseLabel =
+      liveDiagnosis?.hook.tier === "strong"
+        ? `${liveDiagnosis.hook.label} · 宜开场承接悬念`
+        : "上章强钩子定格 · 宜开场承接悬念";
+  } else if (precedingPhase === "suppress") {
+    pulseLabel = "上章蓄力加压 · 可继续拉满或局部反击";
+  } else if (precedingPhase === "payoff") {
+    pulseLabel = "上章刚完成兑现 · 宜立新目标或抛新隐患";
+  } else if (hookTier === "flat") {
+    pulseLabel = "上章平缓收束 · 宜开篇直切新冲突";
+  } else {
+    pulseLabel = "顺接上章局势推进";
+  }
+
+  let lastPublicPara = "";
+  if (precedingBody != null && precedingBody.trim() !== "") {
+    for (const match of publicProseLines(precedingBody)) {
+      const trimmed = match[0].trim();
+      if (trimmed) lastPublicPara = trimmed;
+    }
+  }
+  const clippedPara =
+    Array.from(lastPublicPara).length > 74
+      ? `${Array.from(lastPublicPara).slice(-72).join("")}`
+      : lastPublicPara;
+
+  const endStateSummary =
+    precedingSeal?.chapterEndState?.trim() ||
+    precedingSeal?.oneLiner?.trim() ||
+    tailExcerpt?.trim() ||
+    clippedPara ||
+    `已对齐《${preceding.title}》章末，可直接续写或先推演下一步抓手。`;
+
+  const hintSpec = EARLY_CHAPTER_PACING_HINTS[nextChapterNumber];
+  const pacingHint: EarlyChapterPacingHint | null =
+    hintSpec !== undefined ? { chapterNumber: nextChapterNumber, ...hintSpec } : null;
+
+  const publicThreads = (input.publicThreads ?? []).filter((item) => item.hasPublicPlant === true).slice(0, 3);
+  const rawCast = precedingSeal?.activeCharacters.length
+    ? precedingSeal.activeCharacters
+    : (input.characterNames ?? []);
+  const castChips = [...new Set(rawCast.map((name) => name.trim()).filter(Boolean))].slice(0, 3);
+
+  return {
+    precedingId: preceding.id,
+    precedingTitle: preceding.title,
+    nextChapterNumber,
+    endStateSummary,
+    pulseLabel,
+    suppressStreak,
+    suppressWarning,
+    hookTier,
+    pacingHint,
+    publicThreads,
+    castChips,
+  };
+}
+
+export function NextChapterHandoffCard({
+  view,
+  instruction,
+  weaveForeshadowIds,
+  disabled,
+  onApplyPacing,
+  onToggleThread,
+  onInsertActor,
+  onProactiveNext,
+  onPlotReversal,
+}: {
+  readonly view: NextChapterHandoffView;
+  readonly instruction: string;
+  readonly weaveForeshadowIds: readonly string[];
+  readonly disabled: boolean;
+  readonly onApplyPacing: (directive: string) => void;
+  readonly onToggleThread: (id: string, selected: boolean) => void;
+  readonly onInsertActor: (actor: string) => void;
+  readonly onProactiveNext: () => void;
+  readonly onPlotReversal: () => void;
+}) {
+  return (
+    <section
+      className="zstudio-next-handoff"
+      data-testid="studio-next-handoff-card"
+      data-suppress-warning={view.suppressWarning || undefined}
+      aria-label="上一章承接与期待感推演"
+    >
+      <div className="zstudio-handoff-head">
+        <span className="zstudio-handoff-title">接《{view.precedingTitle}》</span>
+        <span
+          className="zstudio-handoff-pulse"
+          data-testid="studio-handoff-pulse"
+          data-warn={view.suppressWarning || undefined}
+        >
+          {view.pulseLabel}
+        </span>
+      </div>
+      <p className="zstudio-handoff-state" title={view.endStateSummary}>
+        {view.endStateSummary}
+      </p>
+      {(view.pacingHint !== null || view.publicThreads.length > 0 || view.castChips.length > 0) && (
+        <div className="zstudio-handoff-chips" role="group" aria-label="可选节奏与伏笔参考">
+          {view.pacingHint !== null && (
+            <button
+              type="button"
+              className="zstudio-chip zstudio-handoff-pacing"
+              data-testid="studio-handoff-pacing-chip"
+              aria-pressed={instruction.includes(view.pacingHint.directive)}
+              disabled={disabled}
+              title={view.pacingHint.directive}
+              onClick={() => onApplyPacing(view.pacingHint!.directive)}
+            >
+              + {view.pacingHint.label}
+            </button>
+          )}
+          {view.publicThreads.map((thread) => {
+            const selectedThread = weaveForeshadowIds.includes(thread.id);
+            return (
+              <button
+                key={thread.id}
+                type="button"
+                className="zstudio-chip"
+                data-testid="studio-weave-thread"
+                data-thread-id={thread.id}
+                aria-pressed={selectedThread}
+                disabled={disabled}
+                title="只带入已公开的铺垫原句，绝不泄露伏笔私密备注"
+                onClick={() => onToggleThread(thread.id, selectedThread)}
+              >
+                伏笔 · {thread.note}
+              </button>
+            );
+          })}
+          {view.castChips.map((actor) => (
+            <button
+              key={actor}
+              type="button"
+              className="zstudio-chip zstudio-handoff-cast"
+              disabled={disabled}
+              title={`将「${actor}」带入本章指令`}
+              onClick={() => onInsertActor(actor)}
+            >
+              @{actor}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="zstudio-handoff-actions">
+        <button
+          type="button"
+          className="btn zstudio-handoff-btn zstudio-handoff-btn-primary"
+          data-testid="studio-proactive-next-btn"
+          disabled={disabled}
+          onClick={onProactiveNext}
+        >
+          <InkIcon name="sparkle" size={13} />推荐 3 个下一步抓手
+        </button>
+        <button
+          type="button"
+          className="btn btn-ghost zstudio-handoff-btn"
+          data-testid="studio-plot-reversal-btn"
+          disabled={disabled}
+          onClick={onPlotReversal}
+        >
+          <InkIcon name="swap" size={13} />设计反套路反转
+        </button>
+      </div>
+    </section>
+  );
+}
 
 function unavailableThreads(task: StudioTaskInput, preview: StudioPreview) {
   return task.weaveForeshadowIds?.filter((id) =>
@@ -233,6 +630,7 @@ export async function requestManualPreview(
     removed: mergeRemovedMaterials(omitted, request.removed, data.materials),
     checkedKeys: computeCheckedMaterialKeys(data.materials, omitted),
     syncLivePreview: request.syncLivePreview && !task.audition && !task.unstuck &&
+      task.craftMode === undefined &&
       task.raceVariant === undefined && !task.microPolish && !task.readerJury,
   });
 }
@@ -332,6 +730,7 @@ function runActionLabel(task: StudioTaskInput): string {
   if (task.raceVariant) return raceLabels[task.raceVariant];
   if (task.rehearsal?.length) return "角色推演";
   if (task.deepMode) return "深度精写";
+  if (task.craftMode !== undefined) return craftActionLabels[task.craftMode];
   if (task.unstuck) return "反套路三选一";
   if (task.readerJury) return "三人读者团盲测";
   if (task.matrix) return "大纲矩阵";
@@ -652,18 +1051,20 @@ export function resolveMatrixNavigation(input: MatrixNavigationInput): MatrixNav
 }
 
 export function StudioDesk({ client, listing, profiles, profileStates, profilesCorrupt, chapterId, hasSelection, session, onDockChange, onSplitChange, onPlant, maintenanceEpoch, visible, onShow, onClose, captureTarget, onAdopt, onOpenHunkDiff,
-  onReadChapter, onFocusBody, onOpenSource, onConfigure, factClient, onFactSaved, onQuickCreateChapter, launchRequest, onCritiqueAnchorsChange, focusOpinionRequest, onboardingEntry, showStarterExample, firstChapterIdea, firstChapterIntent, onExitFirstChapter }: Props) {
+  onReadChapter, onFocusBody, onOpenSource, onConfigure, factClient, onFactSaved, onQuickCreateChapter, inlineAiOpen, onRequestInlineAi, launchRequest, onCritiqueAnchorsChange, focusOpinionRequest, onboardingEntry, showStarterExample, firstChapterIdea, firstChapterIntent, onExitFirstChapter }: Props) {
   const chapter = listing.chapters.find((item) => item.id === chapterId);
   const initialVolume = chapter === undefined ? listing.book.volumes[0] : listing.book.volumes.find((item) => item.id === chapter.volumeId);
   const [volumeId, setVolumeId] = useState(initialVolume === undefined ? "" : initialVolume.id);
   const [title, setTitle] = useState("");
   const [entrance, setEntrance] = useState<Entrance>("draft");
   const [scope, setScope] = useState<Scope | "none">("append");
-  const [instruction, updateInstruction] = useState("");
+  const [instruction, updateInstruction] = useState(() => (listing.chapters.length === 0 && firstChapterIdea !== undefined ? firstChapterIdea : ""));
   const [starterExampleApplied, setStarterExampleApplied] = useState(false);
   const [companion, setCompanion] = useState<CompanionTask | null>(null);
   const [wide, setWide] = useState(false);
-  const [profileChoice, setProfileChoice] = useState<string | null>(null);
+  const [profileChoice, setProfileChoice] = useState<string | null>(
+    () => profiles.find((item) => item.configured && !profilesCorrupt)?.id ?? null,
+  );
   const [povMode, setPovMode] = useState<BookPovSpec["mode"] | "inherit" | "none">("inherit");
   const [entityId, setEntityId] = useState("");
   const [world, setWorld] = useState("");
@@ -680,6 +1081,8 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   const [restricted, setRestricted] = useState(false);
   const [deepMode, setDeepMode] = useState(false);
   const [rehearsalEnabled, setRehearsalEnabled] = useState(false);
+  const [rehearsalPicked, setRehearsalPicked] = useState<readonly string[]>([]);
+  const [editorFocusInChrome, setEditorFocusInChrome] = useState(false);
   const [tasteOpen, setTasteOpen] = useState(false);
   const [sealAutoIdle, setSealAutoIdle] = useState<boolean>(() => loadSealAutoIdle());
   const [sealBundle, setSealBundle] = useState<ChapterSealBundle | null>(null);
@@ -687,6 +1090,9 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   const [sealError, setSealError] = useState<string | null>(null);
   const [sealSelectedIds, setSealSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [sealCommitting, setSealCommitting] = useState(false);
+  const [chapterSeals, setChapterSeals] = useState<readonly ChapterSealBundle[]>([]);
+  const [diskChapterHashes, setDiskChapterHashes] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const [precedingLoadedBody, setPrecedingLoadedBody] = useState<{ readonly id: string; readonly epoch: number; readonly hash: string; readonly body: string } | null>(null);
   const [sealedChapterIds, setSealedChapterIds] = useState<ReadonlySet<string>>(() => new Set());
   const sealedChapterHashesRef = useRef<Map<string, string>>(new Map());
   const prevChapterForSealRef = useRef<string | null>(chapterId);
@@ -842,6 +1248,101 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     onShow();
   }, [focusOpinionRequest, onShow]);
 
+  const volume = listing.book.volumes.find((item) => item.id === volumeId);
+  const preceding = volume === undefined ? undefined : listing.chapters.findLast((item) => item.volumeIndex <= volume.index);
+  const nextTitle = `第${listing.chapters.filter((item) => item.volumeId === volumeId).length + 1}章`;
+  useEffect(() => {
+    if (chapterSeals.length === 0) {
+      setDiskChapterHashes((prev) => (prev.size === 0 ? prev : new Map()));
+      return;
+    }
+    const chapterIdSet = new Set(listing.chapters.map((ch) => ch.id));
+    const targetIds = [...new Set(chapterSeals.map((seal) => seal.chapterId).filter((id) => chapterIdSet.has(id)))];
+    if (targetIds.length === 0) return;
+    let cancelled = false;
+    void Promise.all(
+      targetIds.map(async (id) => {
+        try {
+          const doc = await factClient.read({ id });
+          return doc && doc.kind === "chapter" ? ([id, doc.fileHashHex] as const) : null;
+        } catch {
+          // 后台哈希复核失败时严格 fail-closed，不合并未经验证的封章角色
+          return null;
+        }
+      }),
+    ).then((entries) => {
+      if (cancelled) return;
+      const next = new Map<string, string>();
+      for (const entry of entries) {
+        if (entry !== null) next.set(entry[0], entry[1]);
+      }
+      setDiskChapterHashes(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [chapterSeals, listing.chapters, listing.mountId, maintenanceEpoch, factClient]);
+
+  const liveChapterHashes = useMemo(() => {
+    const map = new Map<string, string>(diskChapterHashes);
+    if (sessionSnapshot.chapterId !== null && sessionSnapshot.sha !== null) {
+      map.set(sessionSnapshot.chapterId, sessionSnapshot.sha);
+    }
+    return map;
+  }, [diskChapterHashes, sessionSnapshot.chapterId, sessionSnapshot.sha]);
+  const parsedWorldPoint = useMemo<{ readonly chapter: string; readonly edge: "start" | "end" } | null>(() => {
+    if (world === "") return null;
+    const sep = world.lastIndexOf("/");
+    const edge = world.slice(sep + 1);
+    if (sep >= 1 && (edge === "start" || edge === "end")) {
+      return { chapter: world.slice(0, sep), edge };
+    }
+    return null;
+  }, [world]);
+  const sealTargetMode = useMemo<SealCharacterPoolInput["targetMode"]>(() => {
+    if (taskFocus !== null) {
+      return taskFocus.target.kind === "chapter"
+        ? { kind: "chapter", chapterId: taskFocus.target.chapterId }
+        : { kind: "append", precedingChapterId: taskFocus.target.previous?.chapterId ?? null };
+    }
+    if (scope === "append") {
+      return { kind: "append", precedingChapterId: preceding?.id ?? null };
+    }
+    if (scope !== "none" && chapter !== undefined) {
+      return { kind: "chapter", chapterId: chapter.id };
+    }
+    return { kind: "none" };
+  }, [taskFocus, scope, preceding?.id, chapter?.id]);
+  const { characterNames, sealOnlyCharacters, rehearsalCast } = useMemo(
+    () =>
+      resolveEligibleSealCharacterPool({
+        chapters: listing.chapters,
+        entities: listing.entities,
+        seals: chapterSeals,
+        targetMode: sealTargetMode,
+        worldAsOf: scope === "append" && taskFocus === null ? parsedWorldPoint : null,
+        liveChapterHashes,
+      }),
+    [listing.chapters, listing.entities, chapterSeals, sealTargetMode, scope, taskFocus, parsedWorldPoint, liveChapterHashes],
+  );
+  useEffect(() => {
+    if (!continuing || preceding === undefined) return;
+    if (session !== null && session.document.id === preceding.id && !session.needsProtection) return;
+    if (precedingLoadedBody?.id === preceding.id && precedingLoadedBody.epoch === maintenanceEpoch) return;
+    let cancelled = false;
+    void Promise.resolve(factClient.read({ id: preceding.id }))
+      .then((doc) => {
+        if (cancelled || !doc || doc.kind !== "chapter") return;
+        setPrecedingLoadedBody({ id: doc.id, epoch: maintenanceEpoch, hash: doc.fileHashHex, body: doc.body });
+      })
+      .catch(() => {
+        // 只读前章脉搏辅助读取异常时保持空摘录，不伪造占位内容也不干扰主编辑会话
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [continuing, preceding?.id, maintenanceEpoch, session, factClient, precedingLoadedBody?.id, precedingLoadedBody?.epoch]);
+
   const mentionItems = useMemo(() => {
     const list: MentionItem[] = [];
     if (!mentionQuery) return list;
@@ -849,6 +1350,11 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     for (const entity of listing.entities) {
       if (!q || entity.name.toLowerCase().includes(q) || entity.aliases.some((a) => a.toLowerCase().includes(q))) {
         list.push({ id: `ent:${entity.id}`, kind: "设定", label: entity.name, insert: `「${entity.name}」` });
+      }
+    }
+    for (const name of sealOnlyCharacters) {
+      if (!q || name.toLowerCase().includes(q)) {
+        list.push({ id: `seal-char:${name}`, kind: "设定", label: name, insert: `「${name}」` });
       }
     }
     for (const ch of listing.chapters) {
@@ -864,7 +1370,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     }
     const firstThread = list.findIndex((item) => item.kind === "伏笔");
     return firstThread >= 8 ? [...list.slice(0, 7), list[firstThread]!] : list.slice(0, 8);
-  }, [mentionQuery, listing.entities, listing.chapters, listing.book.foreshadows]);
+  }, [mentionQuery, listing.entities, sealOnlyCharacters, listing.chapters, listing.book.foreshadows]);
 
   function syncMentionTrigger(value: string, cursor: number, isComposing: boolean) {
     if (isComposing) { setMentionQuery(null); return; }
@@ -923,9 +1429,6 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       lost ? "档案" + profileHint(profileChoice) + "。输入已保留，请重新选择。" :
       "档案已变化，原确认已失效。请重新核对参考。");
   }, [profileChoice, profilesCorrupt, selectedProfile, selectedVersion, pending]);
-  const volume = listing.book.volumes.find((item) => item.id === volumeId);
-  const preceding = volume === undefined ? undefined : listing.chapters.findLast((item) => item.volumeIndex <= volume.index);
-  const nextTitle = `第${listing.chapters.filter((item) => item.volumeId === volumeId).length + 1}章`;
   const frozenTarget = pending === null ? taskFocus?.target : pending.task.target;
   const targetName = frozenTarget != null ? shortTarget(frozenTarget) : scope === "none" ? "不限定章节" : scope === "append" ?
     volume === undefined ? "请选择卷" : volumeEnd(volume.title) : chapter === undefined ? "请打开章节" : `《${chapter.title}》`;
@@ -941,16 +1444,12 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   const hasDraftChoice = intent === "discuss" && !reply?.samples && !matrix && optionReply !== undefined && optionReply.outline === undefined && scope !== "selection";
   const canUseLenses = intent !== "review" || taskFocus?.reviewMode === "continuity";
   const canWeave = (taskFocus !== null || scope !== "none") && (intent !== "review" || taskFocus?.reviewMode === "continuity");
-  const characterNames = useMemo(
-    () =>
-      listing.entities
-        .filter((item) => item.kind?.trim().toLowerCase() === "character")
-        .map((item) => item.name.trim())
-        .filter((name) => name.length > 0),
-    [listing.entities],
-  );
   const activeDeepMode = deepMode && intent === "draft" ? true : undefined;
-  const activeRehearsal = rehearsalEnabled && intent === "discuss" && characterNames.length >= 2 ? characterNames : undefined;
+  const selectedRehearsalActors = useMemo(() => {
+    const picked = rehearsalPicked.filter((name) => rehearsalCast.includes(name));
+    return picked.length >= 2 ? picked : rehearsalCast.slice(0, Math.min(3, rehearsalCast.length));
+  }, [rehearsalPicked, rehearsalCast]);
+  const activeRehearsal = rehearsalEnabled && intent === "discuss" && selectedRehearsalActors.length >= 2 ? selectedRehearsalActors : undefined;
   const destination: DecisionDestination | null = taskFocus !== null ? taskFocus.target : scope === "append" ?
     { kind: "append", volumeId, previous: preceding === undefined ? null : { chapterId: preceding.id } } :
     scope === "none" || chapter === undefined ? null : { kind: "chapter", chapterId: chapter.id };
@@ -1042,6 +1541,8 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
           taskFocus.span?.from,
           taskFocus.span?.to,
           taskFocus.microPolish,
+          taskFocus.craftMode,
+          taskFocus.hookArchetype,
           taskFocus.opinion?.id,
           taskFocus.reviewMode,
         ]);
@@ -1079,6 +1580,8 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         instruction,
         weaveForeshadowIds,
         readerJury: taskFocus?.readerJury,
+        craftMode: taskFocus?.craftMode,
+        hookArchetype: taskFocus?.hookArchetype,
         deepMode: activeDeepMode,
         rehearsal: activeRehearsal,
         title,
@@ -1107,6 +1610,8 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       instruction,
       weaveForeshadowIds,
       taskFocus?.readerJury,
+      taskFocus?.craftMode,
+      taskFocus?.hookArchetype,
       activeDeepMode,
       activeRehearsal,
       title,
@@ -1157,6 +1662,8 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         audition: false,
         continuing,
         polish,
+        craftMode: taskFocus?.craftMode,
+        hookArchetype: taskFocus?.hookArchetype,
         hasBriefOrDecisions: Boolean(brief || currentDecisions.length > 0),
         taskFocus,
         allowEmpty: true,
@@ -1176,6 +1683,8 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         allowDraft,
         weaveForeshadowIds,
         readerJury: taskFocus?.readerJury,
+        craftMode: taskFocus?.craftMode,
+        hookArchetype: taskFocus?.hookArchetype,
         deepMode: activeDeepMode,
         rehearsal: activeRehearsal,
         matrix,
@@ -1207,6 +1716,41 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
   });
   const activeSummary = pending ?? livePreview.summary;
   const publicThreads = activeSummary?.data.openThreadItems?.filter((item) => item.hasPublicPlant === true) ?? [];
+  const nextHandoffView = useMemo(() => {
+    if (!isNew || !continuing || preceding === undefined) return null;
+    const expectedPrecedingHash = liveChapterHashes.get(preceding.id);
+    const precedingBody =
+      session !== null && session.document.id === preceding.id && !session.needsProtection
+        ? session.document.body
+        : precedingLoadedBody?.id === preceding.id &&
+            (expectedPrecedingHash === undefined || precedingLoadedBody.hash === expectedPrecedingHash)
+          ? precedingLoadedBody.body
+          : null;
+    const tailMaterials = activeSummary ? handoffQuotes(activeSummary.data.materials) : [];
+    const leadTail = tailMaterials.find((item) => !activeSummary?.omitted.includes(item.key))?.text ?? null;
+    return buildNextChapterHandoffView({
+      chapters: listing.chapters,
+      preceding,
+      seals: chapterSeals,
+      precedingBody,
+      tailExcerpt: leadTail,
+      publicThreads,
+      characterNames,
+      liveChapterHashes,
+    });
+  }, [
+    isNew,
+    continuing,
+    preceding,
+    session,
+    precedingLoadedBody,
+    activeSummary,
+    listing.chapters,
+    chapterSeals,
+    publicThreads,
+    characterNames,
+    liveChapterHashes,
+  ]);
   // 常用胶囊保持原位，只有 @ 选到前三条之外的伏笔才腾出位置。
   const visibleIds = publicThreads.slice(0, 3).map((item) => item.id);
   const threadIds = weaveForeshadowIds.every((id) => visibleIds.includes(id))
@@ -1517,20 +2061,38 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       setExpanded(true);
       setView("reading");
       onShow();
-      const shouldAutoSubmit = Boolean(launchRequest.autoSubmit && launchRequest.instruction?.trim() && selectedProfile !== undefined);
       if (launchRequest.inlineMode === "selection" && chapter !== undefined) {
         work(async () => {
           const target = await captureSelection();
-          const focus: TaskFocus = { intent: "revise", target };
+          const focus: TaskFocus = {
+            intent: "revise",
+            target,
+            ...(launchRequest.craftMode === undefined ? {} : { craftMode: launchRequest.craftMode }),
+            ...(launchRequest.hookArchetype === undefined ? {} : { hookArchetype: launchRequest.hookArchetype }),
+          };
           changeTask(focus);
           if (launchRequest.polish) setPolish(launchRequest.polish);
-          if (launchRequest.instruction) setInstruction(launchRequest.instruction);
+          const resolvedInstruction = resolveStudioInstruction({
+            instruction: launchRequest.instruction ?? "",
+            intent: "revise",
+            audition: false,
+            continuing: false,
+            polish: launchRequest.polish,
+            craftMode: launchRequest.craftMode,
+            hookArchetype: launchRequest.hookArchetype,
+            hasBriefOrDecisions: false,
+            taskFocus: focus,
+            allowEmpty: true,
+          });
+          if (launchRequest.instruction !== undefined) setInstruction(launchRequest.instruction);
+          else if (resolvedInstruction) setInstruction(resolvedInstruction);
+          const shouldAutoSubmit = Boolean(launchRequest.autoSubmit && resolvedInstruction.trim() && selectedProfile !== undefined);
           if (shouldAutoSubmit && selectedProfile !== undefined) {
             const currentTopic = topicRef.current;
             const task = assembleStudioTask({
               topic: currentTopic,
               intent: "revise",
-              instruction: launchRequest.instruction!.trim(),
+              instruction: resolvedInstruction.trim(),
               target,
               profileId: selectedProfile.id,
               profileVersion: selectedVersion,
@@ -1538,6 +2100,8 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
               continuing: false,
               allowDraft: false,
               weaveForeshadowIds,
+              craftMode: launchRequest.craftMode,
+              hookArchetype: launchRequest.hookArchetype,
               matrix: false,
               restricted,
               polish: launchRequest.polish,
@@ -1586,6 +2150,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         setEntrance("draft");
         setScope(chapter !== undefined ? "cursor" : "append");
         if (launchRequest.instruction) setInstruction(launchRequest.instruction);
+        const shouldAutoSubmit = Boolean(launchRequest.autoSubmit && launchRequest.instruction?.trim() && selectedProfile !== undefined);
         if (shouldAutoSubmit && selectedProfile !== undefined && chapter !== undefined) {
           work(async () => {
             const target = await captureTarget("cursor", volumeId, title);
@@ -1601,6 +2166,8 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
               continuing: false,
               allowDraft: false,
               weaveForeshadowIds,
+              craftMode: launchRequest.craftMode,
+              hookArchetype: launchRequest.hookArchetype,
               deepMode: deepMode ? true : undefined,
               matrix: false,
               restricted,
@@ -1840,6 +2407,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     setVersion(completed.ref);
     setView("reading");
     setEntrance("draft");
+    if (a && b) setWide(true);
     setCompare(a && b ? [a, b] : null);
     setPanel(null);
   }, [draftRace, busy, live, topic]);
@@ -2089,34 +2657,73 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     if (next.syncLivePreview) livePreview.applyManualSnapshot(next, fingerprint);
   }
 
-  function submit(showOnly: boolean, withDraft = allowDraft, mode?: "audition" | "write" | "unstuck" | "race") {
+  function submit(
+    showOnly: boolean,
+    withDraft = allowDraft,
+    mode?: "audition" | "write" | "unstuck" | "race" | { readonly craftMode: "story_ignite" | "proactive_next" | "plot_reversal" },
+  ) {
     if (companion && !companionTarget) setCompanion(null);
+    const craftDiscussMode = typeof mode === "object" ? mode.craftMode : undefined;
     const audition = mode === "audition";
     const unstuck = mode === "unstuck";
-    const requestText = unstuck && !instruction.trim() ? unstuckPrompt : instruction;
+    const effectiveWithDraft = craftDiscussMode !== undefined ? false : withDraft;
+    const effectiveContinuing = craftDiscussMode !== undefined ? false : continuing;
+    const effectiveMatrix = craftDiscussMode !== undefined ? false : matrix;
+    const activeCraftMode = craftDiscussMode ?? taskFocus?.craftMode;
+    const activeHookArchetype = craftDiscussMode !== undefined ? undefined : taskFocus?.hookArchetype;
+    const requestText = unstuck && !instruction.trim()
+      ? unstuckPrompt
+      : craftDiscussMode !== undefined && !instruction.trim()
+        ? resolveStudioInstruction({
+            instruction: "",
+            intent: "discuss",
+            audition: false,
+            continuing: false,
+            polish: undefined,
+            craftMode: craftDiscussMode,
+            hasBriefOrDecisions: false,
+            taskFocus: null,
+          })
+        : instruction;
     if (unstuck) {
       setAllowDraft(false);
       setInstruction(requestText);
     }
-    const requested = audition ? "discuss" : mode === "write" ? "draft" : intent;
+    if (craftDiscussMode !== undefined) {
+      setAllowDraft(false);
+      setMatrix(false);
+      setContinuing(false);
+      setEntrance("discuss");
+      setView("discussion");
+      if (!instruction.trim()) setInstruction(requestText);
+    }
+    const requested = audition || unstuck || craftDiscussMode !== undefined ? "discuss" : mode === "write" ? "draft" : intent;
     if (
       showOnly &&
       pending !== null &&
       pending.task.intent === requested &&
       !!pending.task.audition === audition &&
       !!pending.task.unstuck === unstuck &&
+      pending.task.craftMode === activeCraftMode &&
       pending.task.raceVariant === (mode === "race" ? "action" : undefined) &&
-      (pending.task.allowDraft === true) === withDraft
+      (pending.task.allowDraft === true) === effectiveWithDraft
     ) {
       setPanel("materials");
       return;
     }
-    const requestScope = (withDraft || audition) && scope === "none" ? "append" : scope;
-    if (audition) setScope(requestScope);
-    if (withDraft) { setAllowDraft(true); setScope(requestScope); }
-    const primary = mode === undefined && withDraft === allowDraft;
-    // 赛马和破局沿用作者剔除的材料，但不把特殊任务的预览写回主摘要。
-    const inheritMaterials = primary || mode === "race" || unstuck;
+    const requestScope =
+      craftDiscussMode === "story_ignite"
+        ? (volume !== undefined ? "append" : "none")
+        : craftDiscussMode !== undefined && scope === "none" && taskFocus === null
+          ? (chapter !== undefined ? "chapter" : volume !== undefined ? "append" : "none")
+          : (effectiveWithDraft || audition) && scope === "none"
+            ? "append"
+            : scope;
+    if (audition || craftDiscussMode !== undefined) setScope(requestScope);
+    if (effectiveWithDraft) { setAllowDraft(true); setScope(requestScope); }
+    const primary = mode === undefined && effectiveWithDraft === allowDraft;
+    // 赛马、破局与专项技法沿用作者剔除的材料，但不把特殊任务的预览写回主摘要。
+    const inheritMaterials = primary || mode === "race" || unstuck || craftDiscussMode !== undefined;
     setPending(null);
     async function prepareTask(): Promise<StudioTaskInput | null> {
       if (selectedProfile === undefined && !showOnly) {
@@ -2130,16 +2737,20 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         instruction: requestText,
         intent: requested,
         audition,
-        continuing,
+        continuing: effectiveContinuing,
         polish,
+        craftMode: activeCraftMode,
+        hookArchetype: activeHookArchetype,
         hasBriefOrDecisions: Boolean(brief || currentDecisions.length > 0),
-        taskFocus,
+        taskFocus: craftDiscussMode !== undefined ? null : taskFocus,
         allowEmpty: showOnly,
       });
-      const target = await getTarget(requestScope);
+      const target = craftDiscussMode !== undefined && taskFocus !== null
+        ? (requestScope === "none" ? null : await captureTarget(requestScope, volumeId, title))
+        : await getTarget(requestScope);
       if (target === null && requested !== "discuss") throw new Error("请先选定写作目标。");
-      if (withDraft && (target === null || optionReply === undefined)) throw new Error("请为起草选定走向的原答复与章节目标。");
-      const scene = candidateAction === undefined
+      if (effectiveWithDraft && (target === null || optionReply === undefined)) throw new Error("请为起草选定走向的原答复与章节目标。");
+      const scene = candidateAction === undefined || craftDiscussMode !== undefined
         ? sceneChoice()
         : { ...candidateAction.scene, ...(polish === "style" && styleId !== "" ? { styleId } : {}) };
       return assembleStudioTask({
@@ -2150,21 +2761,23 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         profileId: selectedProfile?.id ?? "preview",
         profileVersion: selectedVersion,
         audition,
-        continuing,
-        allowDraft: withDraft,
+        continuing: effectiveContinuing,
+        allowDraft: effectiveWithDraft,
         weaveForeshadowIds,
-        readerJury: taskFocus?.readerJury,
+        readerJury: craftDiscussMode !== undefined ? undefined : taskFocus?.readerJury,
         unstuck,
+        craftMode: activeCraftMode,
+        hookArchetype: activeHookArchetype,
         raceVariant: mode === "race" ? "action" : undefined,
         deepMode: requested === "draft" && deepMode ? true : undefined,
-        rehearsal: requested === "discuss" && rehearsalEnabled && characterNames.length >= 2 ? characterNames : undefined,
-        matrix,
+        rehearsal: requested === "discuss" && rehearsalEnabled && selectedRehearsalActors.length >= 2 ? selectedRehearsalActors : undefined,
+        matrix: effectiveMatrix,
         restricted,
         polish,
         useCurrent,
         changedDirection,
-        decisions: continuing || topic === null || (requested === "review" && candidateAction === undefined) ? [] : taskDecisions(topic, target),
-        taskFocus,
+        decisions: effectiveContinuing || topic === null || (requested === "review" && candidateAction === undefined) ? [] : taskDecisions(topic, target),
+        taskFocus: craftDiscussMode !== undefined ? null : taskFocus,
         reply,
         optionReply,
         canUseLenses,
@@ -2275,7 +2888,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     setPreviewPickup(undefined);
     livePreview.clearSummary();
     setPanel(null);
-    setInstruction((value) => value === (task.unstuck ? task.instruction : instruction) ? "" : value);
+    setInstruction((value) => value === (task.unstuck || task.craftMode !== undefined ? task.instruction : instruction) ? "" : value);
     if (race) {
       const followActionAlone = () => {
         const active = draftRaceRef.current;
@@ -2421,6 +3034,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     if (compare !== null) { setCompare(null); return; }
     const other = compareOptions.findLast((option) => !sameCandidate(option.ref, item.ref));
     if (other === undefined) throw new Error("该目标还没有另一份稿件。");
+    setWide(true);
     setCompare(other.at < item.at ? [other, item] : [item, other]);
     setPanel(null);
   }
@@ -2603,6 +3217,12 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       const bundle = await client.sealChapter({ chapterId: targetChapterId, profileId: selectedProfile.id });
       if (sealRequestSeqRef.current !== reqSeq) return;
       setSealBundle(bundle);
+      setChapterSeals((prev) => [...prev.filter((item) => item.chapterId !== bundle.chapterId), bundle]);
+      setDiskChapterHashes((prev) => {
+        const next = new Map(prev);
+        next.set(bundle.chapterId, bundle.fileHashHex);
+        return next;
+      });
       sealedChapterHashesRef.current.set(bundle.chapterId, bundle.fileHashHex);
       setSealedChapterIds((prev) => {
         if (prev.has(bundle.chapterId)) return prev;
@@ -2627,6 +3247,9 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
     let active = true;
     sealedChapterHashesRef.current.clear();
     setSealedChapterIds(new Set());
+    setChapterSeals([]);
+    setDiskChapterHashes(new Map());
+    setPrecedingLoadedBody(null);
     setSealBundle(null);
     setSealError(null);
     setSealSelectedIds(new Set());
@@ -2637,6 +3260,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
         sealedChapterHashesRef.current.set(item.chapterId, item.fileHashHex);
         ids.add(item.chapterId);
       }
+      setChapterSeals(seals);
       setSealedChapterIds(ids);
     }).catch(() => {});
     return () => { active = false; };
@@ -3026,7 +3650,11 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       }
       const frame = workspace.getBoundingClientRect();
       const page = paper.getBoundingClientRect();
-      const span = anchor?.getBoundingClientRect();
+      const rangeSpan = anchor?.getBoundingClientRect();
+      const cmSpan = !rangeSpan || rangeSpan.height <= 0
+        ? paper.querySelector<HTMLElement>(".cm-selectionBackground")?.getBoundingClientRect()
+        : undefined;
+      const span = rangeSpan && rangeSpan.height > 0 ? rangeSpan : cmSpan;
       const gap = 8;
       const height = toolbar.offsetHeight;
       const lower = page.bottom - height - gap;
@@ -3052,14 +3680,42 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       document.removeEventListener("selectionchange", place);
       paper.removeEventListener("scroll", place, true);
     };
-  }, [hasSelection, visible, chapterId]);
+  }, [hasSelection, visible, chapterId, inlineAiOpen, editorFocusInChrome]);
+
+  useEffect(() => {
+    if (!hasSelection) {
+      setEditorFocusInChrome(false);
+      return;
+    }
+    const onChromeInteraction = (event: Event) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest(".formal-stage") || target.closest(".zstudio-selection")) {
+        setEditorFocusInChrome(false);
+      } else if (target.closest(".book-rail, .chrome-bar, .search-panel")) {
+        setEditorFocusInChrome(true);
+      }
+    };
+    document.addEventListener("focusin", onChromeInteraction, true);
+    document.addEventListener("pointerdown", onChromeInteraction, true);
+    document.addEventListener("click", onChromeInteraction, true);
+    return () => {
+      document.removeEventListener("focusin", onChromeInteraction, true);
+      document.removeEventListener("pointerdown", onChromeInteraction, true);
+      document.removeEventListener("click", onChromeInteraction, true);
+    };
+  }, [hasSelection]);
 
   function selectionBar() {
-    if (chapter === undefined || !hasSelection) return null;
-    // 仅在选中正文时出现悬浮毛玻璃工具条，平时不占正文纵向空间。
+    if (inlineAiOpen || editorFocusInChrome || chapter === undefined || !hasSelection) return null;
+    // 仅在选中正文且未唤起 ⌘K 行内指令条时出现悬浮毛玻璃工具条，平时不占正文纵向空间。
     return <div ref={selectionBarRef} className="zstudio-selection" role="toolbar" aria-label="选区操作" data-testid="studio-selection-bar" data-active="true"
       onMouseDown={(event) => event.preventDefault()} onKeyDown={handleSelectionToolbarKeyDown}>
       <div className="zstudio-selection-actions">
+        {onRequestInlineAi !== undefined && (
+          <button type="button" className="zstudio-link zstudio-inline-ai-trigger" data-testid="studio-inline-ai-trigger" disabled={busy}
+            onClick={onRequestInlineAi}><InkIcon name="sparkle" size={13} />原位改写 ⌘K</button>
+        )}
         <button type="button" className="zstudio-link" data-testid="studio-polish-formal" disabled={busy}
           onClick={() => beginCompanion("revise")}><InkIcon name="wand" size={13} />精修选区</button>
         <button type="button" className="zstudio-link" data-testid="studio-discuss-quote" disabled={busy}
@@ -3114,8 +3770,9 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
       }</span>
     </div>
     {pending.task.audition && <h3>同场试写 · 一次生成两段</h3>}
-    {pending.task.raceVariant && <h3>双写法赛马 · 同一份参考，发送两次</h3>}
+    {pending.task.raceVariant && <h3>写两版挑一版 · 同一份参考，发送两次</h3>}
     {pending.task.unstuck && <h3>反套路三选一</h3>}
+    {pending.task.craftMode !== undefined && <h3>{craftActionLabels[pending.task.craftMode]}</h3>}
     {pending.task.readerJury && <h3>三人读者团盲测</h3>}
     {pending.data.decisions !== undefined && pending.data.decisions.length > 0 && <p data-testid="studio-preview-versions">
       {useCurrent ? "已改用最新方向" : candidateAction !== undefined ? "沿用原稿方向" : "所选方向"} · {pending.data.decisions.map((ref) => `v${ref.version}`).join("、")}
@@ -3466,7 +4123,15 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
                     ? "续写下一章"
                     : "开始起草";
   const submitShowsArrow = !selectedProfile || Boolean(activeSummary?.data.blocked) || activeEmptyContinuation;
-  const composer = <form className="zstudio-composer" data-testid="studio-composer" onChangeCapture={invalidate}
+  const showDiscussCraftShortcuts =
+    intent === "discuss" &&
+    !continuing &&
+    !matrix &&
+    !readingTrials &&
+    !readingOutline &&
+    !pending?.task.audition &&
+    ((!isEmptyWelcome && listing.chapters.length > 0) || rehearsalCast.length >= 2);
+  const composer = <form className="zstudio-composer" data-testid="studio-composer" data-empty-welcome={isEmptyWelcome ? "true" : undefined} onChangeCapture={invalidate}
     onSubmit={(event) => { event.preventDefault(); if (!busy && !stream && !edit) submit(false); }}>
     {showProfileNotice && <div className="zstudio-profile-notice" role="status" data-testid="studio-profile-notice">
       <span>{configured.length === 0 ? "尚未连接 AI 模型，配好即可开始生成。" : "请选择一个可用的 AI 模型。"}</span>
@@ -3549,23 +4214,99 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
           changeTask({ intent: "review", target, reviewMode: "blind" });
         })}>审读正式稿</button>}
     </div>
-    {canWeave && threadIds.length > 0 && <div className="zstudio-inline zstudio-weave" role="group" aria-label="织入伏笔">
-      <span>织入伏笔</span>
+    {canWeave && threadIds.length > 0 && nextHandoffView === null && <div className="zstudio-inline zstudio-weave" role="group" aria-label={intent === "review" ? "核对伏笔" : "织入伏笔"}>
+      <span>{intent === "review" ? "核对伏笔" : "织入伏笔"}</span>
       {threadIds.map((id) => {
         const selected = weaveForeshadowIds.includes(id);
-        const thread = publicThreads.find((item) => item.id === id) ?? listing.book.foreshadows.find((item) => item.id === id);
+        const bookThread = listing.book.foreshadows.find((item) => item.id === id);
+        const thread = publicThreads.find((item) => item.id === id) ?? bookThread;
         if (!thread) return null;
+        const chapterTitles = new Map(listing.chapters.map((ch) => [ch.id, ch.title]));
+        const chipLabel =
+          bookThread && "after" in bookThread.plantedAt && bookThread.plantedAt.after.trim().length > 0
+            ? formatBookPointLabel(bookThread.plantedAt, chapterTitles, { maxQuoteChars: 12 }).replace(/之后$/u, "")
+            : bookThread
+              ? `${formatBookPointLabel(bookThread.plantedAt, chapterTitles)}伏笔`
+              : thread.note;
         return <button key={id} type="button" className="zstudio-chip" data-testid="studio-weave-thread" data-thread-id={id}
           disabled={busy || !!stream} aria-pressed={selected} title="只带入公开铺垫原句，绝不泄露伏笔备注"
           onClick={() => {
             invalidate();
             if (selected) setWeaveForeshadowIds((ids) => ids.filter((value) => value !== id));
             else selectThread(id);
-          }}>{thread.note}</button>;
+          }}>{chipLabel}</button>;
       })}
       {weaveForeshadowIds.length > 3 && <button className="zstudio-link" type="button" disabled={busy || !!stream}
         onClick={() => { invalidate(); setWeaveForeshadowIds([]); }}>取消全部 {weaveForeshadowIds.length} 条</button>}
     </div>}
+    {showDiscussCraftShortcuts && (
+      <div className="zstudio-craft-shortcuts" role="group" aria-label="剧情推演快捷入口">
+        {!isEmptyWelcome && listing.chapters.length > 0 && (
+          <>
+            <button
+              type="button"
+              className="zstudio-chip"
+              data-testid="studio-discuss-proactive-next"
+              disabled={busy || !!stream || !!edit || instructionComposing}
+              title="结合前文期待感与公开伏笔，推荐 3 个差异化下一步抓手"
+              onClick={() => submit(false, false, { craftMode: "proactive_next" })}
+            >
+              <InkIcon name="sparkle" size={12} />下一步抓手
+            </button>
+            <button
+              type="button"
+              className="zstudio-chip"
+              data-testid="studio-discuss-plot-reversal"
+              disabled={busy || !!stream || !!edit || instructionComposing}
+              title="基于已公开伏笔与前文状态账本，设计 3 个回溯必然的反套路反转"
+              onClick={() => submit(false, false, { craftMode: "plot_reversal" })}
+            >
+              <InkIcon name="swap" size={12} />设计反转
+            </button>
+          </>
+        )}
+        {rehearsalCast.length >= 2 && (
+          <button
+            type="button"
+            className="zstudio-chip zstudio-mode-pill"
+            data-testid="studio-rehearsal-toggle"
+            aria-pressed={rehearsalEnabled}
+            disabled={busy || !!stream}
+            title="让选定角色先按各自信息差对戏推演潜台词"
+            onClick={() => {
+              invalidate();
+              setRehearsalEnabled((prev) => !prev);
+            }}
+          >
+            角色推演
+          </button>
+        )}
+        {rehearsalEnabled && rehearsalCast.length > 2 && rehearsalCast.map((actor) => {
+          const picked = selectedRehearsalActors.includes(actor);
+          const lockedMin = picked && selectedRehearsalActors.length <= 2;
+          return (
+            <button
+              key={actor}
+              type="button"
+              className="zstudio-taste-chip"
+              data-testid="studio-rehearsal-actor"
+              aria-pressed={picked}
+              disabled={busy || !!stream || lockedMin}
+              title={lockedMin ? "角色推演至少需要 2 名角色" : picked ? `暂不让「${actor}」上场` : `让「${actor}」加入对戏`}
+              onClick={() => {
+                invalidate();
+                setRehearsalPicked(() => {
+                  const base = selectedRehearsalActors;
+                  return picked ? base.filter((item) => item !== actor) : [...base, actor];
+                });
+              }}
+            >
+              {picked ? "✓ " : ""}{actor}
+            </button>
+          );
+        })}
+      </div>
+    )}
     {mentionQuery && mentionItems.length > 0 && (
       <div className="studio-mention-menu" role="listbox" aria-label="引用人物、章节或伏笔" data-testid="studio-mention-menu">
         {mentionItems.map((item, idx) => (
@@ -3605,41 +4346,9 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
           submit(false);
         }
       }} placeholder={continuing ? "直接发送即可续写，输入 @ 可引用人物或章节…" : intent === "discuss" ? "想聊哪个人物、悬念或剧情走向？（输入 @ 可点名）" : intent === "revise" ? polish ? "补充要求，或直接按「" + polishLabels[polish] + "」精修…" : "写一句反馈，或选一种精修方式…" : intent === "review" ? "想重点核对什么？（可留空）" : taskFocus?.parents?.length === 2 ? "分别保留 A、B 的哪些部分？" : "几句话写下人物、要发生的事和希望停住的地方…"} />
-    {(tasteOpen || deepMode || rehearsalEnabled) && intent !== "review" && (intent === "draft" || (intent === "discuss" && characterNames.length >= 2) || !companionSide) && (
-      <div className="zstudio-taste-row" aria-label="快捷创作叮嘱与增强模式">
-        {intent === "draft" && (
-          <button
-            type="button"
-            className="zstudio-chip zstudio-mode-pill"
-            data-testid="studio-deep-mode-toggle"
-            aria-pressed={deepMode}
-            disabled={busy || !!stream}
-            title="AI 初稿后自动暗审吃书与 AI 味并自修一遍"
-            onClick={() => {
-              invalidate();
-              setDeepMode((prev) => !prev);
-            }}
-          >
-            深度精写
-          </button>
-        )}
-        {intent === "discuss" && characterNames.length >= 2 && (
-          <button
-            type="button"
-            className="zstudio-chip zstudio-mode-pill"
-            data-testid="studio-rehearsal-toggle"
-            aria-pressed={rehearsalEnabled}
-            disabled={busy || !!stream}
-            title="让书中角色先按各自信息差对戏推演潜台词"
-            onClick={() => {
-              invalidate();
-              setRehearsalEnabled((prev) => !prev);
-            }}
-          >
-            角色推演
-          </button>
-        )}
-        {!companionSide && ["感情推拉", "群像博弈", "生活流质感", "强悬念钩子", "克制少形容词"].map((taste) => (
+    {tasteOpen && intent !== "review" && !companionSide && (
+      <div className="zstudio-taste-row" aria-label="快捷创作叮嘱与模型分流">
+        {["感情推拉", "群像博弈", "生活流质感", "强悬念钩子", "克制少形容词"].map((taste) => (
           <button
             key={taste}
             type="button"
@@ -3681,12 +4390,28 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
           {selectedProfile === undefined && <option value="">{configured.length === 0 ? "未配置模型" : "选择模型"}</option>}
           {profiles.map((item) => <option key={item.id} value={item.id} disabled={!item.configured}>{item.displayName}{item.configured ? "" : " · " + profileHint(item.id)}</option>)}
         </select>
-        {intent !== "review" && (
+        {intent === "draft" && !isEmptyWelcome && (
+          <button
+            type="button"
+            className="zstudio-chip zstudio-mode-pill"
+            data-testid="studio-deep-mode-toggle"
+            aria-pressed={deepMode}
+            disabled={busy || !!stream}
+            title="AI 初稿后自动暗审吃书与 AI 味并自修一遍"
+            onClick={() => {
+              invalidate();
+              setDeepMode((prev) => !prev);
+            }}
+          >
+            深度精写
+          </button>
+        )}
+        {intent !== "review" && !companionSide && (
           <button
             type="button"
             className="zstudio-link"
             aria-expanded={tasteOpen}
-            title="展开风格叮嘱、深度精写与模型分流"
+            title="展开风格叮嘱与模型分流"
             onClick={() => setTasteOpen((prev) => !prev)}
           >
             {tasteOpen ? "收起风格" : "+ 风格"}
@@ -3714,7 +4439,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
             title="发送当前问题，只讨论三个不同走向" onClick={() => submit(false, false, "unstuck")}>反套路三选一</button>}
         {canRace && <button type="button" className="zstudio-chip" data-testid="studio-race-btn"
           title="用当前模型发送两次，对比动作博弈和潜台词感官两种写法" disabled={instructionComposing}
-          onClick={() => submit(false, false, "race")}>双写法赛马</button>}
+          onClick={() => submit(false, false, "race")}>写两版挑一版</button>}
         {hasDraftChoice && !allowDraft && !checking && <button className="btn btn-ghost zstudio-discuss-draft" type="button" data-testid="studio-discuss-draft"
           disabled={busy || edit !== null} onClick={() => submit(false, true)}>
           讨论并起草{scope === "none" && volume !== undefined ? ` · ${volumeEnd(volume.title)}` : ""}
@@ -3889,7 +4614,7 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
                         setPolish(polish === key ? undefined : key);
                         if (key === "style" && polish !== key) setPanel("settings");
                         else focusInput();
-                      }}><InkIcon name={polish === key ? "check" : key === "dialogue" ? "chat" : key === "senses" ? "focus" :
+                      }}><InkIcon name={polish === key ? "check" : key === "vivid" ? "sparkle" : key === "dialogue" ? "chat" : key === "senses" ? "focus" :
                         key === "plain" ? "edit" : "quill"} size={15} />{polishLabels[key]}</button>)}
                   </div> :
                   <p>{intent === "review" ? "盲读只看文字，连续性审校会核对可用前文。" :
@@ -3898,9 +4623,67 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
               {!deskSide && <span className="zstudio-kicker">{isEmptyWelcome ? listing.book.title : `${listing.book.title} · ${targetName}`}</span>}
               <h1>{continuing ? "接着上一章写" : matrix ? taskLabel : intent === "discuss" ? "聊一聊剧情走向" :
                 intent === "draft" && scope === "append" && !preceding ? "从第一章开始" : taskLabel}</h1>
-              {!deskSide && (continuing && preceding ? <p>从《{preceding.title}》最新正文往下接。</p> :
+              {!deskSide && nextHandoffView === null && (continuing && preceding ? <p>从《{preceding.title}》最新正文往下接。</p> :
                 intent === "draft" && scope === "append" ? <p>{isEmptyWelcome ? "写下几句想法生成初稿，或直接自己动笔。满意采纳后才会写入正式书稿。" : "写下这一章的想法生成初稿，满意采纳后才写入书中。"}</p> :
                 intent === "discuss" && <p>{matrix ? "说说想交织的几条线，再把场景安排到章节里。" : "聊聊人物动机、冲突转折，或卡文时让 AI 给几个反套路走向。"}</p>)}
+              {isEmptyWelcome && !matrix && (
+                <div className="zstudio-quick-prompts" role="group" aria-label="零门槛起手灵感" data-testid="studio-quick-prompts">
+                  <button
+                    type="button"
+                    className="zstudio-quick-chip zstudio-quick-chip-primary"
+                    data-testid="studio-ignite-btn"
+                    disabled={busy || !!stream}
+                    onClick={() => submit(false, false, { craftMode: "story_ignite" })}
+                  >
+                    ✨ 帮我搭 3 个抓人开局
+                  </button>
+                  {instruction.trim() === "" && EMPTY_BOOK_SLOT_PROMPTS.map((slot) => (
+                    <button
+                      key={slot.id}
+                      type="button"
+                      className="zstudio-quick-chip"
+                      data-testid={slot.testId}
+                      disabled={busy || !!stream}
+                      onClick={() => {
+                        invalidate();
+                        setInstruction(slot.template);
+                        focusInput();
+                      }}
+                    >
+                      {slot.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {nextHandoffView !== null && (
+                <NextChapterHandoffCard
+                  view={nextHandoffView}
+                  instruction={instruction}
+                  weaveForeshadowIds={weaveForeshadowIds}
+                  disabled={busy || !!stream || instructionComposing}
+                  onApplyPacing={(directive) => {
+                    invalidate();
+                    setInstruction((current) => {
+                      if (current.includes(directive)) return current;
+                      return current.trim() ? `${current.trim()}；${directive}` : directive;
+                    });
+                    focusInput();
+                  }}
+                  onToggleThread={(id, selectedThread) => {
+                    invalidate();
+                    if (selectedThread) setWeaveForeshadowIds((ids) => ids.filter((v) => v !== id));
+                    else selectThread(id);
+                  }}
+                  onInsertActor={(actor) => {
+                    const token = `「${actor}」`;
+                    invalidate();
+                    setInstruction((current) => (current.includes(actor) ? current : current.trim() ? `${current.trim()} ${token}` : `${token}在本章`));
+                    focusInput();
+                  }}
+                  onProactiveNext={() => submit(false, false, { craftMode: "proactive_next" })}
+                  onPlotReversal={() => submit(false, false, { craftMode: "plot_reversal" })}
+                />
+              )}
               {isEmptyWelcome && !matrix && (onQuickCreateChapter !== undefined || showTryExample || showClearExample) && <p className="zstudio-inline zstudio-intro-actions">
                 {onQuickCreateChapter !== undefined && <>
                   <button type="button" className="btn btn-ghost" data-testid="studio-write-myself" data-first-highlight={highlightWriteMyself ? "true" : undefined} disabled={busy || volume === undefined}
@@ -3928,16 +4711,119 @@ export function StudioDesk({ client, listing, profiles, profileStates, profilesC
             </div> : topic !== null && view === "reading" && candidate !== null ?
               <StudioManuscript candidate={candidate} versions={topic.candidates} compare={compare} compareOptions={compareOptions} raceNames={raceNames}
                 materials={candidateRun?.materials ?? []} warnings={candidateRun?.warnings} usage={candidateRun?.usage ?? null}
+                isOpeningChapter={(() => {
+                  const candTarget = candidate.target;
+                  return candTarget.kind === "append"
+                    ? candTarget.previous === null && (listing.book.volumes.find((v) => v.id === candTarget.volumeId)?.index ?? 0) === 0
+                    : listing.chapters[0]?.id === candTarget.chapterId;
+                })()}
                 onLocateIssue={(span) => setJump({ ref: candidate.ref, span })}
                 onPolishIssue={({ span, kind, suggestion }) => {
-                  changeTask({ intent: "revise", candidate, target: candidate.target, span, microPolish: true,
-                    priorInstruction: taskFocus?.priorInstruction ?? instruction });
+                  const isFlatTelling = kind === "flat_telling";
+                  changeTask({
+                    intent: "revise",
+                    candidate,
+                    target: candidate.target,
+                    span,
+                    ...(isFlatTelling ? {} : { microPolish: true }),
+                    priorInstruction: taskFocus?.priorInstruction ?? instruction,
+                  });
                   setMentionQuery(null);
                   setJump({ ref: candidate.ref, span });
-                  setPolish("plain");
-                  const advice = kind === "explain_over_action" ? "用一个动作或停顿代替解释。" : suggestion;
-                  setInstruction(`只精修选中的这一处，保留原意和人物口吻，给读者留白。${advice}不要补写解释。`);
+                  setPolish(isFlatTelling ? "vivid" : "plain");
+                  if (isFlatTelling) {
+                    setInstruction("把这处直白叙述化平为奇，用具体动作、器物细节和带潜台词的短句呈现，保留原意和人物口吻。");
+                  } else {
+                    const advice = kind === "explain_over_action" ? "用一个动作或停顿代替解释。" : suggestion;
+                    setInstruction(`只精修选中的这一处，保留原意和人物口吻，给读者留白。${advice}不要补写解释。`);
+                  }
                   requestAnimationFrame(() => input.current?.closest("form")?.scrollIntoView({ block: "nearest", inline: "nearest" }));
+                }}
+                onCraftRevise={({ span, craftMode: reviseCraftMode, hookArchetype: reviseHookArchetype }) => {
+                  onCandidate(async (savedCandidate) => {
+                    const focus: TaskFocus = {
+                      intent: "revise",
+                      candidate: savedCandidate,
+                      target: savedCandidate.target,
+                      span,
+                      craftMode: reviseCraftMode,
+                      ...(reviseHookArchetype === undefined ? {} : { hookArchetype: reviseHookArchetype }),
+                      priorInstruction: taskFocus?.priorInstruction ?? instruction,
+                    };
+                    const defaultText = resolveStudioInstruction({
+                      instruction: "",
+                      intent: "revise",
+                      audition: false,
+                      continuing: false,
+                      polish: undefined,
+                      craftMode: reviseCraftMode,
+                      hookArchetype: reviseHookArchetype,
+                      hasBriefOrDecisions: false,
+                      taskFocus: focus,
+                    });
+                    changeTask(focus);
+                    setMentionQuery(null);
+                    setJump({ ref: savedCandidate.ref, span });
+                    setInstruction(defaultText);
+                    if (selectedProfile === undefined) {
+                      if (configured.length === 0) await onConfigure();
+                      if (!profilesCorrupt) setStatus("选好模型档案后，点「开始精修」即可。");
+                      return;
+                    }
+                    const currentTopic = topicRef.current;
+                    const task = assembleStudioTask({
+                      topic: currentTopic,
+                      intent: "revise",
+                      instruction: defaultText,
+                      target: savedCandidate.target,
+                      profileId: selectedProfile.id,
+                      profileVersion: selectedVersion,
+                      audition: false,
+                      continuing: false,
+                      allowDraft: false,
+                      weaveForeshadowIds,
+                      craftMode: reviseCraftMode,
+                      hookArchetype: reviseHookArchetype,
+                      matrix: false,
+                      restricted,
+                      polish: undefined,
+                      useCurrent: false,
+                      changedDirection: false,
+                      decisions: currentTopic === null ? [] : taskDecisions(currentTopic, savedCandidate.target),
+                      taskFocus: focus,
+                      reply,
+                      optionReply,
+                      canUseLenses,
+                      lensChoice,
+                      sources,
+                      scene: savedCandidate.scene,
+                      omitted: [],
+                    });
+                    const data = await client.preview(currentTopic?.id ?? null, task);
+                    const readiness = evaluateSendReadiness({
+                      showOnly: false,
+                      firstGuideActive,
+                      topicId: currentTopic?.id ?? null,
+                      freshTask: task,
+                      freshPreview: data,
+                      activeOmitted: [],
+                      summary: null,
+                    });
+                    if (readiness.kind === "review") {
+                      showPreview({
+                        topicId: currentTopic?.id ?? null,
+                        task,
+                        data,
+                        omitted: [],
+                        removed: [],
+                        checkedKeys: computeCheckedMaterialKeys(data.materials, []),
+                        syncLivePreview: false,
+                      });
+                      setPanel("materials");
+                      return;
+                    }
+                    await send(task, data, readiness.omitted, readiness.checkedKeys);
+                  });
                 }}
                 onSwap={() => { if (compare !== null) { changeTask(null); setCompare([compare[1], compare[0]]); } }}
                 onDiscard={onClose} onContinueRevision={(span) => {

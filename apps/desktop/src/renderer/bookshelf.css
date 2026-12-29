@@ -74,12 +74,15 @@
   border-radius: var(--radius-xl);
   border: 1px solid var(--line-bezel);
   background: var(--bg-elevated);
-  box-shadow: var(--shadow-card);
+  box-shadow: inset 0 1px 0 var(--line-specular), var(--shadow-card);
   transition: border-color 160ms ease, box-shadow 180ms ease;
 }
 .hero-composer-card:focus-within {
-  border-color: var(--ink-2);
-  box-shadow: var(--shadow-card), 0 0 0 3px var(--bg-hover);
+  border-color: color-mix(in srgb, var(--line-focus) 52%, var(--line-bezel));
+  box-shadow:
+    inset 0 1px 0 var(--line-specular),
+    var(--shadow-card),
+    0 0 0 3px color-mix(in srgb, var(--accent) 15%, transparent);
 }
 .hero-idea-input {
   width: 100%;
@@ -100,6 +103,58 @@
 }
 .hero-idea-input::placeholder {
   color: var(--ink-3);
+}
+
+/* 6 大网文赛道快选胶囊 */
+.hero-channels-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line-hair);
+}
+.hero-channel-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line-hair);
+  background: var(--surface-subtle);
+  color: var(--ink-2);
+  font: 540 var(--type-xs)/1 var(--font-ui);
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+.hero-channel-chip:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--line-bezel);
+  color: var(--ink-1);
+}
+.hero-channel-chip[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 44%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.hero-channel-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.hero-channel-badge {
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  color: var(--ink-3);
+  font: 500 10px/1.3 var(--font-ui);
+}
+.hero-channel-chip[aria-pressed="true"] .hero-channel-badge {
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 
 .hero-presets-row {
@@ -140,13 +195,110 @@
   cursor: not-allowed;
 }
 
+.hero-seed-sparks {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  animation: hero-spark-reveal 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.hero-seed-sparks-label {
+  color: var(--ink-3);
+  font: 500 var(--type-xs)/1.3 var(--font-ui);
+  margin-right: 2px;
+  user-select: none;
+}
+.hero-seed-spark-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  border: 1px dashed color-mix(in srgb, var(--accent) 36%, var(--line-bezel));
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--bg-elevated));
+  color: var(--accent);
+  font: 500 var(--type-xs)/1 var(--font-ui);
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.hero-seed-spark-chip:hover:not(:disabled) {
+  border-style: solid;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--ink-1);
+}
+.hero-seed-spark-chip[aria-pressed="true"] {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--accent) 44%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  opacity: 0.78;
+}
+.hero-seed-spark-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+@keyframes hero-spark-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .hero-inline-hint {
   margin: 0;
-  padding: 6px 10px;
-  border-radius: var(--radius-sm);
-  background: var(--signal-warn-soft);
-  color: var(--signal-warn);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 7px 10px 7px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line-hair));
+  background: var(--accent-soft);
+  color: var(--ink-1);
   font: 500 var(--type-xs)/1.45 var(--font-ui);
+}
+.hero-inline-hint-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
+}
+.hero-inline-hint-copy .ink-icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.hero-inline-hint-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line-bezel));
+  background: var(--bg-elevated);
+  color: var(--accent);
+  font: 600 var(--type-xs)/1 var(--font-ui);
+  white-space: nowrap;
+  box-shadow: inset 0 1px 0 var(--line-specular), var(--shadow-soft);
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.hero-inline-hint-btn:hover:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.hero-inline-hint-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .hero-composer-foot {
@@ -490,38 +642,51 @@
   background: linear-gradient(135deg, color-mix(in srgb, var(--accent-soft) 45%, var(--bg-elevated)), var(--bg-elevated) 62%);
 }
 
-/* 现代渐变书封微标（替代老式布面书脊） */
+/* 温润矿物精装书脊（靛青、松石、赭绯、琥珀、岩蓝）与真实折痕高光 */
 .book-spine {
-  --cover-a: light-dark(#6366f1, #6366f1);
-  --cover-b: light-dark(#8b5cf6, #a855f7);
+  --cover-a: light-dark(#3b4968, #46577a);
+  --cover-b: light-dark(#2a354d, #313e59);
   display: grid;
   flex: none;
   place-items: center;
   width: 40px;
   height: 48px;
-  border-radius: var(--radius-md);
-  background: linear-gradient(145deg, var(--cover-a), var(--cover-b));
-  box-shadow: 0 4px 12px color-mix(in srgb, var(--cover-a) 26%, transparent);
-  transition: transform 160ms ease;
+  border-radius: 5px 9px 9px 5px;
+  background:
+    linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.1) 0,
+      rgba(0, 0, 0, 0.16) 4px,
+      rgba(255, 255, 255, 0.07) 6px,
+      transparent 10px
+    ),
+    linear-gradient(155deg, var(--cover-a), var(--cover-b));
+  box-shadow:
+    inset 2px 0 0 rgba(255, 255, 255, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.22),
+    0 3px 10px color-mix(in srgb, var(--cover-b) 24%, transparent);
+  transition: transform 160ms ease, box-shadow 160ms ease;
 }
 .book-spine[data-ink="1"] {
-  --cover-a: #0d9488;
-  --cover-b: #06b6d4;
+  --cover-a: light-dark(#2d6460, #367570);
+  --cover-b: light-dark(#1f4946, #265753);
 }
 .book-spine[data-ink="2"] {
-  --cover-a: #ec4899;
-  --cover-b: #f43f5e;
+  --cover-a: light-dark(#8c4643, #9e534f);
+  --cover-b: light-dark(#6b3331, #7a3c39);
 }
 .book-spine[data-ink="3"] {
-  --cover-a: #f59e0b;
-  --cover-b: #f97316;
+  --cover-a: light-dark(#8f6232, #a3723c);
+  --cover-b: light-dark(#6e4a24, #7d552b);
 }
 .book-spine[data-ink="4"] {
-  --cover-a: #3b82f6;
-  --cover-b: #6366f1;
+  --cover-a: light-dark(#385a73, #446b88);
+  --cover-b: light-dark(#274154, #304f66);
 }
 .book-slip {
-  color: #ffffff;
+  color: #f8f7f4;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
   font: 700 var(--type-lg)/1 var(--font-display);
   letter-spacing: 0.02em;
 }
@@ -529,7 +694,7 @@
 .book-shelf[data-home="true"] .recent-chip[data-featured="true"] .book-spine {
   width: 48px;
   height: 58px;
-  border-radius: 12px;
+  border-radius: 6px 12px 12px 6px;
 }
 .book-shelf[data-home="true"] .recent-chip[data-featured="true"] .book-slip {
   font-size: 20px;
@@ -706,6 +871,32 @@
   line-height: 1.55;
   color: var(--ink-2);
 }
+.shelf-error-rescue {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 6px;
+}
+.shelf-auto-subfolder-btn.btn-primary {
+  min-height: 34px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: var(--radius-md);
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.shelf-auto-subfolder-btn.btn-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+.shelf-error-rescue-path {
+  font: 400 var(--type-xs)/1.4 var(--font-mono);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
 .shelf-error-details {
   margin-top: 4px;
   padding-top: 6px;
@@ -865,11 +1056,15 @@
   .recent-chip > .ink-icon,
   .hero-composer-card,
   .hero-preset-chip,
+  .hero-seed-sparks,
+  .hero-seed-spark-chip,
+  .hero-inline-hint-btn,
   .hero-mode-btn,
   .hero-start-btn .ink-icon:last-child,
   .shelf-intent-card,
   .shelf-path-toggle,
   .shelf-path-toggle .ink-icon {
+    animation: none;
     transition: none;
   }
   .recent-chip:hover:not(:disabled),

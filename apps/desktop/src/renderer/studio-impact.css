@@ -573,7 +573,7 @@
 }
 
 .impact-tab {
-  min-height: 26px;
+  min-height: 28px;
   padding: 2px 10px;
   border: 0;
   border-radius: 5px;
@@ -794,4 +794,102 @@
   font-variant-numeric: tabular-nums;
   color: var(--ink-2);
   white-space: nowrap;
+}
+
+.radar-alert-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.radar-alert-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--signal-warn) 38%, var(--line-hair));
+  background: var(--signal-warn-soft);
+  color: var(--ink-1);
+  font: 450 var(--type-xs)/1.45 var(--font-ui);
+}
+
+.radar-alert-item[data-alert-kind="suppress_streak"] {
+  border-color: color-mix(in srgb, var(--signal-conflict) 38%, var(--line-hair));
+  background: var(--signal-conflict-soft);
+}
+
+.radar-alert-text {
+  min-width: 0;
+  flex: 1 1 220px;
+  overflow-wrap: anywhere;
+}
+
+.radar-alert-jump {
+  flex: none;
+  min-height: 28px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  color: var(--accent);
+  font: 500 var(--type-xs)/1.35 var(--font-ui);
+  white-space: nowrap;
+}
+
+.radar-alert-jump:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+}
+
+.radar-hook-tag {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-hair);
+  background: var(--surface-subtle);
+  color: var(--ink-2);
+  font: 500 var(--type-xs)/1.35 var(--font-ui);
+  white-space: nowrap;
+}
+
+.radar-hook-tag-strong {
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--line-hair));
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.radar-hook-tag-moderate {
+  border-color: var(--line-hair);
+  background: var(--bg-stage);
+  color: var(--ink-2);
+}
+
+.radar-hook-tag-empty {
+  border-color: var(--line-hair);
+  background: transparent;
+  color: var(--ink-3);
+}
+
+button.radar-hook-tag-flat,
+.radar-hook-tag-flat {
+  min-height: 28px;
+  padding: 0 9px;
+  border-color: color-mix(in srgb, var(--signal-warn) 42%, var(--line-hair));
+  background: var(--signal-warn-soft);
+  color: var(--signal-warn);
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+button.radar-hook-tag-flat:hover:not(:disabled) {
+  border-color: var(--signal-warn);
+  background: color-mix(in srgb, var(--signal-warn) 18%, var(--bg-stage));
 }

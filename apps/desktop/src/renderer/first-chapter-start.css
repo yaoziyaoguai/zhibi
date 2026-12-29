@@ -1,6 +1,6 @@
 /* 首章实操：书架「带我写第一章」入口按钮与内联两步起步视图 */
 
-/* 欢迎题头标题旁的主入口按钮（不增高题头、不遮挡山水插画与三路径） */
+/* 欢迎题头标题旁的主入口按钮（不增高题头、不遮挡引导路径） */
 .shelf-heading[data-onboarding="true"] .first-start-title-row {
   position: relative;
   z-index: 1;
@@ -67,17 +67,6 @@
   height: 1px;
   background: var(--accent);
   opacity: 0.78;
-}
-
-.first-start-head .shelf-landscape {
-  top: auto;
-  bottom: -2px;
-  right: 6px;
-  width: auto;
-  height: 104px;
-  mask-image: linear-gradient(90deg, transparent, black 30%, black 92%, transparent),
-    linear-gradient(0deg, transparent, black 16%);
-  mask-composite: intersect;
 }
 
 .first-start-topbar {
@@ -182,9 +171,9 @@
   gap: 16px;
   padding: 22px 24px;
   border-radius: 14px;
-  border: 1px solid var(--line-hair);
+  border: 1px solid var(--line-bezel);
   background: var(--bg-elevated);
-  box-shadow: var(--shadow-soft);
+  box-shadow: inset 0 1px 0 var(--line-specular), var(--shadow-soft);
 }
 
 /* 第 1 步：想法输入区 */
@@ -245,6 +234,19 @@
 
 .first-start-textarea::placeholder {
   color: var(--ink-3);
+}
+
+.first-start-seed-sparks.hero-seed-sparks {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.first-start-seed-sparks .hero-seed-spark-chip {
+  min-height: 28px;
+  height: 28px;
 }
 
 .first-start-assist-row {
@@ -445,10 +447,6 @@
     padding: 2px 0 12px;
   }
 
-  .first-start-head .shelf-landscape {
-    height: 79px;
-  }
-
   .first-start-topbar {
     margin-bottom: 8px;
   }
@@ -501,10 +499,6 @@
     max-width: none;
   }
 
-  .first-start-head .shelf-landscape {
-    opacity: 0.4;
-  }
-
   .first-start-location {
     flex-direction: column;
     align-items: stretch;
@@ -515,9 +509,12 @@
   .first-start-btn.btn-primary,
   .first-start-btn .ink-icon:last-child,
   .first-start-textarea,
+  .first-start-seed-sparks.hero-seed-sparks,
+  .first-start-seed-sparks .hero-seed-spark-chip,
   .first-start-example-btn.btn,
   .first-start-card .text-input,
   .first-start-card .btn {
+    animation: none;
     transition: none;
   }
 

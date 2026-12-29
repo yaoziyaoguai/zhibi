@@ -17,7 +17,13 @@ import {
   type BookStyleProfileSummary,
   type WorkspacePortClient,
 } from "@zhibi/book/client";
-import { locateSpan, type ExactSpan, type Polish } from "../shared/studio-contract.js";
+import {
+  locateSpan,
+  type ExactSpan,
+  type HookArchetype,
+  type NarrativeCraftMode,
+  type Polish,
+} from "../shared/studio-contract.js";
 import { chapterEditorExtensions, chapterTextField, changeRawBody, changeTitle, characterCount,
   manuscriptCount, normalizedBody, setChapterFormat } from "./chapter-editor-state.js";
 import { chapterText, errorMessage, type ChapterSession, type ChapterText } from "./chapter-session.js";
@@ -85,13 +91,134 @@ export interface ChapterEditorAccess {
   acceptNewOrder(doc: BookChapterDocument): void;
   applyWritingChange(change: { readonly from: number; readonly to: number; readonly insert: string }): void;
   openHunkReview?(proposedBody: string, label?: string): boolean;
+  openInlineAi?(mode?: "selection" | "cursor"): boolean;
 }
 
 export interface InlineAiCommandPayload {
   readonly mode: "selection" | "cursor";
   readonly instruction: string;
   readonly polish?: Polish;
+  readonly craftMode?: NarrativeCraftMode;
+  readonly hookArchetype?: HookArchetype;
   readonly autoSubmit?: boolean;
+}
+
+export interface EditorPopoverPositionInput {
+  readonly anchorTop: number;
+  readonly anchorBottom: number;
+  readonly anchorLeft: number;
+  readonly width: number;
+  readonly height: number;
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+  readonly minTop?: number;
+  readonly pad?: number;
+}
+
+export interface EditorPopoverPosition {
+  readonly left: number;
+  readonly top: number;
+  readonly placement: "bottom" | "top";
+}
+
+/** 统一计算编辑器行内浮层坐标：下半屏空间不足自动向锚点上方翻转（Flip above），并在安全视口内 Clamp。 */
+export function computeEditorPopoverPosition({
+  anchorTop,
+  anchorBottom,
+  anchorLeft,
+  width,
+  height,
+  viewportWidth,
+  viewportHeight,
+  minTop = 56,
+  pad = 16,
+}: EditorPopoverPositionInput): EditorPopoverPosition {
+  const safePad = Math.max(0, pad);
+  const safeMinTop = Math.max(safePad, minTop);
+  const gap = 8;
+  const maxLeft = Math.max(safePad, viewportWidth - width - safePad);
+  const left = Math.max(safePad, Math.min(anchorLeft, maxLeft));
+
+  const belowTop = anchorBottom + gap;
+  const aboveTop = anchorTop - gap - height;
+  const maxTop = Math.max(safeMinTop, viewportHeight - height - safePad);
+  const fitsBelow = belowTop + height + safePad <= viewportHeight;
+  const fitsAbove = aboveTop >= safeMinTop;
+
+  if (fitsBelow) {
+    return {
+      left,
+      top: Math.max(safeMinTop, Math.min(belowTop, maxTop)),
+      placement: "bottom",
+    };
+  }
+  if (fitsAbove) {
+    return {
+      left,
+      top: Math.max(safeMinTop, Math.min(aboveTop, maxTop)),
+      placement: "top",
+    };
+  }
+  const belowSpace = viewportHeight - safePad - belowTop;
+  const aboveSpace = anchorTop - gap - safeMinTop;
+  const placement: "bottom" | "top" = aboveSpace > belowSpace ? "top" : "bottom";
+  const rawTop = placement === "top" ? aboveTop : belowTop;
+  return {
+    left,
+    top: Math.max(safeMinTop, Math.min(rawTop, maxTop)),
+    placement,
+  };
+}
+
+export interface SelectionCraftChipSpec {
+  readonly label: "黄金开篇抓手" | "章末留钩子" | "埋反转";
+  readonly craftMode: "opening_grab" | "chapter_hook" | "plot_reversal";
+  readonly instruction: string;
+}
+
+/** 按选区在正文中的位置动态决策第 5 枚技法芯片（章首 <= 520 / 距章尾 <= 420 / 章中；短章首尾重叠区按更靠近章首或章尾消歧）。 */
+export function resolveSelectionCraftChip(
+  selectionFrom: number,
+  selectionTo: number,
+  docLength: number,
+): SelectionCraftChipSpec {
+  const distToEnd = Math.max(0, docLength - Math.max(selectionFrom, selectionTo));
+  const inOpeningZone = selectionFrom <= 520;
+  const inEndingZone = distToEnd <= 420;
+
+  if (inOpeningZone && inEndingZone) {
+    if (selectionFrom > 0 && distToEnd < selectionFrom) {
+      return {
+        label: "章末留钩子",
+        craftMode: "chapter_hook",
+        instruction: "把这段章末收尾改写为悬念未决或局势骤变的高张力断章钩子",
+      };
+    }
+    return {
+      label: "黄金开篇抓手",
+      craftMode: "opening_grab",
+      instruction: "强化这段开篇的现场冲突、反差细节与追读抓手，砍掉慢热铺垫",
+    };
+  }
+  if (inOpeningZone) {
+    return {
+      label: "黄金开篇抓手",
+      craftMode: "opening_grab",
+      instruction: "强化这段开篇的现场冲突、反差细节与追读抓手，砍掉慢热铺垫",
+    };
+  }
+  if (inEndingZone) {
+    return {
+      label: "章末留钩子",
+      craftMode: "chapter_hook",
+      instruction: "把这段章末收尾改写为悬念未决或局势骤变的高张力断章钩子",
+    };
+  }
+  return {
+    label: "埋反转",
+    craftMode: "plot_reversal",
+    instruction: "结合前文线索在这段埋入合理的认知错位或局势反转伏笔",
+  };
 }
 
 export interface ChapterCritiqueAnchor {
@@ -259,8 +386,12 @@ export function dispatchAcceptHunk(view: EditorView, hunkId: string): boolean {
     });
     return false;
   }
+  const sel = view.state.selection.main;
+  const shouldCollapse =
+    review.hunks.length <= 1 || (!sel.empty && sel.from < target.to && sel.to > target.from);
   view.dispatch({
     changes: { from: target.from, to: target.to, insert: hunk.proposed },
+    ...(shouldCollapse ? { selection: { anchor: target.from + hunk.proposed.length } } : {}),
     effects: removeHunkEffect.of(hunk.id),
     annotations: [isolateHistory.of("full"), hunkReviewActionAnnotation.of("accept")],
   });
@@ -303,8 +434,11 @@ export function dispatchAcceptAllHunks(view: EditorView): boolean {
     });
     return false;
   }
+  const changeSet = view.state.changes(nonOverlapping);
+  const endAnchor = changeSet.mapPos(nonOverlapping[nonOverlapping.length - 1]!.to, 1);
   view.dispatch({
     changes: nonOverlapping,
+    selection: { anchor: endAnchor },
     effects: setHunkReviewEffect.of(null),
     annotations: [isolateHistory.of("full"), hunkReviewActionAnnotation.of("accept-all")],
   });
@@ -579,6 +713,7 @@ interface Props {
   readonly onSelectionChange: (selected: boolean) => void;
   readonly onSelectionQuoteChange?: (quote: string | undefined) => void;
   readonly onInlineAiCommand?: (payload: InlineAiCommandPayload) => void;
+  readonly onInlineAiOpenChange?: (open: boolean) => void;
   readonly onOpenEntity?: (entityId: string) => void;
   readonly onSelectCritique?: (opinionId: string) => void;
   readonly onWordCountChange?: (chapterId: string, count: number) => void;
@@ -590,6 +725,9 @@ type OpenComparison = { readonly data: Comparison } & (
   | { readonly fromEditor: false; readonly sourceId: string }
 );
 
+export const CHAPTER_BODY_PLACEHOLDER =
+  "开始写正文…  按 ⌘K 唤出 AI 原位助写，行尾输入 +++ 回车自动续写";
+
 function editorExtensions(text: ChapterText, lock: Compartment, frozen: boolean) {
   return [
     chapterEditorExtensions(text),
@@ -597,7 +735,7 @@ function editorExtensions(text: ChapterText, lock: Compartment, frozen: boolean)
     lock.of([EditorState.readOnly.of(frozen), EditorView.editable.of(!frozen)]),
     EditorView.lineWrapping,
     EditorView.contentAttributes.of({ "aria-label": "章节正文", spellcheck: "false" }),
-    placeholder("开始写正文…"),
+    placeholder(CHAPTER_BODY_PLACEHOLDER),
   ];
 }
 
@@ -606,6 +744,43 @@ const EMPTY_STYLES: ReadonlyArray<BookStyleProfileSummary> = [];
 const EMPTY_CRITIQUES: ReadonlyArray<ChapterCritiqueAnchor> = [];
 const EMPTY_CHAPTER_IDS: ReadonlyArray<string> = [];
 const PRIVATE_NOTE_LINE_RE = /^[^\S\r\n\u2028\u2029]*%%/u;
+
+class PlusGhostHintWidget extends WidgetType {
+  override eq(other: WidgetType): boolean {
+    return other instanceof PlusGhostHintWidget;
+  }
+
+  override toDOM(): HTMLElement {
+    const pill = document.createElement("span");
+    pill.className = "cm-plus-ghost-hint";
+    pill.dataset.testid = "cm-plus-ghost-hint";
+    pill.setAttribute("aria-hidden", "true");
+    pill.textContent = "↵ AI 续写";
+    return pill;
+  }
+
+  override ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+const plusGhostHintWidget = new PlusGhostHintWidget();
+
+export function computePlusGhostDecorations(
+  state: EditorState,
+  options?: { readonly composing?: boolean; readonly frozen?: boolean },
+): DecorationSet {
+  if (options?.composing || options?.frozen || state.readOnly) return Decoration.none;
+  const main = state.selection.main;
+  if (!main.empty) return Decoration.none;
+  const line = state.doc.lineAt(main.head);
+  if (main.head !== line.to || !line.text.endsWith("+++") || PRIVATE_NOTE_LINE_RE.test(line.text)) {
+    return Decoration.none;
+  }
+  return Decoration.set([
+    Decoration.widget({ widget: plusGhostHintWidget, side: 1 }).range(line.to),
+  ]);
+}
 
 function buildEntityMentionPlugin(
   entities: ReadonlyArray<BookEntitySummary>,
@@ -709,6 +884,7 @@ export function ChapterEditor({
   onSelectionChange,
   onSelectionQuoteChange,
   onInlineAiCommand,
+  onInlineAiOpenChange,
   onOpenEntity,
   onSelectCritique,
   onWordCountChange,
@@ -727,6 +903,10 @@ export function ChapterEditor({
     readonly mode: "selection" | "cursor";
     readonly left: number;
     readonly top: number;
+    readonly placement: "bottom" | "top";
+    readonly selectionFrom: number;
+    readonly selectionTo: number;
+    readonly docLength: number;
   } | null>(null);
   const [inlineInstruction, setInlineInstruction] = useState("");
   const inlineInputRef = useRef<HTMLInputElement>(null);
@@ -735,6 +915,7 @@ export function ChapterEditor({
     readonly doc: BookEntityDocument;
     readonly left: number;
     readonly top: number;
+    readonly placement: "bottom" | "top";
   } | null>(null);
   const [activeCritique, setActiveCritique] = useState<{
     readonly opinionId: string;
@@ -742,6 +923,7 @@ export function ChapterEditor({
     readonly quote: string;
     readonly left: number;
     readonly top: number;
+    readonly placement: "bottom" | "top";
   } | null>(null);
   const critiqueCardRef = useRef<HTMLDivElement>(null);
   const activeCritiqueIdRef = useRef<string | null>(null);
@@ -755,6 +937,9 @@ export function ChapterEditor({
   selectionQuoteCallback.current = onSelectionQuoteChange;
   const inlineAiCallback = useRef(onInlineAiCommand);
   inlineAiCallback.current = onInlineAiCommand;
+  const inlineAiOpenChangeCallback = useRef(onInlineAiOpenChange);
+  inlineAiOpenChangeCallback.current = onInlineAiOpenChange;
+  const inlineAiOpen = inlineAi !== null;
   const selectCritiqueCallback = useRef(onSelectCritique);
   selectCritiqueCallback.current = onSelectCritique;
   const wordCountCallback = useRef(onWordCountChange);
@@ -775,6 +960,16 @@ export function ChapterEditor({
     };
     window.addEventListener("zhibi:ergonomics-changed", onErgo);
     return () => window.removeEventListener("zhibi:ergonomics-changed", onErgo);
+  }, []);
+
+  useEffect(() => {
+    inlineAiOpenChangeCallback.current?.(inlineAiOpen);
+  }, [inlineAiOpen]);
+
+  useEffect(() => {
+    return () => {
+      inlineAiOpenChangeCallback.current?.(false);
+    };
   }, []);
 
   useEffect(() => {
@@ -904,10 +1099,65 @@ export function ChapterEditor({
         if (composing.size === 0) {
           session.confirm(view.state.field(chapterTextField));
           session.setComposing(false);
+          const head = view.state.selection.main.head;
+          if (view.state.doc.lineAt(head).text.endsWith("+++")) {
+            view.dispatch({ annotations: Transaction.addToHistory.of(false) });
+          }
         }
       }, 0);
       ending.set(source, timer);
     };
+    const openInlineAiForView = (cmView: EditorView, requestedMode?: "selection" | "cursor"): boolean => {
+      if (composing.size > 0 || cmView.compositionStarted || frozen || !inlineAiCallback.current) return false;
+      const main = cmView.state.selection.main;
+      if (requestedMode === "selection" && main.empty) return false;
+      const resolvedMode: "selection" | "cursor" = requestedMode ?? (main.empty ? "cursor" : "selection");
+      const startCoords = cmView.coordsAtPos(main.from);
+      const endCoords = cmView.coordsAtPos(main.to) ?? startCoords;
+      const barWidth = Math.min(512, window.innerWidth - 32);
+      const pos = computeEditorPopoverPosition({
+        anchorTop: Math.min(startCoords?.top ?? 156, endCoords?.top ?? 156),
+        anchorBottom: Math.max(endCoords?.bottom ?? 180, startCoords?.bottom ?? 180),
+        anchorLeft: startCoords?.left ?? endCoords?.left ?? 160,
+        width: barWidth,
+        height: 104,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        minTop: 56,
+        pad: 16,
+      });
+      setActiveCritique(null);
+      setHoverEntity(null);
+      setInlineInstruction("");
+      setInlineAi({
+        mode: resolvedMode,
+        left: pos.left,
+        top: pos.top,
+        placement: pos.placement,
+        selectionFrom: main.from,
+        selectionTo: main.to,
+        docLength: cmView.state.doc.length,
+      });
+      return true;
+    };
+    const plusGhostPlugin = ViewPlugin.fromClass(
+      class {
+        decorations: DecorationSet;
+        constructor(cmView: EditorView) {
+          this.decorations = computePlusGhostDecorations(cmView.state, {
+            composing: composing.size > 0 || cmView.compositionStarted,
+            frozen,
+          });
+        }
+        update(update: ViewUpdate) {
+          this.decorations = computePlusGhostDecorations(update.state, {
+            composing: composing.size > 0 || update.view.compositionStarted,
+            frozen,
+          });
+        }
+      },
+      { decorations: (value) => value.decorations },
+    );
     function makeState(text: ChapterText) {
       return EditorState.create({
         doc: normalizedBody(text),
@@ -917,18 +1167,12 @@ export function ChapterEditor({
           mentionComp.of(buildEntityMentionPlugin(entities, ergonomicsRef.current.entityHighlight)),
           critiqueAnchorField,
           hunkDiffField,
+          plusGhostPlugin,
           Prec.high(keymap.of([
             {
               key: "Mod-k",
               run(cmView) {
-                if (isComposing() || frozen || !inlineAiCallback.current) return false;
-                const main = cmView.state.selection.main;
-                const coords = cmView.coordsAtPos(main.to) ?? cmView.coordsAtPos(main.from);
-                const left = Math.max(16, Math.min((coords?.left ?? 160), window.innerWidth - 476));
-                const top = Math.max(56, Math.min((coords?.bottom ?? 180) + 10, window.innerHeight - 150));
-                setInlineInstruction("");
-                setInlineAi({ mode: main.empty ? "cursor" : "selection", left, top });
-                return true;
+                return openInlineAiForView(cmView);
               },
             },
             {
@@ -983,16 +1227,26 @@ export function ChapterEditor({
                 const tracked = fieldState.tracked.get(opinionId);
                 if (anchor && tracked?.range) {
                   const rect = critiqueEl.getBoundingClientRect();
-                  const left = Math.max(16, Math.min(rect.left, window.innerWidth - 360));
-                  const top = Math.max(56, Math.min(rect.bottom + 8, window.innerHeight - 210));
+                  const pos = computeEditorPopoverPosition({
+                    anchorTop: rect.top,
+                    anchorBottom: rect.bottom,
+                    anchorLeft: rect.left,
+                    width: Math.min(344, window.innerWidth - 32),
+                    height: 184,
+                    viewportWidth: window.innerWidth,
+                    viewportHeight: window.innerHeight,
+                    minTop: 56,
+                    pad: 16,
+                  });
                   setHoverEntity(null);
                   setInlineAi(null);
                   setActiveCritique({
                     opinionId,
                     text: anchor.text,
                     quote: cmView.state.sliceDoc(tracked.range.from, tracked.range.to),
-                    left,
-                    top,
+                    left: pos.left,
+                    top: pos.top,
+                    placement: pos.placement,
                   });
                 }
                 return false;
@@ -1002,16 +1256,26 @@ export function ChapterEditor({
               const activeClient = clientRef.current;
               if (entityId && activeClient && ergonomicsRef.current.entityHighlight) {
                 const rect = entityEl.getBoundingClientRect();
-                const left = Math.max(12, Math.min(rect.left, window.innerWidth - 316));
-                const top = Math.max(52, Math.min(rect.bottom + 8, window.innerHeight - 220));
+                const pos = computeEditorPopoverPosition({
+                  anchorTop: rect.top,
+                  anchorBottom: rect.bottom,
+                  anchorLeft: rect.left,
+                  width: Math.min(300, window.innerWidth - 24),
+                  height: 180,
+                  viewportWidth: window.innerWidth,
+                  viewportHeight: window.innerHeight,
+                  minTop: 52,
+                  pad: 12,
+                });
+                setActiveCritique(null);
                 const cached = hoverCacheRef.current.get(entityId);
                 if (cached) {
-                  setHoverEntity({ doc: cached, left, top });
+                  setHoverEntity({ doc: cached, left: pos.left, top: pos.top, placement: pos.placement });
                 } else {
                   void activeClient.read({ id: entityId }).then((res) => {
                     if (res.kind === "entity") {
                       hoverCacheRef.current.set(entityId, res);
-                      setHoverEntity({ doc: res, left, top });
+                      setHoverEntity({ doc: res, left: pos.left, top: pos.top, placement: pos.placement });
                     }
                   }, (err: unknown) => {
                     if (err instanceof BookReadError || err instanceof WorkspaceRpcError) return;
@@ -1212,6 +1476,9 @@ export function ChapterEditor({
           annotations: Transaction.addToHistory.of(false),
         });
         return true;
+      },
+      openInlineAi(mode) {
+        return openInlineAiForView(view, mode);
       },
     });
     return () => {
@@ -1528,6 +1795,7 @@ export function ChapterEditor({
           ref={critiqueCardRef}
           className="inline-critique-card"
           data-testid="cm6-inline-critique-card"
+          data-placement={activeCritique.placement}
           style={{ left: activeCritique.left, top: activeCritique.top }}
           role="dialog"
           aria-label="行内审稿批注"
@@ -1598,6 +1866,7 @@ export function ChapterEditor({
           ref={inlineBarRef}
           className="inline-ai-bar"
           data-testid="inline-ai-command-bar"
+          data-placement={inlineAi.placement}
           style={{ left: inlineAi.left, top: inlineAi.top }}
           onKeyDown={(event) => {
             if (event.key === "Escape") {
@@ -1643,13 +1912,98 @@ export function ChapterEditor({
           </div>
           <div className="inline-ai-chips">
             <div className="inline-ai-chip-group">
-              {inlineAi.mode === "selection" ? (
-                <>
-                  <button type="button" className="inline-ai-chip" onClick={() => { setInlineAi(null); onInlineAiCommand?.({ mode: "selection", instruction: "优化这段对白的潜台词与人物腔调", polish: "dialogue" }); }}>对白精修</button>
-                  <button type="button" className="inline-ai-chip" onClick={() => { setInlineAi(null); onInlineAiCommand?.({ mode: "selection", instruction: "结合动作与环境补足五感细节", polish: "senses" }); }}>五感扩写</button>
-                  <button type="button" className="inline-ai-chip" onClick={() => { setInlineAi(null); onInlineAiCommand?.({ mode: "selection", instruction: "去掉套话与空洞形容词，写得更克制", polish: "plain" }); }}>去套话</button>
-                </>
-              ) : (
+              {inlineAi.mode === "selection" ? (() => {
+                const craftChip = resolveSelectionCraftChip(
+                  inlineAi.selectionFrom,
+                  inlineAi.selectionTo,
+                  inlineAi.docLength,
+                );
+                return (
+                  <>
+                    <button
+                      type="button"
+                      className="inline-ai-chip"
+                      data-testid="inline-ai-chip-vivid"
+                      onClick={() => {
+                        setInlineAi(null);
+                        onInlineAiCommand?.({
+                          mode: "selection",
+                          instruction: "把直白叙述转化为具体动作、器物交互与潜台词画面",
+                          polish: "vivid",
+                          autoSubmit: true,
+                        });
+                      }}
+                    >
+                      化平为奇
+                    </button>
+                    <button
+                      type="button"
+                      className="inline-ai-chip"
+                      data-testid="inline-ai-chip-dialogue"
+                      onClick={() => {
+                        setInlineAi(null);
+                        onInlineAiCommand?.({
+                          mode: "selection",
+                          instruction: "优化这段对白的潜台词与人物腔调",
+                          polish: "dialogue",
+                          autoSubmit: true,
+                        });
+                      }}
+                    >
+                      对白精修
+                    </button>
+                    <button
+                      type="button"
+                      className="inline-ai-chip"
+                      data-testid="inline-ai-chip-senses"
+                      onClick={() => {
+                        setInlineAi(null);
+                        onInlineAiCommand?.({
+                          mode: "selection",
+                          instruction: "结合动作与环境补足五感细节",
+                          polish: "senses",
+                          autoSubmit: true,
+                        });
+                      }}
+                    >
+                      五感扩写
+                    </button>
+                    <button
+                      type="button"
+                      className="inline-ai-chip"
+                      data-testid="inline-ai-chip-plain"
+                      onClick={() => {
+                        setInlineAi(null);
+                        onInlineAiCommand?.({
+                          mode: "selection",
+                          instruction: "去掉套话与空洞形容词，写得更克制",
+                          polish: "plain",
+                          autoSubmit: true,
+                        });
+                      }}
+                    >
+                      去套话
+                    </button>
+                    <button
+                      type="button"
+                      className="inline-ai-chip inline-ai-chip-craft"
+                      data-testid="inline-ai-chip-craft"
+                      data-craft-mode={craftChip.craftMode}
+                      onClick={() => {
+                        setInlineAi(null);
+                        onInlineAiCommand?.({
+                          mode: "selection",
+                          instruction: craftChip.instruction,
+                          craftMode: craftChip.craftMode,
+                          autoSubmit: true,
+                        });
+                      }}
+                    >
+                      {craftChip.label}
+                    </button>
+                  </>
+                );
+              })() : (
                 <>
                   <button type="button" className="inline-ai-chip" onClick={() => { setInlineAi(null); onInlineAiCommand?.({ mode: "cursor", instruction: "顺着上文自然往下写一段，保持人物视角与节奏。" }); }}>顺接续写</button>
                   <button type="button" className="inline-ai-chip" onClick={() => { setInlineAi(null); onInlineAiCommand?.({ mode: "cursor", instruction: "用环境细节与动作停顿铺垫这一处的悬念氛围。" }); }}>铺垫氛围</button>
@@ -1672,6 +2026,7 @@ export function ChapterEditor({
           <div
             className="entity-hover-card"
             data-testid="entity-hover-card"
+            data-placement={hoverEntity.placement}
             style={{ left: hoverEntity.left, top: hoverEntity.top }}
             onMouseLeave={() => setHoverEntity(null)}
           >

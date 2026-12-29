@@ -18,7 +18,14 @@ import type {
   WorkspacePortClient,
 } from "@zhibi/book/client";
 import { sentenceRanges } from "@zhibi/narrative";
-import { exactSpan, locateSpan } from "../shared/studio-contract.js";
+import {
+  exactSpan,
+  locateSpan,
+  type ExactSpan,
+  type HookArchetype,
+  type PacingPhase,
+} from "../shared/studio-contract.js";
+import { analyzeNarrativeRetention } from "../shared/prose-quality.js";
 import type { StudioSource } from "./StudioNotes.js";
 import { errorMessage } from "./chapter-session.js";
 import "./studio-impact.css";
@@ -28,6 +35,7 @@ interface Anchor {
   readonly reason: string;
   readonly mention: boolean;
   readonly hash?: string;
+  readonly term?: string;
 }
 
 export interface Impact {
@@ -91,6 +99,23 @@ export interface RadarChapterRhythm {
   readonly charCount: number;
   readonly dialogueChars: number;
   readonly dialogueRatio: number;
+  readonly hookTier: "strong" | "moderate" | "flat" | "empty";
+  readonly hookArchetype?: HookArchetype;
+  readonly hookTag: string;
+  readonly hookLabel: string;
+  readonly pacingPhase: PacingPhase;
+  readonly tailSource: StudioSource | null;
+}
+
+export interface RadarRhythmAlert {
+  readonly id: string;
+  readonly kind: "suppress_streak" | "flat_streak";
+  readonly count: number;
+  readonly fromChapterId: string;
+  readonly toChapterId: string;
+  readonly rangeLabel: string;
+  readonly message: string;
+  readonly jumpSource: StudioSource | null;
 }
 
 export interface BookRadarReport {
@@ -100,6 +125,11 @@ export interface BookRadarReport {
   readonly characterAbsences: readonly RadarCharacterAbsence[];
   readonly chapterRhythms: readonly RadarChapterRhythm[];
   readonly maxChapterChars: number;
+  readonly strongHookCount: number;
+  readonly flatEndingCount: number;
+  readonly maxSuppressStreak: number;
+  readonly maxFlatEndingStreak: number;
+  readonly rhythmAlerts: readonly RadarRhythmAlert[];
 }
 
 export interface ImpactModalState {
@@ -502,9 +532,9 @@ export async function traceImpact(
   const names = entity !== undefined ? [entity.name, ...entity.aliases] : thread === undefined ? [term] : [];
   const notices = new Set<string>();
   const anchors = new Map<string, Anchor[]>();
-  function add(ref: BookQuoteRef, reason: string, mention: boolean, hash?: string) {
+  function add(ref: BookQuoteRef, reason: string, mention: boolean, hash?: string, term?: string) {
     const items = anchors.get(ref.chapter);
-    const anchor = { ref, reason, mention, hash };
+    const anchor = { ref, reason, mention, hash, ...(term === undefined ? {} : { term }) };
     if (items === undefined) anchors.set(ref.chapter, [anchor]);
     else items.push(anchor);
   }
@@ -534,7 +564,7 @@ export async function traceImpact(
       continue;
     }
     for (const hit of found.hits) add({ chapter: hit.chapterId, quote: hit.quote, prefix: hit.prefix, suffix: hit.suffix },
-      `正文提到「${name}」`, !character, hit.fileHashHex);
+      `正文提到「${name}」`, !character, hit.fileHashHex, name);
   }
   const end = chapters.at(-1);
   if (character && end !== undefined) {
@@ -564,15 +594,28 @@ export async function traceImpact(
       else hits.push({ ...range, ...anchor });
     }
     anchors.delete(chapter.id);
+    const sentences = [...sentenceRanges(doc.body)];
+    // 带 term 的正文检索片段常跨入相邻前句：仅在至少一句完整包含 term 时按句精确命中，避免误标不含该词的前一句。
+    const exactTermHits = new Set<(typeof hits)[number]>();
+    for (const hit of hits) {
+      if (hit.term === undefined) continue;
+      if (sentences.some(({ fromU16, toU16 }) => hit.from < toU16 && hit.to > fromU16 && doc.body.slice(fromU16, toU16).includes(hit.term!))) {
+        exactTermHits.add(hit);
+      }
+    }
     const rows: Impact[] = [];
     let previous: Impact | undefined;
     let paragraph = 1;
     let offset = 0;
-    for (const { fromU16: from, toU16: to } of sentenceRanges(doc.body)) {
+    for (const { fromU16: from, toU16: to } of sentences) {
       paragraph += doc.body.slice(offset, from).split("\n").length - 1;
       offset = to;
-      const matched = hits.filter((hit) => hit.from < to && hit.to > from);
       const span = exactSpan(doc.body, from, to);
+      const matched = hits.filter((hit) => {
+        if (!(hit.from < to && hit.to > from)) return false;
+        if (hit.term !== undefined && exactTermHits.has(hit)) return span.quote.includes(hit.term);
+        return true;
+      });
       const literal = scanTerms.filter((name) => span.quote.includes(name));
       const direct = matched.length + literal.length > 0;
       if (!direct && (!previous?.direct || previous.paragraph !== paragraph || span.quote.trim() === "")) continue;
@@ -597,12 +640,70 @@ const RADAR_PRIVATE_LINE_RE = /^[^\S\r\n\u2028\u2029]*%%/u;
 const RADAR_DIALOGUE_RE = /[“「『"]([^”」』"\r\n]+)[”」』"]/gu;
 export const FORESHADOW_OVERDUE_CHAPTERS = 10;
 export const CHARACTER_ABSENCE_WARNING_CHAPTERS = 5;
+export const SUPPRESS_STREAK_WARNING_CHAPTERS = 3;
+export const FLAT_ENDING_STREAK_WARNING_CHAPTERS = 2;
+
+const HOOK_ARCHETYPE_SHORT_LABELS: Readonly<Record<HookArchetype, string>> = {
+  suspense_question: "悬念",
+  imminent_crisis: "危机",
+  cognitive_reversal: "颠覆",
+  temptation_secret: "诱惑",
+  identity_glimpse: "底牌",
+};
 
 function stripPrivateNoteLines(body: string): string {
   return body
     .split(/\r?\n/u)
     .filter((line) => !RADAR_PRIVATE_LINE_RE.test(line))
     .join("\n");
+}
+
+function formatRadarHookTag(
+  tier: "strong" | "moderate" | "flat",
+  archetype?: HookArchetype,
+): string {
+  if (tier === "flat") return "平收";
+  if (tier === "strong") {
+    return archetype !== undefined ? `强钩子·${HOOK_ARCHETYPE_SHORT_LABELS[archetype]}` : "强钩子";
+  }
+  return archetype !== undefined ? `钩子·${HOOK_ARCHETYPE_SHORT_LABELS[archetype]}` : "微钩";
+}
+
+function fallbackLastPublicLineSpan(rawBody: string, publicText: string): ExactSpan | null {
+  const lines = publicText
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  const lastLine = lines.at(-1);
+  if (lastLine === undefined) return null;
+  const pos = rawBody.lastIndexOf(lastLine);
+  if (pos < 0) return null;
+  const span = exactSpan(rawBody, pos, pos + lastLine.length);
+  return locateSpan(rawBody, span, false) !== null ? span : null;
+}
+
+function buildRadarTailSource(
+  chapterId: string,
+  rawBody: string,
+  publicText: string,
+  publicTailSpan: ExactSpan | null,
+  fileHashHex?: string,
+): StudioSource | null {
+  const rawSpan =
+    rawBody === publicText
+      ? publicTailSpan
+      : analyzeNarrativeRetention(rawBody, { isOpeningChapter: false }).hook.tailSpan;
+  const usableRawSpan =
+    rawSpan !== null && locateSpan(rawBody, rawSpan, false) !== null ? rawSpan : null;
+  const resolved = usableRawSpan ?? fallbackLastPublicLineSpan(rawBody, publicText);
+  if (resolved === null || resolved.quote.trim() === "") return null;
+  return {
+    chapter: chapterId,
+    fileHashHex: fileHashHex ?? "",
+    quote: resolved.quote,
+    ...(resolved.prefix !== "" ? { prefix: resolved.prefix } : {}),
+    ...(resolved.suffix !== "" ? { suffix: resolved.suffix } : {}),
+  };
 }
 
 function countOccurrences(haystack: string, needles: readonly string[]): number {
@@ -617,15 +718,16 @@ function countOccurrences(haystack: string, needles: readonly string[]): number 
   return total;
 }
 
-/** 0 Token 纯本机实时计算伏笔债务、核心人物缺席与各章字数/对白节奏，严禁泄漏私密备注。 */
+/** 0 Token 纯本机实时计算伏笔债务、核心人物缺席、各章字数/对白节奏与钩子/压抑预警，严禁泄漏私密备注。 */
 export function computeBookRadar(
   listing: Pick<BookWorkspaceListing, "chapters" | "entities" | "book">,
   chapterBodies: ReadonlyMap<string, string>,
+  chapterFileHashes?: ReadonlyMap<string, string>,
 ): BookRadarReport {
   const { chapters, entities, book } = listing;
   const totalChapters = chapters.length;
   const chapterIndexMap = new Map(chapters.map((ch, idx) => [ch.id, idx]));
-  const chapterTitleMap = new Map(chapters.map((ch) => [ch.id, ch.title]));
+  const chapterTitleMap = new Map(chapters.map((ch, idx) => [ch.id, ch.title || `第 ${idx + 1} 章`]));
 
   // 1) 未回收伏笔债务（只使用公开锚点标签，绝不渲染或外发私有 note）
   const openForeshadows: RadarForeshadowDebt[] = [];
@@ -646,13 +748,17 @@ export function computeBookRadar(
   }
   openForeshadows.sort((a, b) => b.chaptersElapsed - a.chaptersElapsed);
 
-  // 2) 各章公开正文（剔除 %% 私密批注行）字数与对白节奏
+  // 2) 各章公开正文（剔除 %% 私密批注行）字数、对白节奏与离线追读留存钩子诊断
   const publicBodies = new Map<string, string>();
   const chapterRhythms: RadarChapterRhythm[] = [];
   let maxChapterChars = 0;
+  let strongHookCount = 0;
+  let flatEndingCount = 0;
+
   for (let i = 0; i < chapters.length; i += 1) {
     const ch = chapters[i]!;
-    const publicText = stripPrivateNoteLines(chapterBodies.get(ch.id) ?? "");
+    const rawBody = chapterBodies.get(ch.id) ?? "";
+    const publicText = stripPrivateNoteLines(rawBody);
     publicBodies.set(ch.id, publicText);
     const charCount = publicText.replace(/\s+/gu, "").length;
     let dialogueChars = 0;
@@ -661,15 +767,118 @@ export function computeBookRadar(
     }
     const dialogueRatio = charCount > 0 ? Math.min(1, dialogueChars / charCount) : 0;
     if (charCount > maxChapterChars) maxChapterChars = charCount;
-    chapterRhythms.push({
-      chapterId: ch.id,
-      title: ch.title,
-      orderLabel: `第 ${i + 1} 章`,
-      charCount,
-      dialogueChars,
-      dialogueRatio,
-    });
+
+    const retention = analyzeNarrativeRetention(publicText, { isOpeningChapter: i === 0 });
+    if (charCount === 0) {
+      chapterRhythms.push({
+        chapterId: ch.id,
+        title: ch.title,
+        orderLabel: `第 ${i + 1} 章`,
+        charCount,
+        dialogueChars,
+        dialogueRatio,
+        hookTier: "empty",
+        hookTag: "未写",
+        hookLabel: "本章暂无公开正文",
+        pacingPhase: "transition",
+        tailSource: null,
+      });
+    } else {
+      const hookTier = retention.hook.tier;
+      if (hookTier === "strong") strongHookCount += 1;
+      if (hookTier === "flat") flatEndingCount += 1;
+      const tailSource = buildRadarTailSource(
+        ch.id,
+        rawBody,
+        publicText,
+        retention.hook.tailSpan,
+        chapterFileHashes?.get(ch.id),
+      );
+      chapterRhythms.push({
+        chapterId: ch.id,
+        title: ch.title,
+        orderLabel: `第 ${i + 1} 章`,
+        charCount,
+        dialogueChars,
+        dialogueRatio,
+        hookTier,
+        ...(retention.hook.archetype !== undefined ? { hookArchetype: retention.hook.archetype } : {}),
+        hookTag: formatRadarHookTag(hookTier, retention.hook.archetype),
+        hookLabel: retention.hook.label,
+        pacingPhase: retention.pacingPhase,
+        tailSource,
+      });
+    }
   }
+
+  // 2b) 汇总连续 >= 3 章压抑未兑现与连续 >= 2 章平收预警
+  const rhythmAlerts: RadarRhythmAlert[] = [];
+  let maxSuppressStreak = 0;
+  let maxFlatEndingStreak = 0;
+  let suppressStart = -1;
+  let flatStart = -1;
+
+  const flushSuppressStreak = (endIdx: number) => {
+    if (suppressStart < 0) return;
+    const count = endIdx - suppressStart + 1;
+    if (count > maxSuppressStreak) maxSuppressStreak = count;
+    if (count >= SUPPRESS_STREAK_WARNING_CHAPTERS) {
+      const firstRow = chapterRhythms[suppressStart]!;
+      const lastRow = chapterRhythms[endIdx]!;
+      const rangeLabel = `第 ${suppressStart + 1}–${endIdx + 1} 章`;
+      rhythmAlerts.push({
+        id: `suppress:${firstRow.chapterId}:${lastRow.chapterId}`,
+        kind: "suppress_streak",
+        count,
+        fromChapterId: firstRow.chapterId,
+        toChapterId: lastRow.chapterId,
+        rangeLabel,
+        message: `${rangeLabel}连续 ${count} 章蓄力压抑未兑现，建议在下一章安排阶段性反击或线索兑现`,
+        jumpSource: lastRow.tailSource,
+      });
+    }
+    suppressStart = -1;
+  };
+
+  const flushFlatStreak = (endIdx: number) => {
+    if (flatStart < 0) return;
+    const count = endIdx - flatStart + 1;
+    if (count > maxFlatEndingStreak) maxFlatEndingStreak = count;
+    if (count >= FLAT_ENDING_STREAK_WARNING_CHAPTERS) {
+      const firstRow = chapterRhythms[flatStart]!;
+      const lastRow = chapterRhythms[endIdx]!;
+      const rangeLabel = `第 ${flatStart + 1}–${endIdx + 1} 章`;
+      rhythmAlerts.push({
+        id: `flat:${firstRow.chapterId}:${lastRow.chapterId}`,
+        kind: "flat_streak",
+        count,
+        fromChapterId: firstRow.chapterId,
+        toChapterId: lastRow.chapterId,
+        rangeLabel,
+        message: `${rangeLabel}连续 ${count} 章章末平收，建议补入悬念或危机断章钩子稳住追读`,
+        jumpSource: lastRow.tailSource,
+      });
+    }
+    flatStart = -1;
+  };
+
+  for (let i = 0; i < chapterRhythms.length; i += 1) {
+    const row = chapterRhythms[i]!;
+    if (row.hookTier !== "empty" && row.pacingPhase === "suppress") {
+      if (suppressStart < 0) suppressStart = i;
+    } else {
+      flushSuppressStreak(i - 1);
+    }
+
+    if (row.hookTier === "flat") {
+      if (flatStart < 0) flatStart = i;
+    } else {
+      flushFlatStreak(i - 1);
+    }
+  }
+  flushSuppressStreak(chapterRhythms.length - 1);
+  flushFlatStreak(chapterRhythms.length - 1);
+  rhythmAlerts.sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "suppress_streak" ? -1 : 1));
 
   // 3) 核心人物缺席章数提醒
   const characterAbsences: RadarCharacterAbsence[] = [];
@@ -707,6 +916,11 @@ export function computeBookRadar(
     characterAbsences,
     chapterRhythms,
     maxChapterChars,
+    strongHookCount,
+    flatEndingCount,
+    maxSuppressStreak,
+    maxFlatEndingStreak,
+    rhythmAlerts,
   };
 }
 
@@ -715,11 +929,15 @@ export async function loadBookRadar(
   listing: BookWorkspaceListing,
 ): Promise<BookRadarReport> {
   const bodies = new Map<string, string>();
+  const hashes = new Map<string, string>();
   for (const ch of listing.chapters) {
     const doc = await client.read({ id: ch.id });
-    if (doc.kind === "chapter") bodies.set(ch.id, doc.body);
+    if (doc.kind === "chapter") {
+      bodies.set(ch.id, doc.body);
+      hashes.set(ch.id, doc.fileHashHex);
+    }
   }
-  return computeBookRadar(listing, bodies);
+  return computeBookRadar(listing, bodies, hashes);
 }
 
 export interface StudioImpactDialogBodyProps {
@@ -738,6 +956,7 @@ export interface StudioImpactDialogBodyProps {
   readonly onPickQuick: (choice: string) => void;
   readonly onToggleThreadNote: () => void;
   readonly onOpenRow: (row: Impact, revise: boolean) => void;
+  readonly onJumpRadarSource?: (source: StudioSource) => void;
 }
 
 export function StudioImpactDialogBody({
@@ -756,6 +975,7 @@ export function StudioImpactDialogBody({
   onPickQuick,
   onToggleThreadNote,
   onOpenRow,
+  onJumpRadarSource,
 }: StudioImpactDialogBodyProps) {
   const { activeTab, choice, term, proposal, prefillSource, result, busy, error, revealThreadNote, radar, radarBusy, radarError } = state;
   const canTrace = !busy && (choice !== "" || term.trim() !== "");
@@ -791,7 +1011,7 @@ export function StudioImpactDialogBody({
         <div className="impact-heading">
           <div className="impact-title-row">
             <h2 id="impact-title">因果排查</h2>
-            <span className="impact-tagline">改设定查波及</span>
+            <span className="impact-tagline">{activeTab === "radar" ? "全书节奏与伏笔账本" : "改设定查波及"}</span>
             <div className="impact-tabs" role="tablist" aria-label="因果与节奏视图">
               <button
                 type="button"
@@ -900,6 +1120,39 @@ export function StudioImpactDialogBody({
                     <span className="radar-legend-item"><i className="radar-swatch radar-swatch-dialogue" />对白占比</span>
                   </span>
                 </header>
+                {radar.rhythmAlerts.length > 0 && (
+                  <ul className="radar-alert-list" data-testid="radar-rhythm-alerts" aria-label="追读节奏预警">
+                    {radar.rhythmAlerts.map((alert) => (
+                      <li
+                        key={alert.id}
+                        className="radar-alert-item"
+                        data-testid="radar-rhythm-alert"
+                        data-alert-kind={alert.kind}
+                      >
+                        <span className="radar-alert-text">{alert.message}</span>
+                        {alert.jumpSource !== null && (
+                          <button
+                            type="button"
+                            className="zstudio-link radar-alert-jump"
+                            data-testid="radar-alert-jump"
+                            onClick={() => {
+                              if (onJumpRadarSource) {
+                                onJumpRadarSource(alert.jumpSource!);
+                              } else {
+                                onOpenRow(
+                                  { source: alert.jumpSource!, reason: alert.message, direct: true, paragraph: 1 },
+                                  false,
+                                );
+                              }
+                            }}
+                          >
+                            定位章末
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
                 {radar.chapterRhythms.length === 0 ? (
                   <p className="impact-empty-hint">暂无章节可统计节奏。</p>
                 ) : (
@@ -910,7 +1163,13 @@ export function StudioImpactDialogBody({
                         : 0;
                       const dialoguePct = Math.round(row.dialogueRatio * 100);
                       return (
-                        <div key={row.chapterId} className="radar-bar-row" data-testid="radar-rhythm-row">
+                        <div
+                          key={row.chapterId}
+                          className="radar-bar-row"
+                          data-testid="radar-rhythm-row"
+                          data-hook-tier={row.hookTier}
+                          data-pacing-phase={row.pacingPhase}
+                        >
                           <div className="radar-bar-label" title={`${row.orderLabel} · ${row.title}`}>
                             <span>{row.orderLabel}</span>
                             <strong>{row.title}</strong>
@@ -923,6 +1182,36 @@ export function StudioImpactDialogBody({
                           <div className="radar-bar-stats">
                             <span>{row.charCount.toLocaleString("zh-CN")} 字</span>
                             <span>对白 {dialoguePct}%</span>
+                            {row.hookTier === "flat" && row.tailSource !== null ? (
+                              <button
+                                type="button"
+                                className="radar-hook-tag radar-hook-tag-flat"
+                                data-testid="radar-hook-jump"
+                                data-chapter-id={row.chapterId}
+                                title={`${row.hookLabel} · 点击定位到《${row.title}》章末原句`}
+                                onClick={() => {
+                                  if (onJumpRadarSource) {
+                                    onJumpRadarSource(row.tailSource!);
+                                  } else {
+                                    onOpenRow(
+                                      { source: row.tailSource!, reason: row.hookLabel, direct: true, paragraph: 1 },
+                                      false,
+                                    );
+                                  }
+                                }}
+                              >
+                                {row.hookTag}
+                              </button>
+                            ) : (
+                              <span
+                                className={`radar-hook-tag radar-hook-tag-${row.hookTier}`}
+                                data-testid="radar-hook-badge"
+                                data-hook-tier={row.hookTier}
+                                title={row.hookLabel}
+                              >
+                                {row.hookTag}
+                              </span>
+                            )}
                           </div>
                         </div>
                       );
@@ -1307,6 +1596,7 @@ export function StudioImpact({ client, listing, onOpenSource, initialEntityId, i
       ? buildImpactRevisionInstruction(listing, state.choice, state.term, state.proposal)
       : undefined;
     requestSeqRef.current += 1;
+    radarSeqRef.current += 1;
     restoreFocusOnCloseRef.current = false;
     backdropPointerDownRef.current = false;
     openRef.current = false;
@@ -1315,6 +1605,18 @@ export function StudioImpact({ client, listing, onOpenSource, initialEntityId, i
     if (el !== null && el.open && typeof el.close === "function") el.close();
     dispatch({ type: "close" });
     onOpenSource(row.source, instruction);
+  }
+
+  function jumpToRadarSource(source: StudioSource) {
+    requestSeqRef.current += 1;
+    radarSeqRef.current += 1;
+    restoreFocusOnCloseRef.current = false;
+    backdropPointerDownRef.current = false;
+    openRef.current = false;
+    const el = dialog.current;
+    if (el !== null && el.open && typeof el.close === "function") el.close();
+    dispatch({ type: "close" });
+    onOpenSource(source);
   }
 
   function handleChoiceChange(nextChoice: string) {
@@ -1426,6 +1728,7 @@ export function StudioImpact({ client, listing, onOpenSource, initialEntityId, i
             onPickQuick={pickQuickChoice}
             onToggleThreadNote={() => dispatch({ type: "toggleThreadNote" })}
             onOpenRow={openSourceRow}
+            onJumpRadarSource={jumpToRadarSource}
           />
         )}
       </dialog>

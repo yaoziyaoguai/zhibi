@@ -292,12 +292,12 @@
   border: 1px solid var(--line-hair);
   background: var(--bg-elevated);
   gap: 6px;
-  box-shadow: var(--shadow-soft);
+  box-shadow: inset 0 1px 0 var(--line-specular), var(--shadow-soft);
   transition: border-color 150ms ease, box-shadow 150ms ease;
 }
 .zstudio[data-side="true"] .zstudio-composer:focus-within {
   border-color: var(--line-focus);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--line-focus) 16%, transparent), var(--shadow-soft);
+  box-shadow: inset 0 1px 0 var(--line-specular), 0 0 0 2px color-mix(in srgb, var(--line-focus) 16%, transparent), var(--shadow-soft);
 }
 .zstudio[data-side="true"] .zstudio-instruction,
 .zstudio[data-side="true"] .zstudio-work[data-new="true"] .zstudio-instruction {
@@ -733,6 +733,7 @@
   .zstudio[data-side-kind="desk"] .zstudio-work[data-new="true"] .zstudio-intro { margin-bottom: 6px; }
   .zstudio[data-side-kind="desk"] .zstudio-intro h1 { font-size: var(--type-lg); margin-top: 2px; }
   .zstudio[data-side-kind="desk"] .zstudio-intro p { margin-top: 2px; font-size: var(--type-xs); line-height: 1.45; }
+  .zstudio[data-side-kind="desk"] .zstudio-next-handoff { margin-top: 6px; padding: 7px 10px; gap: 5px; }
   .zstudio[data-side-kind="desk"] .zstudio-quick-prompts { margin-top: 6px; gap: 5px; }
   .zstudio[data-side-kind="desk"] .zstudio-quick-chip { min-height: 28px; padding: 2px 9px; }
   .companion-tabs { margin-top: 4px; }

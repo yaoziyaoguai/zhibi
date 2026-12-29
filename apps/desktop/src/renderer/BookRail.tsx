@@ -11,7 +11,9 @@ import type {
 } from "@zhibi/book/client";
 import { formatEntitySidebarBadge } from "./EntityPanel.js";
 import { InkIcon } from "./InkIcon.js";
+import type { ChapterBeatPlan } from "../shared/studio-contract.js";
 import "./navigation.css";
+import "./director-workbench.css";
 
 export type RailTab = "chapters" | "entities" | "threads";
 
@@ -70,6 +72,8 @@ export interface BookRailProps {
   readonly onStartCreateEntity: () => void;
   readonly onShowCandidate: (item: BookRecoveryCandidate) => void;
   readonly onOpenStyleWorkshop?: () => void;
+  readonly plannedChapters?: readonly ChapterBeatPlan[];
+  readonly onMaterializePlannedChapter?: (plan: ChapterBeatPlan) => void;
 }
 
 export function BookRail({
@@ -100,6 +104,8 @@ export function BookRail({
   onStartCreateEntity,
   onShowCandidate,
   onOpenStyleWorkshop,
+  plannedChapters,
+  onMaterializePlannedChapter,
 }: BookRailProps) {
   const tabRefs = useRef<Partial<Record<RailTab, HTMLButtonElement | null>>>({});
 
@@ -284,10 +290,16 @@ export function BookRail({
             <div className="empty-volume-note">暂无已登记卷</div>
           )}
 
-          {listing.book.volumes.map((vol) => {
+          {listing.book.volumes.map((vol, volIndex) => {
             const volChapters = chaptersByVolume.get(vol.id) ?? [];
             const collapsed = collapsedVolumes.has(vol.id);
             const canReorder = volChapters.length > 1;
+            const isTargetPlanVolume = volIndex === listing.book.volumes.length - 1;
+            const unmaterializedPlans = isTargetPlanVolume
+              ? (plannedChapters ?? []).filter(
+                  (plan) => !plan.chapterId && !listing.chapters.some((ch) => ch.order === plan.order),
+                )
+              : [];
             return (
               <div
                 key={vol.id}
@@ -323,57 +335,77 @@ export function BookRail({
                 </div>
 
                 {!collapsed && (
-                  volChapters.length === 0 ? (
+                  volChapters.length === 0 && unmaterializedPlans.length === 0 ? (
                     <div className="empty-volume-note">本卷暂无可读章节</div>
                   ) : (
-                    volChapters.map((ch, index) => (
-                      <div key={ch.id} className="chapter-row">
+                    <>
+                      {volChapters.map((ch, index) => (
+                        <div key={ch.id} className="chapter-row">
+                          <button
+                            type="button"
+                            aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                            onKeyDown={(event) => {
+                              if (!event.altKey || event.nativeEvent.isComposing || event.repeat ||
+                                (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+                              event.preventDefault();
+                              onBeginMaintenance({ kind: "move", chapterId: ch.id, direction: event.key === "ArrowUp" ? "up" : "down" });
+                            }}
+                            className="nav-item"
+                            data-testid={`chapter-item-${ch.id}`}
+                            data-chapter-id={ch.id}
+                            title={`${ch.title} · ${ch.relPath} · ${ch.id} · order ${ch.order}`}
+                            aria-current={selectionKey === `id:${ch.id}` ? "page" : undefined}
+                            data-active={selectionKey === `id:${ch.id}`}
+                            onClick={() => onReadById(ch.id)}
+                          >
+                            <div className="nav-item-main">
+                              <span className="chapter-number">{String(index + 1).padStart(2, "0")}</span>
+                              <span className="nav-item-title">{ch.title}</span>
+                            </div>
+                            {ch.hasOrderConflict && <div className="nav-item-meta">同卷 order 重复 · {ch.order}</div>}
+                          </button>
+                          {canReorder && (
+                            <div className="chapter-step">
+                              {(["up", "down"] as const).map((direction) => {
+                                const up = direction === "up";
+                                const label = (up ? "前移" : "后移") + "《" + ch.title + "》";
+                                return (
+                                  <button
+                                    key={direction}
+                                    type="button"
+                                    data-testid={"chapter-" + direction + "-" + ch.id}
+                                    title={label + (up ? " · ⌥ ↑" : " · ⌥ ↓")}
+                                    aria-label={label}
+                                    disabled={client === null || busy || (up ? index === 0 : index === volChapters.length - 1)}
+                                    onClick={() => onBeginMaintenance({ kind: "move", chapterId: ch.id, direction })}
+                                  >
+                                    <InkIcon name={direction} size={14} />
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                      {unmaterializedPlans.map((plan) => (
                         <button
+                          key={`planned-${plan.order}`}
                           type="button"
-                          aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-                          onKeyDown={(event) => {
-                            if (!event.altKey || event.nativeEvent.isComposing || event.repeat ||
-                              (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
-                            event.preventDefault();
-                            onBeginMaintenance({ kind: "move", chapterId: ch.id, direction: event.key === "ArrowUp" ? "up" : "down" });
-                          }}
-                          className="nav-item"
-                          data-testid={`chapter-item-${ch.id}`}
-                          data-chapter-id={ch.id}
-                          title={`${ch.title} · ${ch.relPath} · ${ch.id} · order ${ch.order}`}
-                          aria-current={selectionKey === `id:${ch.id}` ? "page" : undefined}
-                          data-active={selectionKey === `id:${ch.id}`}
-                          onClick={() => onReadById(ch.id)}
+                          className="rail-planned-chapter"
+                          data-testid="rail-planned-chapter"
+                          data-planned-order={plan.order}
+                          disabled={client === null || busy}
+                          title={`${plan.phaseLabel || `第 ${plan.order} 章`} · 爽点：${plan.corePayoff}`}
+                          onClick={() => onMaterializePlannedChapter?.(plan)}
                         >
-                          <div className="nav-item-main">
-                            <span className="chapter-number">{String(index + 1).padStart(2, "0")}</span>
-                            <span className="nav-item-title">{ch.title}</span>
-                          </div>
-                          {ch.hasOrderConflict && <div className="nav-item-meta">同卷 order 重复 · {ch.order}</div>}
+                          <span className="rail-planned-main">
+                            <span className="chapter-number">{String(plan.order).padStart(2, "0")}</span>
+                            <span className="rail-planned-title">{plan.title}</span>
+                          </span>
+                          <span className="rail-planned-tag">待写</span>
                         </button>
-                        {canReorder && (
-                          <div className="chapter-step">
-                            {(["up", "down"] as const).map((direction) => {
-                              const up = direction === "up";
-                              const label = (up ? "前移" : "后移") + "《" + ch.title + "》";
-                              return (
-                                <button
-                                  key={direction}
-                                  type="button"
-                                  data-testid={"chapter-" + direction + "-" + ch.id}
-                                  title={label + (up ? " · ⌥ ↑" : " · ⌥ ↓")}
-                                  aria-label={label}
-                                  disabled={client === null || busy || (up ? index === 0 : index === volChapters.length - 1)}
-                                  onClick={() => onBeginMaintenance({ kind: "move", chapterId: ch.id, direction })}
-                                >
-                                  <InkIcon name={direction} size={14} />
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    ))
+                      ))}
+                    </>
                   )
                 )}
               </div>

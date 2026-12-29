@@ -132,6 +132,71 @@ export const HERO_INSPIRATION_PRESETS: readonly HeroInspirationPreset[] = [
   },
 ] as const;
 
+export const SEED_SPARK_MAX_CHARS = 60;
+
+export interface SeedSparkPrompt {
+  readonly id: "contrast" | "dilemma" | "anomaly";
+  readonly label: "+ 主角反差" | "+ 开场困境" | "+ 反常细节";
+  readonly snippet: string;
+}
+
+export const SEED_SPARK_PROMPTS: readonly SeedSparkPrompt[] = [
+  {
+    id: "contrast",
+    label: "+ 主角反差",
+    snippet: "主角表面沉稳寻常，私下却藏着不为人知的反差底牌",
+  },
+  {
+    id: "dilemma",
+    label: "+ 开场困境",
+    snippet: "开场便陷入两难困局，必须在极短时间内做出抉择",
+  },
+  {
+    id: "anomaly",
+    label: "+ 反常细节",
+    snippet: "现场露出一处反常的器物细节，暗示事情远非表面那样简单",
+  },
+] as const;
+
+export function shouldShowSeedSparks(idea: string): boolean {
+  const trimmed = idea.trim();
+  if (trimmed.length === 0) return false;
+  return Array.from(trimmed).length < SEED_SPARK_MAX_CHARS;
+}
+
+// 按句尾既有标点自然衔接追问短句，保留用户已写内容不覆盖。
+export function appendSeedSpark(current: string, snippet: string): string {
+  const cleanSnippet = snippet.trim().replace(/^[，,、；;：:\s]+/u, "");
+  if (cleanSnippet.length === 0) return current;
+  if (current.trim().length === 0) return cleanSnippet;
+  const base = current.replace(/[ \t\u3000]+$/u, "");
+  if (base.includes(cleanSnippet)) return current;
+  if (/[\r\n]$/u.test(base) || /[，、；：…—。！？]$/u.test(base) || /[。！？.!?][”’"'）)】》]$/u.test(base)) {
+    return `${base}${cleanSnippet}`;
+  }
+  if (/[,;:.!?]$/u.test(base)) {
+    return `${base} ${cleanSnippet}`;
+  }
+  return `${base}，${cleanSnippet}`;
+}
+
+export function pickRandomHeroPresetText(
+  intent: OnboardingEntryIntent,
+  currentIdea = "",
+  randomValue = Math.random(),
+): string {
+  const candidates = HERO_INSPIRATION_PRESETS.map((preset) =>
+    intent === "discuss" ? preset.discussText : preset.draftText,
+  );
+  const trimmedCurrent = currentIdea.trim();
+  const filtered =
+    trimmedCurrent.length > 0 ? candidates.filter((item) => item !== currentIdea && item !== trimmedCurrent) : candidates;
+  const pool = filtered.length > 0 ? filtered : candidates;
+  const safeRandom = Number.isFinite(randomValue) ? randomValue : 0;
+  const index = Math.min(pool.length - 1, Math.max(0, Math.floor(safeRandom * pool.length)));
+  return pool[index]!;
+}
+
 function resolveStorage(storage?: OnboardingStorageLike | null): OnboardingStorageLike | null {
   if (storage !== undefined) return storage;
   return typeof localStorage !== "undefined" ? localStorage : null;

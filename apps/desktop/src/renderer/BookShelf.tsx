@@ -1,11 +1,21 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { CreateBookRejection } from "@zhibi/book/client";
 import type { RecentBookRecord } from "../shared/shell-contract.js";
+import {
+  buildUntitledBookFolderName,
+  suggestSubfolderBookDir,
+  WEB_NOVEL_CHANNEL_PRESETS,
+  type WebNovelChannel,
+} from "../shared/studio-contract.js";
 import { InkIcon } from "./InkIcon.js";
 import { ShelfOnboarding } from "./OnboardingGuide.js";
 import {
+  appendSeedSpark,
   HERO_INSPIRATION_PRESETS,
+  pickRandomHeroPresetText,
+  SEED_SPARK_PROMPTS,
   shelfPathGuidance,
+  shouldShowSeedSparks,
   type OnboardingEntryIntent,
   type OnboardingPath,
 } from "./onboarding-state.js";
@@ -19,6 +29,8 @@ export interface ShelfErrorDetail {
   readonly guidance?: string;
   readonly entries?: readonly string[];
   readonly detailTitle?: string;
+  readonly code?: CreateBookRejection["code"];
+  readonly bookDir?: string;
 }
 
 export interface NewBookTargetHint {
@@ -45,6 +57,8 @@ export function formatCreateRejection(
       guidance: "新建需要空文件夹（可保留 .git、.gitignore、.DS_Store）。已保留你填写的书名与保存位置。",
       entries,
       detailTitle: entries.length > 0 ? `查看 ${entries.length} 项已有文件` : "查看详情",
+      code: rejection.code,
+      bookDir: rejection.bookDir,
     };
   }
   if (rejection.code === "target_not_directory") {
@@ -53,6 +67,8 @@ export function formatCreateRejection(
       guidance: "已保留你填写的书名与保存位置，请改选文件夹或更换名称。",
       entries,
       detailTitle: "查看冲突项",
+      code: rejection.code,
+      bookDir: rejection.bookDir,
     };
   }
   if (rejection.code === "parent_not_directory") {
@@ -60,12 +76,16 @@ export function formatCreateRejection(
       summary: "上级位置不是有效文件夹，暂时无法在这里新建这本书。",
       guidance: "请重新选择已存在的文件夹。已保留你填写的书名与保存位置。",
       entries,
+      code: rejection.code,
+      bookDir: rejection.bookDir,
     };
   }
   return {
     summary: fallbackMessage?.trim() || rejection.message || "所选文件夹暂时不能用来新建这本书，请换一个空文件夹。",
     guidance: "已保留你填写的书名与保存位置。",
     entries,
+    code: rejection.code,
+    bookDir: rejection.bookDir,
   };
 }
 
@@ -140,15 +160,45 @@ export interface ShelfOnboardingConfig {
   readonly onSkip: () => void;
 }
 
-export function ShelfErrorBanner({ error }: { readonly error: string | ShelfErrorDetail | null }) {
+export function ShelfErrorBanner({
+  error,
+  onAutoSubfolder,
+  autoSubfolderPath,
+  busy,
+}: {
+  readonly error: string | ShelfErrorDetail | null;
+  readonly onAutoSubfolder?: () => void;
+  readonly autoSubfolderPath?: string;
+  readonly busy?: boolean;
+}) {
   if (!error) return null;
   if (typeof error === "string") {
     return <div className="error-banner" role="alert" data-testid="action-error-banner">{error}</div>;
   }
+  const canRescueSubfolder = error.code === "disallowed_existing_entries" && onAutoSubfolder !== undefined;
   return (
     <div className="error-banner shelf-error-banner" role="alert" data-testid="action-error-banner">
       <p className="shelf-error-summary">{error.summary}</p>
       {error.guidance && <p className="shelf-error-guidance">{error.guidance}</p>}
+      {canRescueSubfolder && (
+        <div className="shelf-error-rescue">
+          <button
+            type="button"
+            className="btn btn-primary shelf-auto-subfolder-btn"
+            data-testid="shelf-auto-subfolder-btn"
+            disabled={busy}
+            onClick={onAutoSubfolder}
+          >
+            <InkIcon name="add" size={14} />
+            在此目录下自动新建独立作品文件夹并继续
+          </button>
+          {autoSubfolderPath && (
+            <span className="shelf-error-rescue-path" title={autoSubfolderPath}>
+              将建在：{autoSubfolderPath}
+            </span>
+          )}
+        </div>
+      )}
       {error.entries && error.entries.length > 0 && (
         <details className="shelf-error-details" data-testid="create-rejection-details" open={error.entries.length <= 3}>
           <summary>{error.detailTitle ?? `查看 ${error.entries.length} 项已有文件`}</summary>
@@ -176,8 +226,13 @@ export interface ShelfProps {
   readonly onGuidedCreate?: (idea: string) => void;
   readonly onHeroCreate?: (idea: string, intent: OnboardingEntryIntent) => void;
   readonly onImportManuscript?: () => void;
+  readonly selectedChannel?: WebNovelChannel;
+  readonly onSelectChannel?: (channel: WebNovelChannel) => void;
+  readonly onAutoSubfolderCreate?: (baseDir: string, idea?: string, intent?: OnboardingEntryIntent) => void;
   readonly guidedOpen?: boolean;
   readonly onGuidedOpenChange?: (open: boolean) => void;
+  readonly initialHeroIdea?: string;
+  readonly initialHeroEmptyHint?: boolean;
   onDismiss: () => void;
   onboarding?: ShelfOnboardingConfig;
 }
@@ -224,8 +279,13 @@ export function BookShelf({
   onGuidedCreate,
   onHeroCreate,
   onImportManuscript,
+  selectedChannel,
+  onSelectChannel,
+  onAutoSubfolderCreate,
   guidedOpen,
   onGuidedOpenChange,
+  initialHeroIdea,
+  initialHeroEmptyHint,
   onDismiss,
   onboarding,
 }: ShelfProps) {
@@ -246,15 +306,18 @@ export function BookShelf({
     onGuidedOpenChange?.(next);
   };
   const [guidedStep, setGuidedStep] = useState<FirstChapterStartStep>(1);
-  const [guidedIdea, setGuidedIdea] = useState("");
-  const [heroEmptyHint, setHeroEmptyHint] = useState(false);
+  const [guidedIdea, setGuidedIdea] = useState(() => initialHeroIdea ?? "");
+  const [heroEmptyHint, setHeroEmptyHint] = useState(() => Boolean(initialHeroEmptyHint));
   const [localDiscussMode, setLocalDiscussMode] = useState(false);
+  const [localChannel, setLocalChannel] = useState<WebNovelChannel>(() => selectedChannel ?? "urban_hook");
+  const activeChannel = selectedChannel ?? localChannel;
 
   const recent = books.length > 0;
   const bookDirs = books.map((book) => book.bookDir);
   const hasDir = directory.trim().length > 0;
   const hasTitle = title.trim().length > 0;
   const hasHeroIdea = guidedIdea.trim().length > 0;
+  const showHeroSeedSparks = shouldShowSeedSparks(guidedIdea);
   const newBookTarget = formatNewBookTargetHint(directory, title);
   const showOnboarding = home && Boolean(onboarding?.visible);
   const showGuided = home && isGuidedOpen && (guidedOpen !== undefined || showOnboarding);
@@ -441,6 +504,58 @@ export function BookShelf({
     setLocalDiscussMode((prev) => !prev);
   }
 
+  function focusHeroIdeaToEnd() {
+    const el = heroIdeaRef.current;
+    if (!el) return;
+    el.focus();
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => {
+        const current = heroIdeaRef.current;
+        if (!current) return;
+        current.focus();
+        const end = current.value.length;
+        current.setSelectionRange(end, end);
+      });
+    }
+  }
+
+  const occupiedBaseDir =
+    error !== null && typeof error !== "string" && error.code === "disallowed_existing_entries"
+      ? (error.bookDir?.trim() || directory.trim())
+      : "";
+  const untitledFolderSeed = useMemo(
+    () => (occupiedBaseDir.length > 0 ? buildUntitledBookFolderName() : ""),
+    [occupiedBaseDir],
+  );
+  const autoSubfolderPath =
+    occupiedBaseDir.length > 0
+      ? suggestSubfolderBookDir(occupiedBaseDir, title.trim() || untitledFolderSeed, "新作品")
+      : undefined;
+  const handleAutoSubfolder =
+    occupiedBaseDir.length > 0 && onAutoSubfolderCreate !== undefined
+      ? () => {
+          if (busy) return;
+          pickingForOpenRef.current = false;
+          onAutoSubfolderCreate(occupiedBaseDir, guidedIdea.trim() || undefined, heroIntent);
+        }
+      : undefined;
+
+  function handleChannelChipClick(channelId: WebNovelChannel) {
+    if (busy) return;
+    pickingForOpenRef.current = false;
+    setLocalChannel(channelId);
+    onSelectChannel?.(channelId);
+    const preset = WEB_NOVEL_CHANNEL_PRESETS.find((item) => item.id === channelId);
+    if (!preset) return;
+    const trimmedIdea = guidedIdea.trim();
+    const isChannelExample = WEB_NOVEL_CHANNEL_PRESETS.some((item) => item.exampleIdea === guidedIdea);
+    if (trimmedIdea.length === 0 || isChannelExample) {
+      setGuidedIdea(guidedIdea === preset.exampleIdea ? "" : preset.exampleIdea);
+      setHeroEmptyHint(false);
+      focusHeroIdeaToEnd();
+    }
+  }
+
   function handlePresetClick(presetId: (typeof HERO_INSPIRATION_PRESETS)[number]["id"]) {
     if (busy) return;
     const preset = HERO_INSPIRATION_PRESETS.find((item) => item.id === presetId);
@@ -449,7 +564,23 @@ export function BookShelf({
     const isSame = guidedIdea === presetText;
     setGuidedIdea(isSame ? "" : presetText);
     setHeroEmptyHint(false);
-    heroIdeaRef.current?.focus();
+    focusHeroIdeaToEnd();
+  }
+
+  function handleTryRandomPreset() {
+    if (busy) return;
+    pickingForOpenRef.current = false;
+    setGuidedIdea(pickRandomHeroPresetText(heroIntent, guidedIdea));
+    setHeroEmptyHint(false);
+    focusHeroIdeaToEnd();
+  }
+
+  function handleSeedSparkClick(snippet: string) {
+    if (busy) return;
+    pickingForOpenRef.current = false;
+    setGuidedIdea((prev) => appendSeedSpark(prev, snippet).slice(0, FIRST_IDEA_MAX_LENGTH));
+    setHeroEmptyHint(false);
+    focusHeroIdeaToEnd();
   }
 
   function handlePathKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
@@ -563,6 +694,9 @@ export function BookShelf({
             onPick={handlePickFromShelf}
             onCreate={(idea) => onGuidedCreate?.(idea)}
             onExit={handleExitGuided}
+            onAutoSubfolder={handleAutoSubfolder}
+            autoSubfolderPath={autoSubfolderPath}
+            hasRecentDefaultDir={recent}
           />
         ) : home ? (
           <div className="shelf-hero-layout">
@@ -600,6 +734,28 @@ export function BookShelf({
               data-testid="hero-inspiration-card"
               aria-label="一句话开始新故事"
             >
+              <div className="hero-channels-row" role="group" aria-label="网文赛道快选">
+                {WEB_NOVEL_CHANNEL_PRESETS.map((preset) => {
+                  const selected = activeChannel === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className="hero-channel-chip"
+                      data-testid="hero-channel-chip"
+                      data-channel={preset.id}
+                      aria-pressed={selected}
+                      title={`${preset.label}：${preset.tagline}`}
+                      disabled={busy}
+                      onClick={() => handleChannelChipClick(preset.id)}
+                    >
+                      <span className="hero-channel-label">{preset.shortLabel}</span>
+                      <span className="hero-channel-badge">{preset.badge}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
               <textarea
                 ref={heroIdeaRef}
                 className="hero-idea-input"
@@ -658,10 +814,46 @@ export function BookShelf({
                 })}
               </div>
 
+              {showHeroSeedSparks && (
+                <div className="hero-seed-sparks" role="group" aria-label="顺着补半句细节（可选）">
+                  <span className="hero-seed-sparks-label">顺着补半句（可选）</span>
+                  {SEED_SPARK_PROMPTS.map((spark) => {
+                    const applied = guidedIdea.includes(spark.snippet);
+                    return (
+                      <button
+                        key={spark.id}
+                        type="button"
+                        className="hero-seed-spark-chip"
+                        data-testid="hero-seed-spark"
+                        data-spark-id={spark.id}
+                        aria-pressed={applied}
+                        disabled={busy}
+                        onClick={() => handleSeedSparkClick(spark.snippet)}
+                      >
+                        {spark.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               {heroEmptyHint && (
-                <p className="hero-inline-hint" role="status">
-                  先写下一句故事念头，或点击上方灵感示例，再点开始创作。
-                </p>
+                <div className="hero-inline-hint" role="status">
+                  <span className="hero-inline-hint-copy">
+                    <InkIcon name="sparkle" size={13} />
+                    <span>还没想好开头也没关系，先写半句画面，或者借个灵感直接起笔：</span>
+                  </span>
+                  <button
+                    type="button"
+                    className="hero-inline-hint-btn"
+                    data-testid="hero-try-random-preset"
+                    disabled={busy}
+                    onClick={handleTryRandomPreset}
+                  >
+                    <InkIcon name="wand" size={12} />
+                    随机试一个灵感
+                  </button>
+                </div>
               )}
 
               <div className="hero-composer-foot">
@@ -711,7 +903,12 @@ export function BookShelf({
               </div>
             </section>
 
-            <ShelfErrorBanner error={error} />
+            <ShelfErrorBanner
+              error={error}
+              onAutoSubfolder={handleAutoSubfolder}
+              autoSubfolderPath={autoSubfolderPath}
+              busy={busy}
+            />
             {renderTargetHint()}
 
             {recent ? (
@@ -1047,7 +1244,12 @@ export function BookShelf({
                 </div>
               </div>
               {renderTargetHint()}
-              <ShelfErrorBanner error={error} />
+              <ShelfErrorBanner
+                error={error}
+                onAutoSubfolder={handleAutoSubfolder}
+                autoSubfolderPath={autoSubfolderPath}
+                busy={busy}
+              />
             </section>
           </div>
         )}

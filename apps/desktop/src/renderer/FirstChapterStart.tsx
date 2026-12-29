@@ -1,6 +1,12 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { InkIcon } from "./InkIcon.js";
-import { applyStarterExample, starterExampleText } from "./onboarding-state.js";
+import {
+  appendSeedSpark,
+  applyStarterExample,
+  SEED_SPARK_PROMPTS,
+  shouldShowSeedSparks,
+  starterExampleText,
+} from "./onboarding-state.js";
 import {
   createNewButtonLabel,
   formatNewBookTargetHint,
@@ -27,6 +33,9 @@ export interface FirstChapterStartProps {
   readonly onPick: () => void;
   readonly onCreate: (idea: string) => void;
   readonly onExit: () => void;
+  readonly onAutoSubfolder?: () => void;
+  readonly autoSubfolderPath?: string;
+  readonly hasRecentDefaultDir?: boolean;
 }
 
 export function formatFirstIdeaPreview(idea: string, maxChars = 180): string {
@@ -51,6 +60,9 @@ export function FirstChapterStart({
   onPick,
   onCreate,
   onExit,
+  onAutoSubfolder,
+  autoSubfolderPath,
+  hasRecentDefaultDir,
 }: FirstChapterStartProps) {
   const ideaFieldId = useId();
   const ideaInputRef = useRef<HTMLTextAreaElement>(null);
@@ -61,6 +73,7 @@ export function FirstChapterStart({
   const titleComposingRef = useRef(false);
 
   const hasIdea = idea.trim().length > 0;
+  const showSeedSparks = shouldShowSeedSparks(idea);
   const [exampleApplied, setExampleApplied] = useState(false);
   const canClearExample = exampleApplied && idea === starterExampleText("draft");
   const canAdvance = hasIdea && !busy;
@@ -104,6 +117,23 @@ export function FirstChapterStart({
     });
   }
 
+  function handleSeedSpark(snippet: string) {
+    if (busy) return;
+    const next = appendSeedSpark(idea, snippet).slice(0, FIRST_IDEA_MAX_LENGTH);
+    setExampleApplied(false);
+    onIdea(next);
+    ideaInputRef.current?.focus();
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => {
+        const el = ideaInputRef.current;
+        if (!el) return;
+        el.focus();
+        const end = el.value.length;
+        el.setSelectionRange(end, end);
+      });
+    }
+  }
+
   function handleAdvance() {
     if (!canAdvance) return;
     onStepChange(2);
@@ -111,7 +141,7 @@ export function FirstChapterStart({
 
   function handleSubmitCreate() {
     if (busy) return;
-    if (!hasDir) {
+    if (!hasDir && !hasRecentDefaultDir) {
       onPick();
       return;
     }
@@ -200,6 +230,28 @@ export function FirstChapterStart({
                 }}
                 placeholder="凌晨四点，最后一班渡船靠岸，船上只有一把撑开的红伞。"
               />
+              {showSeedSparks && (
+                <div className="hero-seed-sparks first-start-seed-sparks" role="group" aria-label="顺着补半句细节（可选）">
+                  <span className="hero-seed-sparks-label">顺着补半句（可选）</span>
+                  {SEED_SPARK_PROMPTS.map((spark) => {
+                    const applied = idea.includes(spark.snippet);
+                    return (
+                      <button
+                        key={spark.id}
+                        type="button"
+                        className="hero-seed-spark-chip"
+                        data-testid="hero-seed-spark"
+                        data-spark-id={spark.id}
+                        aria-pressed={applied}
+                        disabled={busy}
+                        onClick={() => handleSeedSpark(spark.snippet)}
+                      >
+                        {spark.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               <div className="first-start-assist-row">
                 <button
                   type="button"
@@ -315,11 +367,11 @@ export function FirstChapterStart({
                       return;
                     }
                     event.preventDefault();
-                    if (hasDir) {
-                      if (hasIdea) onCreate(idea);
-                    } else {
-                      onPick();
-                    }
+                      if (hasDir || hasRecentDefaultDir) {
+                        if (hasIdea) onCreate(idea);
+                      } else {
+                        onPick();
+                      }
                   }}
                   placeholder="默认使用文件夹名"
                 />
@@ -333,7 +385,12 @@ export function FirstChapterStart({
               </p>
             )}
 
-            <ShelfErrorBanner error={error} />
+            <ShelfErrorBanner
+              error={error}
+              onAutoSubfolder={onAutoSubfolder}
+              autoSubfolderPath={autoSubfolderPath}
+              busy={busy}
+            />
 
             <div className="first-start-actions" data-step="2">
               <button
