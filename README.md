@@ -1,19 +1,36 @@
-# ![执笔 Zhibi · 中文小说创作工作台](docs/readme/zhibi.svg)
+# ![执笔 Zhibi · 本地优先的 AI 网文总导演与小说创作工作台](docs/readme/zhibi.svg)
 
-[快速启动](#环境要求与快速启动) · [写第一章](#写第一章) · [续写](#从一个场面写到下一章) · [技术架构](#技术架构) · [书稿备份](#书稿与备份)
+[核心能力](#核心能力) · [快速启动](#环境要求与快速启动) · [从脑洞到黄金三章](#从一句话脑洞到黄金三章) · [手改顺延与精修](#手改顺延与精修工作台) · [技术架构](#技术架构) · [书稿与备份](#书稿与备份) · [开发与验证](#开发与验证)
 
-**执笔是一款本地优先的中文小说桌面应用。** 可以离线手写，也可以给 AI 几句话起草整章。你能在同一本书里讨论走向、比较写法、圈选一句返修。正文按章保存为 Markdown，AI 候选稿由你决定是否采用。
+**执笔（Zhibi）是一款本地优先的 AI 长篇网文总导演与中文小说桌面工作台。** 给一句话脑洞，或贴一段喜爱的爆款样章，即可在同一条主航道里完成商业立项、黄金三章 4 幕排场、两段式 3,000+ 字成章，并在每次封章后自动更新动态状态账本与双时态设定库。书稿始终以标准 `Markdown + YAML` 保存在本机文件夹，支持离线纯手写、选区微创返修与半截旧书一键接管；AI 候选稿永不直写磁盘，正式落稿权始终在作者手里。
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/companion-night.png">
-  <img src="docs/readme/companion-day.png" width="100%" alt="执笔伴写界面。左侧是《没取的相片》的卷章目录，中间选中父亲接电话时的动作，右侧输入精修要求。">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/director-night.png">
+  <img src="docs/readme/director-day.png" width="100%" alt="执笔总导演工作台实机界面。虚构样书《退婚现场：我能看见全城倒霉倒计时》连写黄金三章累计 11,807 字，左侧自动沉淀 24 项设定与第 4 至 6 章待写队列，正上方显示实字数、钩子评级与封章记忆同步回执。">
 </picture>
 
-*《没取的相片》中的一处精修。选中父亲接电话时的动作，告诉伴写「保留这两声。让父亲的沉默再长一点，别替他解释。」*
+*日夜模式自适应实机画面（虚构样书《退婚现场：我能看见全城倒霉倒计时》）。连写黄金三章累计 11,807 字，左栏自动沉淀 24 项人物与世界观设定，并排好第 4–6 章待写蓝图。*
+
+---
+
+## 核心能力
+
+![执笔 Zhibi · 爆款网文总导演长篇闭环](docs/readme/director-pipeline.png)
+
+| 长篇创作痛点 | 执笔的工程做法 |
+| --- | --- |
+| **新手开书卡壳，写过十章就套路重复** | 首屏内置 6 大主流赛道（都市脑洞、悬疑智斗、玄幻系统、情绪拉扯、末日生存、爆款拆书）；拆书只抽节奏与钩子基因、不搬原专名；立项一次给出 **4 套商业切角书名简介**即点即换，并规划 **3 阶段卷级换地图升维弧光**。 |
+| **单次生成水字、断腰或前后半章打架** | 每章拆为 **起（0 帧入局）· 承（施压拉扯）· 转（亮牌爽点）· 合（悬念断章）** 4 幕可编辑分场卡；支持 `2,000 / 3,000 / 4,000` 字档位，上下半场两段式接力直出高密度正文，预览期一键 **「🔥 打脸再拉狠一点」** 或 **「🪝 换个更炸的结尾钩子」** 精准重铸尾段。 |
+| **写到几十章吃书、道具与倒计时对不上** | 每次采纳正文自动触发[封章记忆官](apps/desktop/src/utility/chapter-seal.ts)：维护人物筹码、伤势与倒计时扣减账本；旧状态写入 `validTo` 历史归档而不粗暴覆盖，续写时由 [`Lorebook`](packages/zhibi-narrative/src/lorebook.ts) 在 5,500 字预算内按常驻主角、`sticky` 余温与一跳关联精准唤醒设定。 |
+| **作者手改章末剧情后，后面的大纲作废** | 离开章节自动落盘，纯本地比对章末走向偏离；切至下一章即弹出偏离提醒，支持**一键顺延重排后续待写分场**并同步空章标题。已有若干章的半截旧书也可一键接管，反推后续 3 章分场并补种设定卡。 |
+| **规划要强推理，码字要快且省成本** | 内置**跨厂商双模型分工**：可将强推理模型（如 OpenAI `gpt-6.3-astra` / `gpt-6.2-sol`、Anthropic Claude）设为主脑负责立项、排场与顺延调纲，将高速高性价比模型（如 DeepSeek 兼容网关）设为快笔负责正文起草与封章记账。 |
+| **担心暗线剧透或书稿被云端平台锁定** | [`@zhibi/narrative`](packages/zhibi-narrative/src/compile.ts) 逐轮执行 `W / R / POV` 三态时点裁剪、`%%` 私有备注剥离与[盲读防泄密门禁](packages/zhibi-narrative/src/visibility.ts)；书稿就是普通本机文件夹，经 [`APFS rename-swap`](packages/zhibi-book/src/save.ts) 原子写盘，随时可用 Git 或任意编辑器读写。 |
+
+---
 
 ## 环境要求与快速启动
 
-当前桌面验收平台为 **macOS**。从源码启动需要 Node.js `>= 22.19.0`、pnpm `>= 10` 和可用的 C 编译器。macOS 构建会用 `cc` 编译[文件保存辅助程序](packages/zhibi-book/scripts/build-native.mjs)。
+当前桌面验收平台为 **macOS**。从源码运行需要 Node.js `>= 22.19.0`、pnpm `>= 10` 以及可用的 C 编译器 `cc`（构建时会编译[原生原子保存辅助程序](packages/zhibi-book/scripts/build-native.mjs)）。
 
 ```sh
 git clone https://github.com/yaoziyaoguai/zhibi.git
@@ -23,128 +40,116 @@ pnpm --filter @zhibi/desktop build
 pnpm --filter @zhibi/desktop start
 ```
 
-启动后会打开 Electron 窗口，无需另开本地服务。首次体验可以直接点 **「带我写第一章」**。已有执笔书稿，点「打开已有书」并选择包含 `outline.yaml` 的书目录。
+启动后会直接打开 Electron 桌面窗口，无需另起后端服务。首次进入可以直接在首屏选赛道输入一句话灵感、点击「新建空白书」离线开写，或点「打开已有书」载入包含 `outline.yaml` 的本机书目录。
 
-### 使用 AI 时再配置模型
+### 配置模型与双模型分工
 
-打开「模型档案」，在独立窗口选择 OpenAI、Anthropic 或自定义 HTTPS 兼容网关，填写模型和自己的 API 密钥。回到工作台后选择这份档案。兼容网关填写 API 基址，例如 `https://gateway.example/v1`。
-
-发送前可以点「预览取材」，检查本轮会带入哪些原句、决定和设定。**「已启用」是档案状态**，执笔在实际发送时才核验凭据与连接。在线生成可能产生服务商费用。建书、手写、自动保存和索引都不会调用模型。
+1. 点击顶栏「AI 模型」打开独立的模型档案窗口，选择 **OpenAI**、**Anthropic** 或 **自定义 HTTPS 兼容网关**（如 DeepSeek，基址填 `https://api.deepseek.com/v1` 等），填入模型名与自己的 API 密钥。
+2. 密钥仅由主进程经系统 [`safeStorage`](apps/desktop/src/main/profile-store.ts) 加密保存，明文不会进入渲染窗口、环境变量或书目录。**建书、离线手写、自动保存与本地全文索引均不触发任何云端请求。**
+3. 配置两份及以上档案后，可在总导演工作台点开 **「⚙ 双模型分工」**，分别指定「主脑规划模型」与「快笔码字模型」。发送任何创作请求前，都可以在伴写栏点「预览取材」逐条核查本轮真正出站的原句与设定。
 
 <details>
-<summary>OpenAI 档案的推理与代理选项</summary>
+<summary>OpenAI Responses 推理档位与本机代理自动衔接</summary>
 
-执笔为 `gpt-6.2-sol` 提供 `MAX` 推理选项，生成与查据走 Responses API。单次输出上限包含推理和可见正文。具体路由见[档案策略](apps/desktop/src/main/profile-policy.ts)与[传输适配](packages/zhibi-cloud/src/transport.ts)。
-
-OpenAI 官方连接可沿用启动环境中无认证的本机 `HTTPS_PROXY` 隧道，并遵循 `NO_PROXY`。这条路径要求运行时支持 HTTPS Agent 的代理选项，适用于 Node.js 22.21 及以上的 22.x，或 24.5 及以上版本。
+- 执笔已为 `gpt-6.3-astra`（默认 `medium` 推理）与 `gpt-6.2-sol`（支持 `MAX` 推理）接入 `/v1/responses` 协议，单次输出上限涵盖推理与可见正文。具体路由见[档案策略](apps/desktop/src/main/profile-policy.ts)与[传输适配](packages/zhibi-cloud/src/transport.ts)。
+- OpenAI 官方请求按优先级识别 `ZHIBI_OPENAI_PROXY`、无认证的 `HTTPS_PROXY` 隧道（遵循 `NO_PROXY`）；若未显式设置或环境中仅存在公司网关，传输层会自动读取 macOS `scutil --proxy` 中的本机回环代理（`127.0.0.1` / `localhost` / `::1`），直接运行 `pnpm --filter @zhibi/desktop start` 即可连通。
 
 </details>
 
-## 写第一章
+---
 
-> 搬迁前夜，小越在母亲留下的照相馆里找到一张没有人来取的照片。照片中的他还没出生。
+## 从一句话脑洞到黄金三章
 
-| 先把想法写下来 | 在正式稿里写出变化 |
+| 1. 首屏 6 大赛道与灵感入口 | 2. 四套商业书名简介与卷级地图弧光 |
 | --- | --- |
-| ![首章引导的想法页，已填入照相馆的故事](docs/readme/idea.png) | ![手写引导的第二步，作者写下照片背面取件人一栏竟是小越的名字](docs/readme/first-chapter.png) |
+| ![首屏六大赛道与一句话灵感入口](docs/readme/bookshelf-channels.png) | ![立项方案预览：四套商业切角书名简介、金手指铁律与三阶段卷级地图弧光](docs/readme/blueprint-4titles.png) |
 
-1. **写下想法。** 可以用上面两句话，也可以点「试填示例」再改成自己的故事。点「选保存位置」时，想法仍留在本机。
-2. **建书。** 起个书名，选一个空文件夹，点「新建一本书」。刚才的想法会带到工作台。
-3. **起草。** 点「我自己写」，跟着提示写开头、变化和收尾。想让 AI 起草，选「写成整章」，预览后发送。读完候选，满意时点「采用为新章」，再亲手改一句。
-4. **定稿。** 等正文保存后点「完成第一章」。完成卡会显示这一章的文件位置。以后可以从卷章目录回读，或点「写下一章」。
+1. **选赛道或拆爆款样章。** 哪怕只输入一句没加标点的口语脑洞，也能直接立项；若选中的文件夹已有其他文件，执笔会提示一键在其下新建专属书稿子目录，绝不覆盖原有资料。
+2. **敲定活蓝图与书名切角。** 一次立项同步产出 4 套不同卖点切角的书名与简介（反差悬念、打脸爽感、身份揭秘、危机倒计时等），点选即刻切换并可随时「再换 4 套」；下方同步锁定金手指铁律、黄金三章推进卡与防百章套路重复的 3 阶段卷级地图。
+3. **检视 4 幕分场并直出大章。** 进入章节后，总导演会展示 `起·承·转·合` 4 张可自由手改的分场卡片，并支持「换一版分场走向」。选定字数档位后两段式接力直出整章正文，零裸星号、零提示词残片。
+4. **采纳落稿与章末小剧场。** 点击采纳写入正式 `.md` 正文并自动封章记账；章末同步附带独立的「作者有话说 / 角色小剧场」双页签互动卡片，方便复制到连载平台，且绝不混入正文文件。
 
-想跳过练习，可以直接从书架新建或打开书。需要帮助时，点顶部的「新手引导」。
+---
 
-## 从一个场面写到下一章
+## 手改顺延与精修工作台
 
-下面用《修表摊》试一次。题材、视角和写法都可以直接写进指令。
-
-> 妹妹要卖掉母亲留下的修表摊。姐姐来赎一块每天慢八分钟的表。用妹妹的第一人称，让我看见她舍不得，别替她解释。
-
-### 先选走向，再试两种写法
-
-在「聊一个主题」里让 AI 给出两个后果不同的走向。点「选择此方向」后，可以在「方向」里更正前提、补上人物要付的代价。想直接看整章，可以点「讨论并起草」。
-
-点「试两种写法」，看同一次还价怎么写。左稿让姐妹争工钱，右稿让妹妹一遍遍数螺丝。交换左右再读，选中一句保留，也可以两份都不要。
-
-![同场试写。两栏对照姐妹还价的不同写法，下方可以填写反馈和必留原句](docs/readme/audition.png)
-
-### 留一句，改一处
-
-把「这表走得比你准。」填入「必留原句」。读到不满意的段落时，圈选原文，点「返修选区」，只提一个具体要求。
-
-> 别写她心虚。让她低头数找零，数到第三遍还多给了一枚。
-
-对照差异后再采用。若同一句话在文中出现两次，可以回看所选位置，只改指定的那一处。
-
-### 重开后只说「继续」
-
-假设你在正式稿里把「姐姐取走表」改成了「姐姐把表留在柜台，只拿走当票。」保存并重开这本书，点「写下一章」，输入「继续」。展开「接续依据」就能核对这次引用的是哪一句。
-
-![重开《修表摊》后，接续依据显示姐姐只拿走当票。可打开原句、指定起点或取消带入](docs/readme/continuation.png)
-
-点「从这句接」可以指定起点。点「不带入」会从本轮材料中移除该句。自动取材会按故事时点和人物视角筛选，若缺了想接的动作，可以在指令里补一句现场描写。
-
-*截图来自 Electron 实窗和虚构样书。《修表摊》使用本地受控响应演示交互，实际文稿随模型和指令而变。*
-
-## 工作台
-
-| 写作时遇到的问题 | 可以这样做 |
+| 一键加狠爽点与重铸断章钩子 | 手改自动落盘与剧情偏离一键顺延 |
 | --- | --- |
-| 两条情节线应该在哪一章相交？ | 打开「大纲矩阵」，按章节对照人物选择与后果，改选一条线，调整场景顺序后交给指定章。 |
-| 想看前章，又怕丢掉正在改的句子？ | 圈选正文后打开「分屏参考」。回到「伴写」做对白精修、五感扩写、去套话或按个人文风改写。 |
-| 换掉一件道具，会影响哪些伏笔？ | 在「因果热力」里预演改动，区分明确关联和待核推断。点原句回到该段，再决定改哪一处。 |
-| 喜欢 A 稿的开头和 B 稿的结尾？ | 点「赛马审稿 · A/B」，选定两稿后「合写新稿」。用盲读看读感，用连续性审校回查前文依据。 |
+| ![第一章预览卡：实字数统计、钩子评级以及一键打脸加狠与换结尾钩子按钮](docs/readme/chapter-boost-preview.png) | ![在 CodeMirror 6 手改章末走向后切换下一章，自动弹出剧情偏离提醒与一键顺延调整后续分场按钮](docs/readme/handedit-drift-cascade.png) |
 
-**任何题材都可以用自然语言创作。** 例如「按我写的家规，养女能不能替父亲执礼？给我两个后果不同的走向。」需要时再在「专业辅助」中组合科技推演、社会演化、悬疑线索或角色认知。选「本次不用」即可关闭。科幻只是其中一种用法。
+- **尾段微创加爽与换钩。** 草稿预览卡实时展示网文实字数与章末钩子评级。觉得前半章铺垫到位但结尾不够炸，直接点 **「🔥 打脸再拉狠一点」** 或 **「🪝 换个更炸的结尾钩子」**，只重铸后段并自动去重缝合，无需整章推倒重来。
+- **离开自动保存，手改即顺延。** 在 `CodeMirror 6` 正文中亲手改写章末剧情后，哪怕忘了按 `Cmd+S` 直接点进下一章，执笔也会先自动落盘并重校前章动态账本，再弹出「⚠️ 剧情偏离提醒」，一键把你的手改走向顺延写进后续待写分场与空章标题。
+- **半截旧书一键接管。** 打开电脑上已经写了三章、十章的本地书稿，总导演会通读既有正文与设定，自动反推当前卷级弧光、即时种入结构化 `Lorebook` 设定卡，并把后续 3 章分场直接排好。
+
+除总导演主航道外，所有题材（悬疑、现实、历史、科幻、奇幻等）都可以随时调用右侧伴写与深度审稿工具：
+
+| 创作场景 | 对应工具与能力 |
+| --- | --- |
+| **只想改一段话，且必须保住某句金句** | 圈选原文呼出选区浮条「返修选区」，在「必留原句」中锁定台词，逐段对照 Diff 差异后再采纳；同一句重复出现时仅修改所选位置。 |
+| **拿不准这场戏用哪种节奏写** | 使用「试两种写法」或「赛马审稿 · A/B」同场生成两版对比，支持左右互换盲读，甚至保留 A 稿开头与 B 稿结尾「合写新稿」。 |
+| **想贴合自己的笔风，或对照前章细节** | 打开「分屏参考」边读前章边改当前段；在左下角「个人文风 · 从样章提取」导入自己的样章，伴写自动沿用句式节奏与用词习惯。 |
+| **改掉一件关键道具，怕牵连前面伏笔** | 在「大纲矩阵」调整情节线交汇点，在「因果热力」预演改动影响（区分明确关联与待核推断），点原文引用直达对应段落。 |
+| **发布前查漏洞与防剧透体检** | 开启「读者团盲测」与「连续性审校」回查前文依据；需要硬核推演时再按需开启「专业透镜」（科技推演、社会演化、悬疑线索、角色认知），不用即关。 |
+
+---
 
 ## 技术架构
 
-执笔基于 Electron，使用 TypeScript 严格模式和 ESM。React 19 负责[工作台](apps/desktop/src/renderer/StudioDesk.tsx)，CodeMirror 6 负责正文编辑。模型适配封装在 `@zhibi/cloud` 中，依赖 [`@earendil-works/pi-ai` 1.8.0](packages/zhibi-cloud/package.json)。
+执笔基于 **Electron + TypeScript strict + 纯 ESM** 构建，采用三进程四边界隔离与单书专属消息通道。图中**青玉色**代表本地书稿真源、原子写盘与全文索引链路（零云端请求），**暖金色**代表总导演编排、四重出站防火墙与跨厂商双核云端链路。点击可查看[架构原图](docs/readme/architecture.png)。
 
-每次打开一本书，主进程会为写作窗口和当前书的工作进程建立专属消息端口。图中**青色**表示书稿读写与检索，**金色**表示创作请求和模型响应。点击可查看[架构原图](docs/readme/architecture.svg)。
+[![执笔 Zhibi · 四界隔离与双核模型桌面架构](docs/readme/architecture.png)](docs/readme/architecture.png)
 
-[![桌面架构。写作窗口通过单书端口与工作进程通信，创作会话只读书稿，经叙事检查后调用模型。文件仓负责正式保存。](docs/readme/architecture.svg)](docs/readme/architecture.svg)
+### 工作区包划分
 
-1. **开书。** [主进程](apps/desktop/src/main/index.ts)管理书库和受信档案，[Preload](apps/desktop/src/preload/index.ts)向窗口提供固定操作入口。[工作进程](apps/desktop/src/utility/engine-entry.ts)识别并挂载当前书，通过[单书端口](apps/desktop/src/utility/studio-port.ts)分别处理书稿和创作消息。
-2. **查前文。** [索引线程](packages/zhibi-book/src/search-worker.ts)异步更新 SQLite。[检索接口](packages/zhibi-book/src/search-index.ts)返回原句、文件版本和出处，供创作会话核对。
-3. **生成候选。** [创作会话](apps/desktop/src/utility/studio-session.ts)固定目标章、前提和稿版，再[组织材料](apps/desktop/src/utility/studio-materials.ts)。[叙事模块](packages/zhibi-narrative/src/compile.ts)按故事时点、读者进度和人物视角逐轮筛选，包括模型要求补查的原句。[云端适配器](packages/zhibi-cloud/src/index.ts)只发送获准内容，流式返回结果。
-4. **采用并保存。** 创作会话对正式书稿只读。作者采用后，[正文编辑器](apps/desktop/src/renderer/ChapterEditor.tsx)应用变更，[保存队列](apps/desktop/src/renderer/chapter-session.ts)交给[文件仓](packages/zhibi-book/src/save.ts)核对原文件哈希并写盘。[采纳记录](apps/desktop/src/utility/studio-adoption.ts)关联具体稿版和保存结果。只有回执与当前编辑序号相符，界面才显示「已保存」。
+| 工作区包 | 职责边界 | 核心入口 |
+| --- | --- | --- |
+| `@zhibi/desktop` | Electron 主进程、Preload 最小桥、React 19 + CodeMirror 6 渲染工作台、单书 UtilityProcess 引擎 | [`apps/desktop/src/main/index.ts`](apps/desktop/src/main/index.ts) · [`DirectorWorkbench.tsx`](apps/desktop/src/renderer/DirectorWorkbench.tsx) · [`StudioDesk.tsx`](apps/desktop/src/renderer/StudioDesk.tsx) |
+| `@zhibi/book` | `formatVersion: 1` 本地 `Markdown + YAML` 书库、APFS `rename-swap` 原子写盘、书外恢复日志与 Worker 全文检索 | [`save.ts`](packages/zhibi-book/src/save.ts) · [`search-worker.ts`](packages/zhibi-book/src/search-worker.ts) · [`search-index.ts`](packages/zhibi-book/src/search-index.ts) |
+| `@zhibi/narrative` | 确定性 `W / R / POV` 三态叙事投影、`%%` 私有备注剥离、8 源盲读防泄密门禁与 5,500 字预算 `Lorebook` 选择器 | [`compile.ts`](packages/zhibi-narrative/src/compile.ts) · [`visibility.ts`](packages/zhibi-narrative/src/visibility.ts) · [`lorebook.ts`](packages/zhibi-narrative/src/lorebook.ts) |
+| `@zhibi/cloud` | 基于锁定版本 [`@earendil-works/pi-ai@1.8.0`](packages/zhibi-cloud/package.json) 的无状态流式传输层、公网 DNS SSRF 守卫、双模型协议与代理适配 | [`packages/zhibi-cloud/src/index.ts`](packages/zhibi-cloud/src/index.ts) · [`transport.ts`](packages/zhibi-cloud/src/transport.ts) |
+| `@zhibi/engine` | 共享工作区契约与早期核心试验模块 | [`packages/zhibi-engine/src`](packages/zhibi-engine/src) |
 
-模型密钥由主进程通过 `safeStorage` 托管。工作进程经私有通道取得本次档案，明文密钥不会进入写作窗口、环境变量或书目录。详见[模型档案](apps/desktop/src/main/profile-store.ts)和[请求边界](docs/architecture/HARNESS_ARCHITECTURE.md#45-推演材料的出站边界)。
+### 四条核心工程不变量
+
+1. **三进程隔离与单书专属端口。** [主进程](apps/desktop/src/main/index.ts)只负责目录准入与 `safeStorage` 密钥托管，不解析书稿正文；[Preload](apps/desktop/src/preload/index.ts) 只暴露固定能力桥。每次开书，[工作进程入口](apps/desktop/src/utility/engine-entry.ts)挂载独立书实例，通过[单书端口](apps/desktop/src/utility/studio-port.ts)隔离处理书稿读写与创作会话消息。
+2. **总导演编排与双时态封章记忆。** [总导演引擎](apps/desktop/src/utility/webnovel-director.ts)负责拆书基因、活蓝图、4 幕两段式成章与手改顺延调纲；[创作会话](apps/desktop/src/utility/studio-session.ts)管理讨论、试写与审校版本；每次落稿后由[封章记忆官](apps/desktop/src/utility/chapter-seal.ts)折叠动态状态与倒计时账本，并通过 `validFrom` / `validTo` 归档历史设定。
+3. **四重出站防火墙与跨厂商双核路由。** 创作会话对正式书稿严格只读，[材料组织器](apps/desktop/src/utility/studio-materials.ts)经由[叙事编译器](packages/zhibi-narrative/src/compile.ts)逐轮核对故事时点、读者进度、视角可见性与 `%%` 私有暗线，连同模型请求补查的原句也一并受检；随后由[云端适配层](packages/zhibi-cloud/src/index.ts)流式发往主脑或快笔模型。
+4. **作者唯一落稿权与原子持久回执。** 讨论、预览与顺延都不改正式文件；作者在[正文编辑器](apps/desktop/src/renderer/ChapterEditor.tsx)采纳后，由[保存队列](apps/desktop/src/renderer/chapter-session.ts)交[文件仓](packages/zhibi-book/src/save.ts)按原始整文件哈希比对并以原生 `rename-swap` 原子写盘，[采纳记录](apps/desktop/src/utility/studio-adoption.ts)绑定具体稿版与磁盘回执——只有匹配当前编辑序号的耐久回执返回，界面才显示「已保存」。
+
+---
 
 ## 书稿与备份
 
-一本书对应一个文件夹。下面以《没取的相片》为例，实际文件名可以和章题不同。
+一本书就是一个干净的本地文件夹，文件名可自由命名，内部通过文件头章节 ID 保持身份稳定：
 
 ```text
-没取的相片/
-├── outline.yaml                   书名、卷序和伏笔
+退婚现场-我能看见全城倒霉倒计时/
+├── outline.yaml                      书名、卷序、伏笔与章目清单
 ├── manuscript/
 │   └── v_1/
-│       ├── 招牌拆掉以前.md         正文，文件头记录章节 ID 与顺序
-│       └── 夹在字典里的夏天.md
+│       ├── 001-婚戒摔进拆表盘.md       标准 Markdown 正文（frontmatter 记章节 ID 与顺序）
+│       └── 002-三百万的支票.md
 ├── codex/
-│   └── e_xiaoyue.yaml             人物或设定及已确认的事实
-├── styles.yaml                    可选的文风要求和样章引用
-└── .zhibi/cache/index.sqlite       可重建的检索缓存
+│   └── e_chenmo.yaml                 人物/组织/道具设定、Lorebook 触发词与 validFrom/validTo 事实
+├── styles.yaml                       可选的个人文风样章与写作约束
+└── .zhibi/cache/index.sqlite         可随时删除重建的本地检索缓存
 ```
 
-**备份正式作品**时保留 `outline.yaml`、`manuscript/`、`codex/` 和已有的 `styles.yaml`。用 Git 管理书稿时可以忽略 `.zhibi/cache/`。
+- **备份正式作品**：保留 `outline.yaml`、`manuscript/`、`codex/` 和 `styles.yaml` 即可。使用 Git 管理长篇书稿时，直接将 `.zhibi/cache/` 加入 `.gitignore`。
+- **会话态与书外恢复隔离**：总导演活蓝图、动态状态账本、候选草稿与审校历史保存在本机 `userData/studio/`，异常退出时的未落盘恢复稿保存在书外的 `userData/recovery/`，按书目录与书 ID 严格隔离，不会污染书稿目录。详见[文件归属](docs/architecture/HARNESS_ARCHITECTURE.md#21-文件归属)。
 
-**主题、候选和历史版本**保存在应用本机的 `userData/studio/`，待恢复的正文另存在 `userData/recovery/`。它们按书的实际目录和书 ID 隔离。单独复制书文件夹不会迁移这些记录。详见[文件归属](docs/architecture/HARNESS_ARCHITECTURE.md#21-文件归属)。
+---
 
 ## 开发与验证
 
-先按[快速启动](#环境要求与快速启动)构建桌面应用，再在仓库根目录运行以下命令。
+先按[环境要求与快速启动](#环境要求与快速启动)完成桌面端构建，再在仓库根目录运行静态类型检查与契约测试：
 
 ```sh
 pnpm typecheck
 pnpm test
 ```
 
-实窗测试会打开 Electron 并切换焦点。长书性能与原生中文组字有独立的验证条件，见[当前验收记录](docs/CURRENT.md#验收标准)。
+若需在后台静默执行 Electron 实窗验收而不抢占当前桌面焦点与鼠标，可在启动测试脚本时传入 `ZHIBI_SILENT_MODE=hidden`。长书前台性能与 macOS 原生中文输入法组字验收有独立条件，详见验收文档。
 
-- [架构与创作契约 v5.1](docs/architecture/HARNESS_ARCHITECTURE.md) · [从候选到正式稿](docs/architecture/HARNESS_ARCHITECTURE.md#14-从候选到正式稿) · [全题材与专业能力](docs/architecture/HARNESS_ARCHITECTURE.md#全题材与专业能力)
-- [首章实操与本地验证](docs/CURRENT.md#目标-18-提交前试用) · [真实模型试用记录](docs/CURRENT.md#目标-18-实连试用与交互审计) · [待验证事项](docs/CURRENT.md#下一步)
-- [早期引擎试验](packages/zhibi-engine/src) · [归档交互原型](docs/prototypes/zhibi-flagship-studio.html) · [原型与桌面实现的差异](docs/CURRENT.md#原型与接口复核)
+- **架构与产品契约**：[架构宪章 v5.1](docs/architecture/HARNESS_ARCHITECTURE.md) · [从候选到正式稿](docs/architecture/HARNESS_ARCHITECTURE.md#14-从候选到正式稿) · [推演材料的出站边界](docs/architecture/HARNESS_ARCHITECTURE.md#45-推演材料的出站边界) · [全题材与专业能力](docs/architecture/HARNESS_ARCHITECTURE.md#全题材与专业能力)
+- **当前状态与验证记录**：[验收标准](docs/CURRENT.md#验收标准) · [代码导航](docs/CURRENT.md#代码导航) · [独立审计与实连记录](docs/CURRENT.md#目标-18-实连试用与交互审计)
