@@ -95,7 +95,7 @@ pnpm --filter @zhibi/desktop start
 
 ## 技术架构
 
-执笔基于 **Electron + TypeScript strict + 纯 ESM** 构建，采用三进程四边界隔离与单书专属消息通道。图中**青玉色**代表本地书稿真源、原子写盘与全文索引链路（零云端请求），**暖金色**代表总导演编排、四重出站防火墙与跨厂商双核云端链路。点击可查看[架构原图](docs/readme/architecture.png)。
+执笔基于 **Electron ≥ 38 + TypeScript strict + 纯 ESM** 构建，采用三进程四边界隔离与单书专属 `MessagePort` 通道。下图完整展示 5 大运行域、原子写盘状态机、四重确定性出站防火墙、`①`–`⑨` 全链路闭环与跨厂商双核路由：**青玉色**代表本地书稿真源与原子写盘（零云端请求），**暖金色**代表总导演编排与双核流式链路（对正式稿只读），**赤金虚线**代表 `safeStorage` 凭据与书外恢复隔离边界。点击可放大查看[3040px 架构原图](docs/readme/architecture.png)。
 
 [![执笔 Zhibi · 四界隔离与双核模型桌面架构](docs/readme/architecture.png)](docs/readme/architecture.png)
 
