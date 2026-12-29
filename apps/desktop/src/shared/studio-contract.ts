@@ -1,5 +1,58 @@
 import type { BookPoint, BookPovSpec, BookQuoteRef } from "@zhibi/book/client";
 import type { CreativeLens, DiscussionExpertise } from "./creative-lenses.js";
+import type {
+  ChapterBeatPlan,
+  ChapterStateUpdate,
+  DirectorDraftResult,
+  DirectorProgressEvent,
+  DirectorRefineMode,
+  HitNovelDna,
+  StoryDirectorBlueprint,
+  WebNovelChannel,
+} from "./webnovel-director-contract.js";
+
+export type {
+  BlueprintDriftNotice,
+  BlueprintEntityKind,
+  BlueprintEntitySeed,
+  ChapterAuthorNote,
+  ChapterBeatPlan,
+  ChapterStateUpdate,
+  DirectorDraftCheckpoint,
+  DirectorDraftProgress,
+  DirectorDraftResult,
+  DirectorModelRouting,
+  DirectorProgressEvent,
+  DirectorRefineMode,
+  FoldedMutableState,
+  HitNovelDna,
+  MutableStateCategory,
+  SceneBeatItem,
+  SceneBeatPhase,
+  StoryDirectorBlueprint,
+  TitleSynopsisCandidate,
+  VolumeArcStage,
+  WebNovelChannel,
+  WebNovelChannelPreset,
+} from "./webnovel-director-contract.js";
+export {
+  buildUntitledBookFolderName,
+  computeRemainingCountdownHint,
+  countWebNovelWords,
+  detectBlueprintDrift,
+  displayDirectorBookTitle,
+  foldMutableStateLedger,
+  formatChineseChapterNumber,
+  getWebNovelChannelPreset,
+  inheritChapterNumbering,
+  normalizeMutableSlot,
+  parentDirectoryOf,
+  parseCountdownHours,
+  resolveDirectorProfileIds,
+  scrubSampleProperNouns,
+  suggestSubfolderBookDir,
+  WEB_NOVEL_CHANNEL_PRESETS,
+} from "./webnovel-director-contract.js";
 
 export interface ExactSpan {
   readonly from: number;
@@ -33,7 +86,7 @@ export interface AppendTarget {
 export type WritingTarget = OfficialTarget | AppendTarget;
 export type StudioIntent = "discuss" | "draft" | "revise" | "review";
 export type ReviewMode = "blind" | "continuity" | "facts";
-export const polishLabels = { dialogue: "对白精修", senses: "五感扩写", plain: "去套话", style: "个人文风" } as const;
+export const polishLabels = { vivid: "化平为奇", dialogue: "对白精修", senses: "五感扩写", plain: "去套话", style: "个人文风" } as const;
 export type Polish = keyof typeof polishLabels;
 export type RaceVariant = "action" | "subtext";
 export type ReaderPersona = "retention" | "deduction" | "character";
@@ -42,7 +95,8 @@ export type ProseIssueKind =
   | "structural_template"
   | "action_repetition"
   | "explain_over_action"
-  | "tail_moralizing";
+  | "tail_moralizing"
+  | "flat_telling";
 
 export interface ProseIssue {
   readonly id: string;
@@ -50,6 +104,53 @@ export interface ProseIssue {
   readonly message: string;
   readonly suggestion: string;
   readonly span: ExactSpan;
+}
+
+export type HookArchetype =
+  | "suspense_question"
+  | "imminent_crisis"
+  | "cognitive_reversal"
+  | "temptation_secret"
+  | "identity_glimpse";
+
+export type FlatEndingKiller =
+  | "sleep_rest"
+  | "scenic_fade"
+  | "summary_closure"
+  | "low_tension_flat";
+
+export type OpeningSlowIssue =
+  | "worldbuilding_dump"
+  | "wakeup_mirror_trope"
+  | "static_scenery_lead";
+
+export type PacingPhase = "suppress" | "payoff" | "transition";
+
+export type NarrativeCraftMode =
+  | "story_ignite"
+  | "opening_grab"
+  | "chapter_hook"
+  | "plot_reversal"
+  | "proactive_next";
+
+export interface NarrativeRetentionDiagnosis {
+  readonly hook: {
+    readonly tier: "strong" | "moderate" | "flat";
+    readonly score: number;
+    readonly archetype?: HookArchetype;
+    readonly killer?: FlatEndingKiller;
+    readonly label: string;
+    readonly advice: string;
+    readonly tailSpan: ExactSpan | null;
+  };
+  readonly opening: {
+    readonly tier: "gripping" | "steady" | "slow";
+    readonly issue?: OpeningSlowIssue;
+    readonly label: string;
+    readonly advice: string;
+    readonly openingSpan: ExactSpan | null;
+  };
+  readonly pacingPhase: PacingPhase;
 }
 
 export interface BlindGuessAlert {
@@ -280,6 +381,8 @@ export interface StudioTaskInput {
   readonly microPolish?: true;
   readonly deepMode?: true;
   readonly rehearsal?: readonly string[];
+  readonly craftMode?: NarrativeCraftMode;
+  readonly hookArchetype?: HookArchetype;
 }
 
 export interface ChapterSealFactProposal {
@@ -325,6 +428,12 @@ export interface ChapterSealBundle {
   readonly chapterEndState?: string;
   /** 本章发生或揭示的关键时间线节点（含倒推往事与当日钟点，逐条经公开正文原句核验）。 */
   readonly timelineEvents?: readonly ChapterSealTimelineEvent[];
+  /** 本章发生变化的动态数值/可变量状态槽位（倒计时、余额、境界、伤势、位置等，逐条经公开正文原句核验）。 */
+  readonly stateUpdates?: readonly ChapterStateUpdate[];
+  /** 本章正文估算推进的故事内小时数，用于跨章扣减倒计时防止复读过期旧数字。 */
+  readonly elapsedHoursEstimate?: number;
+  readonly endingHookTier?: "strong" | "moderate" | "flat";
+  readonly pacingPhase?: PacingPhase;
 }
 
 export interface StudioTask extends StudioTaskInput {
@@ -456,7 +565,20 @@ export type StudioCommand =
   | { readonly method: "run"; readonly params: { readonly topicId: string; readonly task: StudioTaskInput } }
   | { readonly method: "cancel"; readonly params: { readonly runId: string } }
   | { readonly method: "sealChapter"; readonly params: { readonly chapterId: string; readonly profileId: string } }
-  | { readonly method: "listChapterSeals" };
+  | { readonly method: "listChapterSeals" }
+  | { readonly method: "getBlueprint" }
+  | { readonly method: "saveBlueprint"; readonly params: { readonly blueprint: StoryDirectorBlueprint | null } }
+  | { readonly method: "deconstructHitSample"; readonly params: { readonly sampleText: string; readonly sampleTitle?: string; readonly profileId: string } }
+  | { readonly method: "generateStoryBlueprint"; readonly params: { readonly idea: string; readonly channel: WebNovelChannel; readonly referenceDna?: HitNovelDna; readonly profileId: string } }
+  | { readonly method: "regenerateChapterBeats"; readonly params: { readonly order: number; readonly twistHint?: string; readonly profileId: string } }
+  | { readonly method: "draftChapterByBeats"; readonly params: { readonly chapterId?: string; readonly order: number; readonly beatPlan: ChapterBeatPlan; readonly targetChars: number; readonly profileId: string } }
+  | { readonly method: "refineDirectorDraft"; readonly params: { readonly candidateRef: CandidateRef; readonly order: number; readonly beatPlan: ChapterBeatPlan; readonly mode: DirectorRefineMode; readonly hint?: string; readonly profileId: string } }
+  | { readonly method: "bootstrapBlueprintFromManuscript"; readonly params: { readonly channel: WebNovelChannel; readonly hint?: string; readonly profileId: string } }
+  | { readonly method: "cascadeUpdatePlannedBeats"; readonly params: { readonly fromOrder: number; readonly driftReason?: string; readonly profileId: string } }
+  | { readonly method: "regenerateTitleCandidates"; readonly params: { readonly profileId: string } }
+  | { readonly method: "generateChapterAuthorNote"; readonly params: { readonly chapterId: string; readonly order: number; readonly profileId: string } };
+
+export type StudioEventFrame = StudioRunEvent | DirectorProgressEvent;
 
 export type StudioRequest = StudioCommand & { readonly type: "studio_req"; readonly reqId: string; readonly mountId: string };
 export type StudioResponse =

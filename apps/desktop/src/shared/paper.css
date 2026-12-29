@@ -1,11 +1,11 @@
 /* 两个窗口共用语义色、现代极简文档日夜体系（Notion / Craft / Bear 风格）与六档字号标尺，独立档案窗不读写作窗口的存储。 */
 :root {
   color-scheme: light dark;
-  --bg-void: light-dark(#f7f7f5, #141416);
-  --bg-rail: light-dark(#f7f7f5, #151518);
-  --bg-studio: light-dark(#fafafa, #17171a);
-  --bg-stage: light-dark(#ffffff, #1b1b1e);
-  --bg-elevated: light-dark(#ffffff, #222226);
+  --bg-void: light-dark(#f6f6f4, #111113);
+  --bg-rail: light-dark(#f6f6f4, #141417);
+  --bg-studio: light-dark(#fafafa, #17171b);
+  --bg-stage: light-dark(#ffffff, #1b1b1f);
+  --bg-elevated: light-dark(#ffffff, #222227);
   --surface-subtle: light-dark(#f1f1ef, #202024);
   --bg-hover: light-dark(rgba(0, 0, 0, 0.042), rgba(255, 255, 255, 0.055));
   --line-hair: light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.065));
