@@ -52,13 +52,17 @@ function resolveEntityId(
 }
 
 function repairSealJsonStrings(raw: string): string {
-  const noTrailing = raw.replace(/,(\s*[}\]])/gu, "$1");
   let out = "";
   let inString = false;
   let escaped = false;
-  for (let i = 0; i < noTrailing.length; i += 1) {
-    const ch = noTrailing[i]!;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!;
     if (!inString) {
+      if (ch === ",") {
+        let j = i + 1;
+        while (j < raw.length && /\s/u.test(raw[j]!)) j += 1;
+        if (raw[j] === "}" || raw[j] === "]") continue;
+      }
       out += ch;
       if (ch === "\"") inString = true;
       continue;
@@ -80,8 +84,8 @@ function repairSealJsonStrings(raw: string): string {
     if (ch === "\r") continue;
     if (ch === "\"") {
       let j = i + 1;
-      while (j < noTrailing.length && /\s/u.test(noTrailing[j]!)) j += 1;
-      const next = noTrailing[j];
+      while (j < raw.length && /\s/u.test(raw[j]!)) j += 1;
+      const next = raw[j];
       if (next === undefined || next === ":" || next === "," || next === "}" || next === "]") {
         out += ch;
         inString = false;
@@ -184,7 +188,8 @@ export function parseChapterSealResponse(
   if (Array.isArray(data.sceneBeats)) {
     const lines = items(data.sceneBeats, "场景节拍", 16, (item) => nonempty(item, "场景节拍", 400).trim());
     if (lines.length === 0) throw new StudioError("INVALID_MODEL_OUTPUT", "封章场景节拍不能为空。");
-    sceneBeats = lines.join("\n");
+    const joined = lines.join("\n");
+    sceneBeats = joined.length <= 2_500 ? joined : Array.from(joined).slice(0, 2_400).join("").trimEnd();
   } else {
     sceneBeats = nonempty(data.sceneBeats, "场景节拍", 2_500).trim();
   }

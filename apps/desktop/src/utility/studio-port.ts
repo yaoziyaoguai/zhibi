@@ -127,6 +127,7 @@ export function serveBookAndStudio(endpoint: MessagePortEndpoint, studio: Studio
                 type: "director_event",
                 mountId: studio.repo.mountId,
                 reqId,
+                ...(chapterId === undefined ? {} : { chapterId }),
                 progress,
               } satisfies DirectorProgressEvent);
             }
@@ -143,6 +144,11 @@ export function serveBookAndStudio(endpoint: MessagePortEndpoint, studio: Studio
         const mode: DirectorRefineMode = params.mode;
         const rawHint = params.hint === undefined ? undefined : text(params.hint, "精修补充指令", 2_000).trim();
         const profileId = identifier(params.profileId, "模型档案");
+        const refineChapterId = (() => {
+          const topic = studio.store.current.topics.find((t) => t.title === "总导演成章记录");
+          const cand = topic?.candidates.find((c) => c.ref.id === candidateRef.id && c.ref.version === candidateRef.version);
+          return cand?.target.kind === "chapter" ? cand.target.chapterId : undefined;
+        })();
         result = await studio.refineDirectorDraft({
           candidateRef,
           order,
@@ -156,6 +162,7 @@ export function serveBookAndStudio(endpoint: MessagePortEndpoint, studio: Studio
                 type: "director_event",
                 mountId: studio.repo.mountId,
                 reqId,
+                ...(refineChapterId === undefined ? {} : { chapterId: refineChapterId }),
                 progress,
               } satisfies DirectorProgressEvent);
             }
@@ -256,7 +263,7 @@ export function serveBookAndStudio(endpoint: MessagePortEndpoint, studio: Studio
         return;
       }
       if (frame.method === "applyMaintenance") {
-        if (launching || studio.hasActiveRun || applying !== null) {
+        if (launching || studio.hasActiveRun || studio.hasActiveDirectorOp || applying !== null) {
           endpoint.postMessage({ type: "workspace_err", reqId: frame.reqId, code: "INVALID_MAINTENANCE_REQUEST",
             message: "请先等待当前创作或维护完成，再重新预览。" } satisfies WorkspacePortResponse);
           return;

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createNewBook, mountV1Book, type BookIndex } from "@zhibi/book";
-import type { BoundProfile, CloudEvent, StreamOptions } from "@zhibi/cloud";
+import { stream, type BoundProfile, type CloudEvent, type StreamOptions } from "@zhibi/cloud";
 import type { ApprovedRequest } from "@zhibi/narrative";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -37,7 +37,7 @@ import {
   stitchProsePasses,
   stitchTailReplacement,
 } from "../src/utility/webnovel-director.js";
-import { autoSealAndSyncChapter } from "../src/renderer/director-codex-sync.js";
+import { autoSealAndSyncChapter, seedBlueprintToBookCodex } from "../src/renderer/director-codex-sync.js";
 import { BookShelf, formatCreateRejection } from "../src/renderer/BookShelf.js";
 import { DirectorWorkbench } from "../src/renderer/DirectorWorkbench.js";
 
@@ -985,7 +985,7 @@ describe("爆款网文总导演引擎端到端行为（离线模拟云流）", (
       editSeq: 3,
     });
     expect(ch2Res.status).toBe("saved");
-    const ch2LongPrefix = "次日林氏集团头顶倒计时骤降为48小时，股民堵在门口吵成一团，保安拉起警戒线维持秩序。".repeat(35);
+    const ch2LongPrefix = `次日林氏集团头顶倒计时骤降为48小时，${"股民堵在门口吵成一团，保安拉起警戒线维持秩序。".repeat(35)}`;
     const ch2Original = `${ch2LongPrefix}林晚晴冷笑着坐进豪车，约定三天后在海港拍卖会再决高下。`;
     const ch2HandEdited = `${ch2LongPrefix}陈默当场捏碎那枚旧铜表芯，当众宣布今晚零点直接闯进城南林氏老祠堂开箱验账，一分钟都不多等，围观街坊瞬间炸开了锅，老周吓得连手里的热水壶都掉在地上摔了个粉碎！`;
     const ch2Fresh = writeChapterBody(repo, ch2Res.chapterId, ch2HandEdited, 4);
@@ -1069,6 +1069,22 @@ describe("爆款网文总导演引擎端到端行为（离线模拟云流）", (
               { phase: "合", title: "带血怀表", actionSummary: "箱底露出一块刻着陈默生辰的旧怀表", targetChars: 750 },
             ],
           },
+          ...[4, 5].map((order) => ({
+            order,
+            title: `顺延第${order}章`,
+            phaseLabel: "顺延高潮",
+            arena: `新舞台${order}`,
+            payoffArchetype: `新套路${order}`,
+            corePayoff: `第${order}章承接老祠堂新线索反击`,
+            endingHook: `第${order}章新悬念钩子`,
+            targetChars: 3000,
+            beats: [
+              { phase: "起", title: "入局", actionSummary: "承接上章线索", targetChars: 700 },
+              { phase: "承", title: "施压", actionSummary: "对手加码施压", targetChars: 750 },
+              { phase: "转", title: "亮牌", actionSummary: "当场反制", targetChars: 800 },
+              { phase: "合", title: "钩子", actionSummary: "新变数出现", targetChars: 750 },
+            ],
+          })),
         ],
       }),
     );
@@ -1153,6 +1169,9 @@ describe("爆款网文总导演引擎端到端行为（离线模拟云流）", (
     expect(prompts2[2]!.prompt).toContain("（手改后最新实况）");
     expect(prompts2[2]!.prompt).toContain("把祠堂铜钥匙拍在老周手里");
 
+    const ch1Fresh2 = repo.read({ id: ch1Id });
+    const ch2Fresh2 = repo.read({ id: ch2Res.chapterId });
+    if (ch1Fresh2.kind !== "chapter" || ch2Fresh2.kind !== "chapter") throw new Error("expected chapters");
     const seal1 = parseChapterSealResponse(
       JSON.stringify({
         oneLiner: "林氏集团倒计时72小时。",
@@ -1176,8 +1195,8 @@ describe("爆款网文总导演引擎端到端行为（离线模拟云流）", (
         ],
         voiceprints: [],
       }),
-      ch1Fresh,
-      ch1Fresh.body,
+      ch1Fresh2,
+      ch1Fresh2.body,
       repo.list().entities,
     );
     const seal2 = parseChapterSealResponse(
@@ -1203,28 +1222,30 @@ describe("爆款网文总导演引擎端到端行为（离线模拟云流）", (
         ],
         voiceprints: [],
       }),
-      ch2Fresh,
-      ch2Fresh.body,
+      ch2Fresh2,
+      ch2Fresh2.body,
       repo.list().entities,
     );
     const mockBookClient = {
       read: async (ref: { id: string }) => repo.read(ref),
       saveFact: async (req: Parameters<typeof repo.saveFact>[0]) => repo.saveFact(req),
     };
-    await autoSealAndSyncChapter({
+    const sync1 = await autoSealAndSyncChapter({
       studioClient: { sealChapter: async () => seal1 } as never,
       bookClient: mockBookClient as never,
       listing: repo.list(),
       chapterId: ch1Id,
       profileId: "compatible-1",
     });
-    await autoSealAndSyncChapter({
+    expect(sync1.warnings).toEqual([]);
+    const sync2 = await autoSealAndSyncChapter({
       studioClient: { sealChapter: async () => seal2 } as never,
       bookClient: mockBookClient as never,
       listing: repo.list(),
       chapterId: ch2Res.chapterId,
       profileId: "compatible-1",
     });
+    expect(sync2.warnings).toEqual([]);
     const orgEntry = repo.list().entities.find((e) => e.name === "林氏集团");
     expect(orgEntry).toBeDefined();
     const orgDoc = repo.read({ id: orgEntry!.id });
@@ -1234,6 +1255,337 @@ describe("爆款网文总导演引擎端到端行为（离线模拟云流）", (
       expect(orgDoc.facts.some((f) => f.text.includes("72小时") && f.validTo !== undefined)).toBe(true);
       expect(orgDoc.facts.some((f) => f.text.includes("48小时") && f.validTo === undefined)).toBe(true);
     }
+  });
+
+  it("回归：1->2->1 逆序重封章零冲突、现金与债务不互相吞没、引文失效绝不降级为 author、手改未重封不累计旧耗时", async () => {
+    // 1. 现金与债务及不同物品不互相归档
+    expect(normalizeMutableSlot("现金余额")).toBe("资金资产");
+    expect(normalizeMutableSlot("高利贷债务")).toBe("负债欠款");
+    expect(normalizeMutableSlot("持有铜镜")).not.toBe(normalizeMutableSlot("持有当票"));
+
+    // 2. 手改未重封章不累加旧 elapsedHoursEstimate
+    const folded = foldMutableStateLedger(
+      [
+        { id: "c1", title: "一", order: 1, fileHashHex: "a".repeat(64) },
+        { id: "c2", title: "二", order: 2, fileHashHex: "new-hash", publicBody: "只是普通对话。" },
+      ],
+      new Map([
+        ["c1", {
+          chapterId: "c1", chapterTitle: "一", fileHashHex: "a".repeat(64), generatedAt: 1,
+          oneLiner: "x", sceneBeats: "y", tensionScore: 8, activeCharacters: [], factProposals: [], voiceprints: [],
+          elapsedHoursEstimate: 0,
+          stateUpdates: [{
+            id: "s1", subject: "林家", slot: "破产倒计时", category: "countdown",
+            value: "72小时", isCountdown: true, quote: "72小时", quoteVerified: true,
+          }],
+        }],
+        ["c2", {
+          chapterId: "c2", chapterTitle: "二", fileHashHex: "old-hash", generatedAt: 2,
+          oneLiner: "x", sceneBeats: "y", tensionScore: 8, activeCharacters: [], factProposals: [], voiceprints: [],
+          elapsedHoursEstimate: 24,
+          stateUpdates: [],
+        }],
+      ]),
+    );
+    expect(folded[0]!.hoursElapsedSinceRecord).toBe(0);
+
+    // 3. 1 -> 2 -> 1 逆序重封章，同槽位区间保持 [ch1, ch2) 与 [ch2, ∞)，零重复且引文失效跳过
+    const dir = makeTempDir("zhibi-director-reseal-");
+    const created = createNewBook({ bookDir: path.join(dir, "book"), title: "逆序重封测试" });
+    expect(created.ok).toBe(true);
+    const swapHelperPath = path.resolve(process.cwd(), "dist/native/rename-swap");
+    const repo = mountV1Book(path.join(dir, "book"), {
+      recoveryRoot: path.join(dir, "rec"),
+      ...(fs.existsSync(swapHelperPath) ? { swapHelperPath } : {}),
+    });
+    const volId = repo.list().book.volumes[0]!.id;
+    const c1 = repo.createChapter({ mountId: repo.mountId, volumeId: volId, title: "第一章", saveId: "r1", editSeq: 1 });
+    expect(c1.status).toBe("saved");
+    if (c1.status !== "saved") return;
+    repo.list();
+    const c1Body = "林氏集团还剩72小时就破产。\n%% 隐藏引文";
+    writeChapterBody(repo, c1.chapterId, c1Body, 2);
+    const c2 = repo.createChapter({ mountId: repo.mountId, volumeId: volId, title: "第二章", saveId: "r2", editSeq: 1 });
+    expect(c2.status).toBe("saved");
+    if (c2.status !== "saved") return;
+    repo.list();
+    const c2Body = "林氏集团倒计时缩短到48小时。";
+    writeChapterBody(repo, c2.chapterId, c2Body, 2);
+    const ch1Fresh = repo.read({ id: c1.chapterId });
+    const ch2Fresh = repo.read({ id: c2.chapterId });
+    if (ch1Fresh.kind !== "chapter" || ch2Fresh.kind !== "chapter") throw new Error("expected chapters");
+    const mockBookClient = {
+      read: async (ref: { id: string }) => repo.read(ref),
+      saveFact: async (req: Parameters<typeof repo.saveFact>[0]) => repo.saveFact(req),
+    };
+    const makeSeal = (doc: typeof ch1Fresh, val: string, quote: string) => ({
+      chapterId: doc.id, chapterTitle: doc.title, fileHashHex: doc.fileHashHex, generatedAt: Date.now(),
+      oneLiner: "摘要", sceneBeats: "节拍", tensionScore: 8, activeCharacters: [], factProposals: [], voiceprints: [],
+      stateUpdates: [{
+        id: "st", subject: "林氏集团", slot: "破产倒计时", category: "countdown" as const,
+        value: val, isCountdown: true, quote, quoteVerified: true,
+      }],
+    });
+    await autoSealAndSyncChapter({ studioClient: { sealChapter: async () => makeSeal(ch1Fresh, "72小时", "林氏集团还剩72小时就破产") } as never, bookClient: mockBookClient as never, listing: repo.list(), chapterId: ch1Fresh.id, profileId: "compatible-1" });
+    await autoSealAndSyncChapter({ studioClient: { sealChapter: async () => makeSeal(ch2Fresh, "48小时", "林氏集团倒计时缩短到48小时") } as never, bookClient: mockBookClient as never, listing: repo.list(), chapterId: ch2Fresh.id, profileId: "compatible-1" });
+    const resealRes = await autoSealAndSyncChapter({ studioClient: { sealChapter: async () => makeSeal(ch1Fresh, "72小时整", "林氏集团还剩72小时就破产") } as never, bookClient: mockBookClient as never, listing: repo.list(), chapterId: ch1Fresh.id, profileId: "compatible-1" });
+    expect(resealRes.warnings).toEqual([]);
+    const orgId = repo.list().entities.find((e) => e.name === "林氏集团")!.id;
+    const orgDoc = repo.read({ id: orgId });
+    if (orgDoc.kind !== "entity") throw new Error("expected entity");
+    expect(orgDoc.facts.filter((f) => f.validTo === undefined)).toHaveLength(1);
+    const ch1Fact = orgDoc.facts.find((f) => f.validFrom.chapter === ch1Fresh.id)!;
+    expect(ch1Fact.validTo?.chapter).toBe(ch2Fresh.id);
+    // 引文落入 %% 或被删除时，严禁降级成 source: "author"
+    const privateRes = await autoSealAndSyncChapter({ studioClient: { sealChapter: async () => makeSeal(ch1Fresh, "99小时", "隐藏引文") } as never, bookClient: mockBookClient as never, listing: repo.list(), chapterId: ch1Fresh.id, profileId: "compatible-1" });
+    expect(privateRes.syncedCount).toBe(0);
+    expect(privateRes.warnings.length).toBeGreaterThan(0);
+  });
+
+  it("回归：repairJsonStrings 保留字符串内 ,]、stitchTailReplacement 保护首尾呼应短尾段、sceneBeats 数组超长不锁死 StudioStore", () => {
+    const fixed = repairJsonStrings('{"text":"保留,]原符号",}');
+    expect(JSON.parse(fixed)).toEqual({ text: "保留,]原符号" });
+
+    const prefix = "陈默把那块缺了秒针的旧表放在玻璃柜台上，冷冷盯着门口。" + "雨点敲在铁皮卷帘门上发出急促的闷响。".repeat(35);
+    const echoedTail = "陈默把那块缺了秒针的旧表放在玻璃柜台上，突然发现表盘背面渗出了鲜血。";
+    const stitched = stitchTailReplacement(prefix, echoedTail, `${prefix}\n\n旧平淡结尾。`);
+    expect(stitched.length).toBeGreaterThan(prefix.length);
+    expect(stitched).toContain("雨点敲在铁皮卷帘门上");
+    expect(stitched).toContain("渗出了鲜血");
+
+    const dir = makeTempDir("zhibi-director-seal-len-");
+    const created = createNewBook({ bookDir: path.join(dir, "book"), title: "超长节拍测试" });
+    if (!created.ok) throw new Error("create failed");
+    const swapHelperPath = path.resolve(process.cwd(), "dist/native/rename-swap");
+    const repo = mountV1Book(path.join(dir, "book"), {
+      recoveryRoot: path.join(dir, "rec"),
+      ...(fs.existsSync(swapHelperPath) ? { swapHelperPath } : {}),
+    });
+    const volId = repo.list().book.volumes[0]!.id;
+    const ch = repo.createChapter({ mountId: repo.mountId, volumeId: volId, title: "一", saveId: "sl1", editSeq: 1 });
+    if (ch.status !== "saved") throw new Error("ch failed");
+    repo.list();
+    const chDoc = repo.read({ id: ch.chapterId });
+    if (chDoc.kind !== "chapter") throw new Error("doc failed");
+    const longSeal = parseChapterSealResponse(
+      JSON.stringify({
+        oneLiner: "摘要",
+        sceneBeats: Array.from({ length: 16 }, (_, i) => `幕${i}${"详".repeat(380)}`),
+        tensionScore: 7,
+        activeCharacters: [],
+        factProposals: [],
+        voiceprints: [],
+      }),
+      chDoc,
+      "正文。",
+      [],
+    );
+    expect(longSeal.sceneBeats.length).toBeLessThanOrEqual(2_500);
+    const store1 = new StudioStore(path.join(dir, "studio"), repo.realBookRoot, repo.list().book.id);
+    store1.upsertChapterSeal(longSeal);
+    const store2 = new StudioStore(path.join(dir, "studio"), repo.realBookRoot, repo.list().book.id);
+    expect(store2.listChapterSeals()).toHaveLength(1);
+  });
+
+  it("回归：拆书与Pass1->Pass2全链路剥离 %%、无效 chapterId 拒追加、Pass2 空返保断点、接管旧书重排不重复、重复播种幂等", async () => {
+    const bp = sampleBlueprint();
+    const sparseBp: StoryDirectorBlueprint = {
+      ...bp,
+      plannedChapters: [5, 6, 7, 8, 9, 10].map((order) => ({
+        ...bp.plannedChapters[0]!,
+        order,
+        title: `第${order}章`,
+        status: order <= 7 ? "drafted" : "planned",
+      })),
+    };
+    const reroll8Json = JSON.stringify({
+      order: 8,
+      title: "重排第八章",
+      phaseLabel: "接管续排",
+      corePayoff: "新爽点",
+      endingHook: "新钩子",
+      targetChars: 3000,
+      beats: bp.plannedChapters[0]!.beats.map(({ phase, title, actionSummary, targetChars }) => ({
+        phase, title, actionSummary, targetChars,
+      })),
+    });
+    const { session: sparseSession } = setupSession([reroll8Json]);
+    sparseSession.store.saveBlueprint(sparseBp);
+    capturedPrompts.length = 0;
+    const afterReroll = await sparseSession.regenerateChapterBeats({ order: 8, twistHint: "改写\n%% 私有暗线勿出站", profileId: "compatible-1" });
+    expect(afterReroll.plannedChapters.map((c) => c.order)).toEqual([5, 6, 7, 8, 9, 10]);
+    expect(capturedPrompts[0]!.prompt).not.toContain("私有暗线勿出站");
+
+    // 无效 chapterId 必须抛 TARGET_CHANGED 而非静默追加
+    const { session: badTargetSession } = setupSession([]);
+    await expect(
+      badTargetSession.draftChapterByBeats({
+        chapterId: "c_nonexistent",
+        order: 1,
+        beatPlan: bp.plannedChapters[0]!,
+        targetChars: 2000,
+        profileId: "compatible-1",
+      }),
+    ).rejects.toMatchObject({ code: "TARGET_CHANGED" });
+
+    // Pass 1 含 %% 不泄入 Pass 2；Pass 2 空返抛错且保留断点
+    const pass1WithNote = "%% 内置绝密批注\n" + "林雨棠当众把退婚书甩在陈默脸上，周围街坊纷纷围观指点，冷笑他一辈子只能窝在城中村修表。".repeat(4);
+    const { session: passSession } = setupSession([pass1WithNote, "   "]);
+    capturedPrompts.length = 0;
+    await expect(
+      passSession.draftChapterByBeats({
+        order: 1,
+        beatPlan: { ...bp.plannedChapters[0]!, targetChars: 2000 },
+        targetChars: 2000,
+        profileId: "compatible-1",
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_MODEL_OUTPUT" });
+    expect(capturedPrompts[1]!.prompt).not.toContain("内置绝密批注");
+    expect(Object.keys(passSession.store.current.directorCheckpoints ?? {})).toHaveLength(1);
+
+    // seedBlueprintToBookCodex 重复执行幂等，不产生重复 UUID 事实
+    const dir = makeTempDir("zhibi-director-idempotent-");
+    const created = createNewBook({ bookDir: path.join(dir, "book"), title: "幂等播种" });
+    if (!created.ok) throw new Error("create failed");
+    const swapHelperPath = path.resolve(process.cwd(), "dist/native/rename-swap");
+    const repo = mountV1Book(path.join(dir, "book"), {
+      recoveryRoot: path.join(dir, "rec"),
+      ...(fs.existsSync(swapHelperPath) ? { swapHelperPath } : {}),
+    });
+    const ch = repo.createChapter({ mountId: repo.mountId, volumeId: repo.list().book.volumes[0]!.id, title: "一", saveId: "id1", editSeq: 1 });
+    if (ch.status !== "saved") throw new Error("ch failed");
+    const mockClient = {
+      read: async (ref: { id: string }) => repo.read(ref),
+      saveFact: async (req: Parameters<typeof repo.saveFact>[0]) => repo.saveFact(req),
+      saveStyle: async (req: Parameters<typeof repo.saveStyle>[0]) => repo.saveStyle(req),
+    };
+    const r1 = await seedBlueprintToBookCodex({ client: mockClient as never, listing: repo.list(), chapterId: ch.chapterId, blueprint: bp });
+    const r2 = await seedBlueprintToBookCodex({ client: mockClient as never, listing: repo.list(), chapterId: ch.chapterId, blueprint: bp });
+    expect(r1.seededEntities).toBeGreaterThan(0);
+    expect(r2.seededFacts).toBe(0);
+
+    // 整章采纳私密批注保留校验：仅含 %% 批注的章节成章时自动保全原私密行
+    const noteCh = repo.createChapter({ mountId: repo.mountId, volumeId: repo.list().book.volumes[0]!.id, title: "二", saveId: "note-ch", editSeq: 1 });
+    if (noteCh.status !== "saved") throw new Error("noteCh failed");
+    repo.list();
+    writeChapterBody(repo, noteCh.chapterId, "%% 仅作者可见的伏笔备忘", 2);
+    const { session: noteSession } = setupSession([
+      "开篇陈默推开修表铺铁门，迎面撞见林家保镖拦路。".repeat(6),
+      "陈默冷笑掏出泛黄借条拍在桌上，全场死寂，手机屏幕突然弹出一条匿名血字短信！".repeat(6),
+    ]);
+    const noteListing = noteSession.repo.list();
+    const noteTargetId = noteListing.chapters[0]!.id;
+    writeChapterBody(noteSession.repo, noteTargetId, "%% 仅作者可见的章首秘注", 2);
+    const draftedWithNote = await noteSession.draftChapterByBeats({
+      chapterId: noteTargetId,
+      order: 1,
+      beatPlan: { ...bp.plannedChapters[0]!, targetChars: 1500 },
+      targetChars: 1500,
+      profileId: "compatible-1",
+    });
+    expect(draftedWithNote.candidate.text).toContain("%% 仅作者可见的章首秘注");
+  });
+
+  it("Wave 2 回归：全角缩进 %% 精修保全、旧档重复章序兼容加载、短尾回抄防截断、并发 authorNote 不覆盖 chapterId", async () => {
+    const bp = sampleBlueprint();
+
+    // 1. 全角缩进首行 %% 批注在 refineDirectorDraft 后完整保留（含缩进）
+    const { session: refineSession } = setupSession([
+      "开篇陈默推开修表铺铁门，迎面撞见林家保镖拦路。".repeat(6),
+      "陈默冷笑掏出泛黄借条拍在桌上，全场死寂。".repeat(6) + "\n\n屏幕啪地断电黑屏。角落里那个年轻人的座位已经空了。",
+      "林雨棠脸色煞白地后退半步，角落里的老人忽然放下茶杯，低声说出陈默早已遗忘的暗号！".repeat(6),
+    ]);
+    const refineListing = refineSession.repo.list();
+    const refineChId = refineListing.chapters[0]!.id;
+    writeChapterBody(refineSession.repo, refineChId, "\u3000\u3000%% 全角缩进私密伏笔", 2);
+    const drafted = await refineSession.draftChapterByBeats({
+      chapterId: refineChId,
+      order: 1,
+      beatPlan: { ...bp.plannedChapters[0]!, targetChars: 1500 },
+      targetChars: 1500,
+      profileId: "compatible-1",
+    });
+    expect(drafted.candidate.text).toContain("\u3000\u3000%% 全角缩进私密伏笔");
+    const refined = await refineSession.refineDirectorDraft({
+      candidateRef: drafted.candidate.ref,
+      order: 1,
+      beatPlan: { ...bp.plannedChapters[0]!, targetChars: 1500 },
+      mode: "sharpen_hook",
+      profileId: "compatible-1",
+    });
+    expect(refined.candidate.text).toContain("\u3000\u3000%% 全角缩进私密伏笔");
+
+    // 2. stitchTailReplacement 短锚点误命中前半段时不得截断长前文
+    const sharedAnchor = "林雨棠站在门口冷笑了一声，目光扫过破旧的修表台";
+    const longPrefix = `${sharedAnchor}，周围街坊纷纷低头避让。` + "陈默低头拆解机芯，铜齿轮在台灯下咔哒作响，没有急着开口反驳。".repeat(20);
+    const fullOriginal = `${longPrefix}\n\n结尾原来是平淡收场。`;
+    const shortEchoTail = `${sharedAnchor}，转身摔门而去。`;
+    const stitched = stitchTailReplacement(longPrefix, shortEchoTail, fullOriginal);
+    expect(stitched.length).toBeGreaterThan(longPrefix.length);
+    expect(stitched).toContain("铜齿轮在台灯下咔哒作响");
+
+    // 3. 旧 workspace.json 含重复 plannedChapters 章序时可安全加载，而 saveBlueprint 仍严格拒绝重复章序
+    const legacyDir = makeTempDir("zhibi-legacy-dup-");
+    const legacyBook = path.join(legacyDir, "book");
+    const legacyCreated = createNewBook({ bookDir: legacyBook, title: "旧档兼容" });
+    if (!legacyCreated.ok) throw new Error("create failed");
+    const legacyStore = new StudioStore(path.join(legacyDir, "studio"), fs.realpathSync(legacyBook), "legacy-book");
+    const dupBp: StoryDirectorBlueprint = {
+      ...bp,
+      plannedChapters: [bp.plannedChapters[0]!, { ...bp.plannedChapters[0]!, title: "重复第一章" }],
+    };
+    expect(() => legacyStore.saveBlueprint(dupBp)).toThrow(/重复章序/u);
+    const storeFile = (legacyStore as unknown as { file: string }).file;
+    fs.mkdirSync(path.dirname(storeFile), { recursive: true });
+    fs.writeFileSync(storeFile, JSON.stringify({ version: 1, topics: [], attempts: [], created: [], blueprint: dupBp }));
+    const reloadedStore = new StudioStore(path.join(legacyDir, "studio"), fs.realpathSync(legacyBook), "legacy-book");
+    expect(reloadedStore.getBlueprint()?.plannedChapters.map((c) => c.order)).toEqual([1]);
+
+    // 4. generateChapterAuthorNote 晚到落盘时不得覆盖期间新绑定的 chapterId 与 status
+    const { repo: noteRepo, session: raceSession, chId: noteChId } = setupSession([]);
+    writeChapterBody(noteRepo, noteChId, "陈默把泛黄借条拍在桌上，林雨棠脸色一白。".repeat(8), 2);
+    raceSession.store.saveBlueprint({
+      ...bp,
+      plannedChapters: bp.plannedChapters.map((c) =>
+        c.order === 1 ? { ...c, chapterId: undefined, status: "planned" as const } : c,
+      ),
+    });
+    let resolveNoteStream!: () => void;
+    const noteStarted = new Promise<void>((resolve) => {
+      resolveNoteStream = resolve;
+    });
+    vi.mocked(stream).mockImplementationOnce(async function* (
+      _request: ApprovedRequest,
+      _profile: BoundProfile,
+      _signal?: AbortSignal,
+      options?: StreamOptions,
+    ): AsyncGenerator<CloudEvent> {
+      options?.beforeSend?.();
+      resolveNoteStream();
+      await new Promise((r) => setTimeout(r, 40));
+      const text = JSON.stringify({ hookAsk: "下章反转拉满，求追读！", miniTheater: "陈默：表修好了，账该算了。" });
+      yield { type: "delta", text };
+      yield {
+        type: "round",
+        reason: "stop",
+        calls: [],
+        usage: { inputTokens: 100, outputTokens: text.length, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 100 + text.length },
+      };
+    });
+    const notePromise = raceSession.generateChapterAuthorNote({ chapterId: noteChId, order: 1, profileId: "compatible-1" });
+    await noteStarted;
+    const midBp = raceSession.store.getBlueprint()!;
+    raceSession.store.saveBlueprint({
+      ...midBp,
+      plannedChapters: midBp.plannedChapters.map((c) =>
+        c.order === 1 ? { ...c, chapterId: noteChId, status: "drafted" as const } : c,
+      ),
+    });
+    await notePromise;
+    const finalPlan1 = raceSession.store.getBlueprint()!.plannedChapters.find((c) => c.order === 1)!;
+    expect(finalPlan1.chapterId).toBe(noteChId);
+    expect(finalPlan1.status).toBe("drafted");
+    expect(finalPlan1.authorNote?.hookAsk).toContain("求追读");
   });
 });
 

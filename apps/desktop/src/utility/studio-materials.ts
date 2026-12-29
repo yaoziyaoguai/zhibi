@@ -855,19 +855,32 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
   const revisedPremises = input.changedLine || withdrawn.length > 0 || [...removed].some((key) => key.startsWith("author:"));
   const expanded = Boolean(task.continuation || task.reviewMode === "continuity");
   // append 且 worldAsOf 指向早于物理上一章的闪回章节时，改用该 worldAsOf 对应章节并截断到其锚点取材，避免拉取物理上一章撞 outside-world-range。
+  // 同时单独维护 sealCutoffIndex，避免覆盖 collectPriorStateEvidence / stateTailStart 所需的物理 targetIndex。
   let tailChapter: BookChapterDocument | null = previous;
   let tailCutoff: number | undefined;
-  let flashbackTargetIndex: number | undefined;
-  if (target?.kind === "append" && previous !== null && task.scene?.worldAsOf) {
-    const worldPoint = resolvePoint(rawBook, task.scene.worldAsOf);
+  let sealCutoffIndex: number | undefined;
+  const activeWorldAsOf =
+    target?.kind === "append" ? task.scene?.worldAsOf ?? null :
+    target?.kind === "chapter" ? official?.worldAsOf ?? null :
+    null;
+  if (previous !== null && activeWorldAsOf !== null) {
+    const worldPoint = resolvePoint(rawBook, activeWorldAsOf);
     if (worldPoint !== null && worldPoint.chapterId !== null) {
       const prevIndex = rawBook.chapters.findIndex((chapter) => chapter.id === previous.id);
       const worldIndex = rawBook.chapters.findIndex((chapter) => chapter.id === worldPoint.chapterId);
       const worldChapter = chapterById.get(worldPoint.chapterId);
-      if (worldChapter && !worldChapter.hasOrderConflict && worldIndex >= 0 && worldIndex < prevIndex) {
-        tailChapter = worldChapter;
-        tailCutoff = worldPoint.offsetU16;
-        flashbackTargetIndex = worldIndex + 1;
+      if (
+        worldChapter &&
+        !worldChapter.hasOrderConflict &&
+        worldIndex >= 0 &&
+        (worldIndex < prevIndex || (worldIndex === prevIndex && worldPoint.offsetU16 < worldChapter.body.length))
+      ) {
+        if (target?.kind === "append") {
+          tailChapter = worldChapter;
+          tailCutoff = worldPoint.offsetU16;
+        }
+        // 时点落在闪回章开头或中途时，不得引入该章末尾的完整封章摘要，避免章末剧透。
+        sealCutoffIndex = worldPoint.offsetU16 >= worldChapter.body.length ? worldIndex + 1 : worldIndex;
       }
     }
   }
@@ -910,7 +923,8 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
     }
     if (previous !== null) {
       const anchorChapter = tailChapter ?? previous;
-      const targetIndex = flashbackTargetIndex ?? rawBook.chapters.findIndex((chapter) => chapter.id === previous.id) + 1;
+      const targetIndex = rawBook.chapters.findIndex((chapter) => chapter.id === previous.id) + 1;
+      const maxSealIndex = Math.min(targetIndex, sealCutoffIndex ?? targetIndex);
       const currentBody = targetCandidate?.text ?? official?.body ?? "";
       const end = target?.kind === "chapter" && !targetCandidate ? target.cursor ?? target.span?.to : undefined;
       const anchorContextBody = tailCutoff === undefined ? anchorChapter.body : anchorChapter.body.slice(0, tailCutoff);
@@ -928,7 +942,7 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
       // 优先从新鲜且版本匹配的先前封章记忆注入滚动摘要、时间线账本、声纹与已核验状态；无封章时无缝降级至本地确定性时间线与正则兜底。
       const sealByChapterId = new Map((input.chapterSeals ?? []).map((seal) => [seal.chapterId, seal]));
       const eligibleSealed: { readonly chapter: BookChapterDocument; readonly seal: ChapterSealBundle }[] = [];
-      for (let i = 0; i < targetIndex; i += 1) {
+      for (let i = 0; i < maxSealIndex; i += 1) {
         const chapter = rawBook.chapters[i]!;
         if (chapter.hasOrderConflict) continue;
         const seal = sealByChapterId.get(chapter.id);

@@ -175,6 +175,24 @@ export function resolveImpactContext(state: {
   return { initialEntityId, initialQuote };
 }
 
+export function retainsAllPrivateNoteLines(before: string, after: string): boolean {
+  const required = privateNoteRanges(before)
+    .map(({ fromU16, toU16 }) => before.slice(fromU16, toU16).replace(/(?:\r\n|[\r\n\u2028\u2029])$/u, ""))
+    .filter((line) => line.length > 0);
+  if (required.length === 0) return true;
+  const remaining = new Map<string, number>();
+  for (const { fromU16, toU16 } of privateNoteRanges(after)) {
+    const line = after.slice(fromU16, toU16).replace(/(?:\r\n|[\r\n\u2028\u2029])$/u, "");
+    if (line.length > 0) remaining.set(line, (remaining.get(line) ?? 0) + 1);
+  }
+  for (const line of required) {
+    const count = remaining.get(line) ?? 0;
+    if (count <= 0) return false;
+    remaining.set(line, count - 1);
+  }
+  return true;
+}
+
 export function preservesPrivateNoteLines(before: string, range: { readonly from: number; readonly to: number }, replacement: string): boolean {
   const notes = privateNoteRanges(before);
   if (!notes.length) return true;
@@ -1348,6 +1366,9 @@ export function App() {
         const unchanged = target.fileHashHex === disk.fileHashHex;
         if (candidateVersion.replacement === null) {
           if (!unchanged) throw new Error("整章基线已有新编辑。请比较当前正文和候选后再写。");
+          if (!retainsAllPrivateNoteLines(disk.body, candidateVersion.text)) {
+            throw new Error("原章包含私密批注，整章采用须保留原有私密批注行，或改用选区/分段对比采用。");
+          }
         } else {
           insert = candidateVersion.replacement;
           if (target.span !== null) {
@@ -1493,16 +1514,15 @@ export function App() {
     blueprintOverride?: StoryDirectorBlueprint | null,
   ) {
     const binding = bindingRef.current;
-    const activeBlueprint = blueprintOverride !== undefined ? blueprintOverride : directorBlueprint;
+    const activeBlueprint = blueprintOverride !== undefined ? blueprintOverride : directorBlueprintRef.current;
     const { writerProfileId } = resolveDirectorProfileIds(
       shellState.profilesCorrupt ? [] : shellState.profiles,
       activeBlueprint?.modelRouting,
     );
     if (binding === null || writerProfileId === null) return;
     const matchedIdx = listingSnapshot.chapters.findIndex((item) => item.id === chapterId);
-    const chapterOrder =
-      listingSnapshot.chapters[matchedIdx]?.order ??
-      (matchedIdx >= 0 ? matchedIdx + 1 : undefined);
+    const matchedPlanOrder = activeBlueprint?.plannedChapters.find((plan) => plan.chapterId === chapterId)?.order;
+    const chapterOrder = matchedPlanOrder ?? (matchedIdx >= 0 ? matchedIdx + 1 : undefined);
     const baselineAdoptedBody = lastAdoptedDirectorBodyRef.current.get(chapterId);
     setDirectorMemoryStatus({ state: "syncing", chapterId });
     void autoSealAndSyncChapter({
@@ -1520,8 +1540,16 @@ export function App() {
         state: "synced",
         chapterId,
         syncedCount: result.syncedCount,
-        oneLiner: result.seal.oneLiner,
+        oneLiner:
+          result.warnings.length > 0
+            ? `${result.seal.oneLiner}（注意：${result.warnings[0]}）`
+            : result.seal.oneLiner,
       });
+      if (result.warnings.length > 0) {
+        setMaintenanceNotice({
+          error: `后台记忆同步有 ${result.warnings.length} 条提示：${result.warnings[0]}`,
+        });
+      }
       if (result.driftNotice !== null && activeBlueprint !== null) {
         const latestBp = (await binding.studio.getBlueprint().catch(() => null)) ?? activeBlueprint;
         if (bindingRef.current === binding && latestBp !== null) {
@@ -1532,7 +1560,9 @@ export function App() {
           };
           const persisted = await binding.studio.saveBlueprint(bpWithDrift).catch(() => bpWithDrift);
           if (bindingRef.current === binding) {
-            setDirectorBlueprint(persisted ?? bpWithDrift);
+            const resolvedBp = persisted ?? bpWithDrift;
+            directorBlueprintRef.current = resolvedBp;
+            setDirectorBlueprint(resolvedBp);
           }
         }
       }
@@ -1586,23 +1616,41 @@ export function App() {
       void seedTakeoverCodexInBackground(binding, listing, nextBp);
     }
 
-    // 2. 若当前打开的是刚物化但尚未写正文的空章，且重排/顺延更新了该章标题，则自动同步空章章题（绝不触碰已有正文）
+    // 2. 若当前打开的是刚物化但尚未写正文的空章，且计划标题确实发生变更，则安全同步空章章题（绝不触碰已有正文或 %% 批注，回读时严核 editSeq）
     const cur = chapterRef.current;
-    if (cur !== null && cur.confirmedBody.trim().length === 0 && !cur.needsProtection) {
+    if (
+      cur !== null &&
+      cur.confirmedBody.length === 0 &&
+      !cur.needsProtection &&
+      !cur.view.unsaved &&
+      !cur.view.composing
+    ) {
       const matched = nextBp.plannedChapters.find((plan) => plan.chapterId === cur.document.id);
-      if (matched !== undefined && matched.title.trim().length > 0) {
+      const prevMatched = prevBp?.plannedChapters.find((plan) => plan.chapterId === cur.document.id);
+      const titleChanged = prevMatched === undefined || prevMatched.title !== matched?.title;
+      if (titleChanged && matched !== undefined && matched.title.trim().length > 0) {
         const otherTitles = listing.chapters.filter((c) => c.id !== cur.document.id).map((c) => c.title);
         const desiredTitle = inheritChapterNumbering(otherTitles, matched.order, matched.title);
         if (desiredTitle.length > 0 && desiredTitle !== cur.document.title) {
           cur.confirm({ ...cur.initialText, title: desiredTitle, rawBody: cur.confirmedBody });
+          const expectedSeq = cur.view.editSeq;
           void cur.flush().then(async (ok) => {
             if (!ok || bindingRef.current !== binding || chapterRef.current !== cur) return;
+            if (cur.view.editSeq !== expectedSeq || cur.confirmedBody.length !== 0 || cur.view.unsaved || cur.view.composing || cur.needsProtection) {
+              return;
+            }
             const fresh = await binding.client.read({ id: cur.document.id }).catch(() => null);
             if (
               bindingRef.current === binding &&
               chapterRef.current === cur &&
+              cur.view.editSeq === expectedSeq &&
+              cur.confirmedBody.length === 0 &&
+              !cur.view.unsaved &&
+              !cur.view.composing &&
+              !cur.needsProtection &&
               fresh?.kind === "chapter" &&
-              fresh.body.trim().length === 0
+              fresh.body.length === 0 &&
+              fresh.fileHashHex === cur.view.sha
             ) {
               showDocument(fresh, `id:${fresh.id}`, binding.client);
             }
@@ -1731,8 +1779,11 @@ export function App() {
     const binding = bindingRef.current;
     if (binding === null || listing === null) return;
     const existingById = plan.chapterId ? listing.chapters.find((ch) => ch.id === plan.chapterId) : undefined;
-    const existingByOrder = listing.chapters.find((ch) => ch.order === plan.order);
-    const existing = existingById ?? existingByOrder;
+    const narrativeCandidate = !plan.chapterId ? listing.chapters[plan.order - 1] : undefined;
+    const alreadyClaimed =
+      narrativeCandidate !== undefined &&
+      (directorBlueprintRef.current?.plannedChapters.some((p) => p.chapterId === narrativeCandidate.id) ?? false);
+    const existing = existingById ?? (!alreadyClaimed ? narrativeCandidate : undefined);
     if (existing !== undefined) {
       setDirectorOverviewOpen(false);
       handleReadById(existing.id);
@@ -1796,7 +1847,7 @@ export function App() {
     if (bindingRef.current !== binding) return;
     lastAdoptedDirectorBodyRef.current.set(adoptedChapterId, result.candidate.text);
 
-    let nextBlueprint = directorBlueprint;
+    let nextBlueprint = directorBlueprintRef.current;
     if (nextBlueprint !== null) {
       const updated: StoryDirectorBlueprint = {
         ...nextBlueprint,
@@ -1808,7 +1859,10 @@ export function App() {
         updatedAt: Date.now(),
       };
       nextBlueprint = (await binding.studio.saveBlueprint(updated).catch(() => updated)) ?? updated;
-      if (bindingRef.current === binding) setDirectorBlueprint(nextBlueprint);
+      if (bindingRef.current === binding) {
+        directorBlueprintRef.current = nextBlueprint;
+        setDirectorBlueprint(nextBlueprint);
+      }
     }
 
     const refreshedListing = await binding.client.list().catch(() => listing);

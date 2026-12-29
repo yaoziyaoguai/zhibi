@@ -79,17 +79,35 @@ export function resolveEndpoint(profile: BoundProfile): ProviderEndpoint | null 
 
 const DIRECT_AGENT = new Agent({ keepAlive: false });
 const SSE_CONTENT_TYPE = "text/event-stream";
+const MAC_PROXY_HIT_TTL_MS = 30_000;
+const MAC_PROXY_MISS_TTL_MS = 5_000;
 let openAiAgent: Agent | undefined;
-let cachedMacLoopbackProxy: string | null | undefined;
+let openAiAgentProxyUrl: string | undefined;
+let cachedMacLoopbackProxy: { readonly value: string | undefined; readonly expiresAt: number } | undefined;
+
+/** 仅用于测试重置 macOS 回环代理探测缓存。 */
+export function resetMacLoopbackProxyCacheForTest(): void {
+  cachedMacLoopbackProxy = undefined;
+  openAiAgent = undefined;
+  openAiAgentProxyUrl = undefined;
+}
 
 /** macOS 下未显式传入 ZHIBI_OPENAI_PROXY 时，仅自动读取系统代理中的本机回环地址（127.0.0.1 / localhost / ::1），严禁转发至外部代理。 */
 function detectMacSystemLoopbackProxy(): string | undefined {
-  if (cachedMacLoopbackProxy !== undefined) return cachedMacLoopbackProxy ?? undefined;
-  cachedMacLoopbackProxy = null;
-  if (process.platform !== "darwin" || process.env.VITEST) return undefined;
+  const now = Date.now();
+  if (cachedMacLoopbackProxy !== undefined && now < cachedMacLoopbackProxy.expiresAt) {
+    return cachedMacLoopbackProxy.value;
+  }
+  if (process.platform !== "darwin" || process.env.VITEST) {
+    cachedMacLoopbackProxy = { value: undefined, expiresAt: now + MAC_PROXY_HIT_TTL_MS };
+    return undefined;
+  }
   try {
     const out = execFileSync("/usr/sbin/scutil", ["--proxy"], { encoding: "utf8", timeout: 800 });
-    if (!/HTTPSEnable\s*:\s*1/u.test(out)) return undefined;
+    if (!/HTTPSEnable\s*:\s*1/u.test(out)) {
+      cachedMacLoopbackProxy = { value: undefined, expiresAt: now + MAC_PROXY_MISS_TTL_MS };
+      return undefined;
+    }
     const host = /HTTPSProxy\s*:\s*(\S+)/u.exec(out)?.[1]?.trim().toLowerCase();
     const portStr = /HTTPSPort\s*:\s*(\d+)/u.exec(out)?.[1];
     const port = portStr ? Number(portStr) : NaN;
@@ -101,27 +119,42 @@ function detectMacSystemLoopbackProxy(): string | undefined {
       port <= 65535
     ) {
       const normalizedHost = host === "::1" ? "[::1]" : host;
-      cachedMacLoopbackProxy = `http://${normalizedHost}:${port}`;
-      return cachedMacLoopbackProxy;
+      const proxyUrl = `http://${normalizedHost}:${port}`;
+      cachedMacLoopbackProxy = { value: proxyUrl, expiresAt: now + MAC_PROXY_HIT_TTL_MS };
+      return proxyUrl;
     }
+    cachedMacLoopbackProxy = { value: undefined, expiresAt: now + MAC_PROXY_MISS_TTL_MS };
   } catch {
-    // 忽略无系统代理或权限受限环境，回退直连
+    // 短暂负缓存，避免系统代理稍后开启或单次 scutil 超时后永久锁死直连
+    cachedMacLoopbackProxy = { value: undefined, expiresAt: now + MAC_PROXY_MISS_TTL_MS };
   }
   return undefined;
 }
 
-function agentFor(url: URL): Agent {
-  if (url.origin !== "https://api.openai.com") return DIRECT_AGENT;
-  const proxy = process.env.ZHIBI_OPENAI_PROXY ?? detectMacSystemLoopbackProxy();
-  if (proxy === undefined) return DIRECT_AGENT;
+function supportsHttpsProxyEnv(): boolean {
   const [major, minor] = process.versions.node.split(".");
   const version = Number(major);
   const minorVersion = Number(minor);
-  if (!(version === 22 && minorVersion >= 21 || version === 24 && minorVersion >= 5 || version > 24)) {
-    throw new Error("Node runtime does not support the configured HTTPS proxy");
+  return (version === 22 && minorVersion >= 21) || (version === 24 && minorVersion >= 5) || version > 24;
+}
+
+function agentFor(url: URL): Agent {
+  if (url.origin !== "https://api.openai.com") return DIRECT_AGENT;
+  const explicitProxy = process.env.ZHIBI_OPENAI_PROXY;
+  const proxy = explicitProxy ?? detectMacSystemLoopbackProxy();
+  if (proxy === undefined) return DIRECT_AGENT;
+  if (!supportsHttpsProxyEnv()) {
+    if (explicitProxy !== undefined) {
+      throw new Error("Node runtime does not support the configured HTTPS proxy");
+    }
+    return DIRECT_AGENT;
   }
-  const options = { keepAlive: false, proxyEnv: { HTTPS_PROXY: proxy, NO_PROXY: process.env.ZHIBI_OPENAI_NO_PROXY } };
-  return (openAiAgent ??= new Agent(options));
+  if (openAiAgent === undefined || openAiAgentProxyUrl !== proxy) {
+    const options = { keepAlive: false, proxyEnv: { HTTPS_PROXY: proxy, NO_PROXY: process.env.ZHIBI_OPENAI_NO_PROXY } };
+    openAiAgent = new Agent(options);
+    openAiAgentProxyUrl = proxy;
+  }
+  return openAiAgent;
 }
 
 function isEventStream(contentType: string | null | undefined): boolean {

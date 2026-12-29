@@ -296,9 +296,15 @@ export function BookRail({
             const canReorder = volChapters.length > 1;
             const isTargetPlanVolume = volIndex === listing.book.volumes.length - 1;
             const unmaterializedPlans = isTargetPlanVolume
-              ? (plannedChapters ?? []).filter(
-                  (plan) => !plan.chapterId && !listing.chapters.some((ch) => ch.order === plan.order),
-                )
+              ? (plannedChapters ?? []).filter((plan) => {
+                  if (plan.chapterId) return false;
+                  const narrativeMatch = listing.chapters[plan.order - 1];
+                  if (narrativeMatch !== undefined) {
+                    const alreadyClaimed = (plannedChapters ?? []).some((p) => p.chapterId === narrativeMatch.id);
+                    if (!alreadyClaimed) return false;
+                  }
+                  return true;
+                })
               : [];
             return (
               <div

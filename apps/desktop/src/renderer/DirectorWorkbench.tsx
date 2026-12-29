@@ -101,11 +101,9 @@ function findMatchingPlan(
   if (blueprint === null || activeChapter === null) return null;
   const byId = blueprint.plannedChapters.find((plan) => plan.chapterId === activeChapter.id);
   if (byId !== undefined) return byId;
-  const byOrder = blueprint.plannedChapters.find((plan) => plan.order === activeChapter.order);
-  if (byOrder !== undefined) return byOrder;
   const index = listing.chapters.findIndex((ch) => ch.id === activeChapter.id);
   if (index >= 0) {
-    return blueprint.plannedChapters.find((plan) => plan.order === index + 1) ?? null;
+    return blueprint.plannedChapters.find((plan) => !plan.chapterId && plan.order === index + 1) ?? null;
   }
   return null;
 }
@@ -183,6 +181,13 @@ export function DirectorWorkbench({
   const [cascading, setCascading] = useState(false);
   const [drafting, setDrafting] = useState(false);
   const [refiningMode, setRefiningMode] = useState<DirectorRefineMode | null>(null);
+  const activeChapterIdRef = useRef<string | null>(activeChapter?.id ?? null);
+  activeChapterIdRef.current = activeChapter?.id ?? null;
+  const draftOpTokenRef = useRef(0);
+  const draftingRef = useRef(false);
+  const refiningRef = useRef(false);
+  draftingRef.current = drafting;
+  refiningRef.current = refiningMode !== null;
   const [adopting, setAdopting] = useState(false);
   const [advancing, setAdvancing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -236,13 +241,17 @@ export function DirectorWorkbench({
     [blueprint, activeChapter, listing],
   );
 
-  // 切换章节时重置本章草稿流式预览、作者有话说抽屉与展开态
+  // 切换章节时重置本章草稿流式预览、作者有话说抽屉与展开态，并作废旧章节在途请求令牌
   useEffect(() => {
+    draftOpTokenRef.current += 1;
     setDraftResult(null);
     setDraftProgress(null);
+    setDrafting(false);
+    setRefiningMode(null);
     setBeatsExpanded(false);
     setAuthorNoteOpen(false);
     setAuthorNoteDraft(null);
+    setGeneratingAuthorNote(false);
     setCopyFeedback(null);
     setError(null);
   }, [activeChapter?.id]);
@@ -279,11 +288,13 @@ export function DirectorWorkbench({
     }
   }, [matchedPlan]);
 
-  // 监听总导演实时成章事件流
+  // 监听总导演实时成章事件流（按当前章节 ID 隔离，防切章串流）
   useEffect(() => {
     if (!studioClient.onDirectorEvent) return;
     return studioClient.onDirectorEvent((event) => {
       if (!aliveRef.current) return;
+      if (!draftingRef.current && !refiningRef.current) return;
+      if (event.chapterId !== undefined && event.chapterId !== activeChapterIdRef.current) return;
       setDraftProgress(event.progress);
     });
   }, [studioClient]);
@@ -576,7 +587,9 @@ export function DirectorWorkbench({
 
   async function handleDraftChapter() {
     const profileId = ensureProfile("writer");
-    if (profileId === null || matchedPlan === null || activeChapter === null || drafting) return;
+    if (profileId === null || matchedPlan === null || activeChapter === null || drafting || refiningMode !== null) return;
+    const startedChapterId = activeChapter.id;
+    const token = ++draftOpTokenRef.current;
     setError(null);
     setDraftResult(null);
     setDrafting(true);
@@ -593,23 +606,25 @@ export function DirectorWorkbench({
     };
     try {
       const result = await studioClient.draftChapterByBeats({
-        chapterId: activeChapter.id,
+        chapterId: startedChapterId,
         order: currentBeatPlan.order,
         beatPlan: currentBeatPlan,
         targetChars,
         profileId,
       });
-      if (!aliveRef.current) return;
+      if (!aliveRef.current || activeChapterIdRef.current !== startedChapterId || draftOpTokenRef.current !== token) return;
       setDraftResult(result);
-      setLastRetentionByChapter((prev) => ({ ...prev, [activeChapter.id]: result.retention }));
+      setLastRetentionByChapter((prev) => ({ ...prev, [startedChapterId]: result.retention }));
       setDraftProgress(null);
     } catch (cause) {
-      if (aliveRef.current) {
+      if (aliveRef.current && activeChapterIdRef.current === startedChapterId && draftOpTokenRef.current === token) {
         setError(errorMessage(cause));
         setDraftProgress(null);
       }
     } finally {
-      if (aliveRef.current) setDrafting(false);
+      if (aliveRef.current && activeChapterIdRef.current === startedChapterId && draftOpTokenRef.current === token) {
+        setDrafting(false);
+      }
     }
   }
 
@@ -625,6 +640,8 @@ export function DirectorWorkbench({
     ) {
       return;
     }
+    const startedChapterId = activeChapter.id;
+    const token = ++draftOpTokenRef.current;
     setError(null);
     setRefiningMode(refineMode);
     setDraftProgress({
@@ -649,32 +666,36 @@ export function DirectorWorkbench({
         mode: refineMode,
         profileId,
       });
-      if (!aliveRef.current) return;
+      if (!aliveRef.current || activeChapterIdRef.current !== startedChapterId || draftOpTokenRef.current !== token) return;
       setDraftResult(refined);
-      setLastRetentionByChapter((prev) => ({ ...prev, [activeChapter.id]: refined.retention }));
+      setLastRetentionByChapter((prev) => ({ ...prev, [startedChapterId]: refined.retention }));
       setDraftProgress(null);
     } catch (cause) {
-      if (aliveRef.current) {
+      if (aliveRef.current && activeChapterIdRef.current === startedChapterId && draftOpTokenRef.current === token) {
         setError(errorMessage(cause));
         setDraftProgress(null);
       }
     } finally {
-      if (aliveRef.current) setRefiningMode(null);
+      if (aliveRef.current && activeChapterIdRef.current === startedChapterId && draftOpTokenRef.current === token) {
+        setRefiningMode(null);
+      }
     }
   }
 
   async function handleGenerateAuthorNote() {
     const profileId = ensureProfile("writer");
     if (profileId === null || activeChapter === null || generatingAuthorNote) return;
+    const startedChapterId = activeChapter.id;
+    const token = draftOpTokenRef.current;
     setError(null);
     setGeneratingAuthorNote(true);
     try {
       const note = await studioClient.generateChapterAuthorNote({
-        chapterId: activeChapter.id,
+        chapterId: startedChapterId,
         order: currentOrderForNext,
         profileId,
       });
-      if (!aliveRef.current) return;
+      if (!aliveRef.current || activeChapterIdRef.current !== startedChapterId || draftOpTokenRef.current !== token) return;
       setAuthorNoteDraft({
         hookAsk: note.hookAsk,
         miniTheater: note.miniTheater,
@@ -690,9 +711,13 @@ export function DirectorWorkbench({
         onBlueprintChange(updated);
       }
     } catch (cause) {
-      if (aliveRef.current) setError(errorMessage(cause));
+      if (aliveRef.current && activeChapterIdRef.current === startedChapterId && draftOpTokenRef.current === token) {
+        setError(errorMessage(cause));
+      }
     } finally {
-      if (aliveRef.current) setGeneratingAuthorNote(false);
+      if (aliveRef.current && activeChapterIdRef.current === startedChapterId && draftOpTokenRef.current === token) {
+        setGeneratingAuthorNote(false);
+      }
     }
   }
 
@@ -1656,7 +1681,7 @@ export function DirectorWorkbench({
                   data-testid={`director-word-target-${preset.chars}`}
                   data-target-chars={preset.chars}
                   aria-pressed={targetChars === preset.chars}
-                  disabled={drafting || adopting}
+                  disabled={drafting || refiningMode !== null || adopting}
                   onClick={() => {
                     setTargetChars(preset.chars);
                     void persistBeatEdits(editableBeats, preset.chars);
@@ -1672,7 +1697,7 @@ export function DirectorWorkbench({
                 type="button"
                 className="btn"
                 data-testid="director-reroll-beats"
-                disabled={drafting || rerolling || adopting}
+                disabled={drafting || refiningMode !== null || rerolling || adopting}
                 onClick={() => void handleRerollBeats()}
               >
                 {rerolling ? "正在重排分场…" : "🎲 换一版分场走向"}
@@ -1681,7 +1706,7 @@ export function DirectorWorkbench({
                 type="button"
                 className="btn btn-primary director-primary-cta"
                 data-testid="director-draft-chapter"
-                disabled={drafting || rerolling || adopting}
+                disabled={drafting || refiningMode !== null || rerolling || adopting}
                 onClick={() => void handleDraftChapter()}
               >
                 {drafting

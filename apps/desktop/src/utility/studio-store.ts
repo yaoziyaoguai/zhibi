@@ -131,7 +131,11 @@ export function validateHitNovelDna(raw: unknown, errorCode = "STUDIO_RECORD_INV
   });
 }
 
-export function validateChapterBeatPlan(raw: unknown, errorCode = "STUDIO_RECORD_INVALID"): ChapterBeatPlan {
+export function validateChapterBeatPlan(
+  raw: unknown,
+  errorCode = "STUDIO_RECORD_INVALID",
+  strict = true,
+): ChapterBeatPlan {
   return wrapBlueprintValidation(errorCode, () => {
     const ch = record(raw, "章节节拍计划");
     const order = sequence(ch.order, "章序", 1);
@@ -161,6 +165,15 @@ export function validateChapterBeatPlan(raw: unknown, errorCode = "STUDIO_RECORD
     });
     if (beats.length === 0) {
       failBlueprint(errorCode, "章节至少需包含有效的四幕节拍。");
+    }
+    if (strict) {
+      if (beats.length !== 4) {
+        failBlueprint(errorCode, "章节节拍规划须恰好包含 4 幕（起 / 承 / 转 / 合）。");
+      }
+      const uniquePhases = new Set(beats.map((b) => b.phase));
+      if (uniquePhases.size !== 4) {
+        failBlueprint(errorCode, "章节四幕节拍须分别覆盖「起 / 承 / 转 / 合」，不可重复。");
+      }
     }
     const chapterId = ch.chapterId === undefined ? undefined : nonempty(ch.chapterId, "关联章 ID", 512).trim();
     if (typeof ch.status !== "string" || !CHAPTER_PLAN_STATUSES.has(ch.status)) {
@@ -205,7 +218,12 @@ export function validateChapterBeatPlan(raw: unknown, errorCode = "STUDIO_RECORD
   });
 }
 
-export function validateBlueprint(raw: unknown, errorCode = "STUDIO_RECORD_INVALID"): StoryDirectorBlueprint {
+export function validateBlueprint(
+  raw: unknown,
+  errorCode = "STUDIO_RECORD_INVALID",
+  options?: { readonly strict?: boolean },
+): StoryDirectorBlueprint {
+  const strict = options?.strict ?? true;
   return wrapBlueprintValidation(errorCode, () => {
     const bp = record(raw, "总导演活蓝图");
     if (bp.version !== 1) failBlueprint(errorCode, "总导演蓝图版本号不受支持，已保留原件。");
@@ -235,9 +253,34 @@ export function validateBlueprint(raw: unknown, errorCode = "STUDIO_RECORD_INVAL
         ...(rawCatchphrase ? { voiceCatchphrase: rawCatchphrase } : {}),
       };
     });
-    const plannedChapters = items<ChapterBeatPlan>(bp.plannedChapters, "章节规划列表", 500, (rawCh) =>
-      validateChapterBeatPlan(rawCh, errorCode),
+    const rawPlannedChapters = items<ChapterBeatPlan>(bp.plannedChapters, "章节规划列表", 500, (rawCh) =>
+      validateChapterBeatPlan(rawCh, errorCode, strict),
     );
+    const seenOrders = new Set<number>();
+    const seenChapterIds = new Set<string>();
+    const plannedChapters: ChapterBeatPlan[] = [];
+    for (const ch of rawPlannedChapters) {
+      if (seenOrders.has(ch.order)) {
+        if (strict) {
+          failBlueprint(errorCode, `蓝图章节规划存在重复章序：第 ${ch.order} 章。`);
+        }
+        // 读取旧档时容忍历史重复章序（保留首条，避免整份 workspace.json 无法加载）。
+        continue;
+      }
+      seenOrders.add(ch.order);
+      if (ch.chapterId !== undefined) {
+        if (seenChapterIds.has(ch.chapterId)) {
+          if (strict) {
+            failBlueprint(errorCode, "蓝图章节规划存在重复绑定的章节 ID。");
+          }
+          const { chapterId: _dup, ...unbound } = ch;
+          plannedChapters.push(unbound);
+          continue;
+        }
+        seenChapterIds.add(ch.chapterId);
+      }
+      plannedChapters.push(ch);
+    }
     if (typeof bp.autoMemoryEnabled !== "boolean") {
       failBlueprint(errorCode, "蓝图自动记忆开关无效。");
     }
@@ -522,7 +565,7 @@ function load(target: string): StudioState {
     for (const rawSeal of state.seals) validateSealBundle(rawSeal);
   }
   if (state.blueprint !== undefined) {
-    validateBlueprint(state.blueprint, "STUDIO_RECORD_INVALID");
+    state.blueprint = validateBlueprint(state.blueprint, "STUDIO_RECORD_INVALID", { strict: false });
   }
   if (state.directorCheckpoints !== undefined) {
     const checkpoints = record(state.directorCheckpoints, "总导演断点记录");
@@ -572,6 +615,7 @@ export class StudioStore {
   }
 
   upsertChapterSeal(bundle: ChapterSealBundle): void {
+    validateSealBundle(bundle);
     const existing = this.current.seals ?? [];
     const found = existing.some((item) => item.chapterId === bundle.chapterId);
     const seals = found

@@ -10,6 +10,7 @@ import { privateNoteRanges } from "@zhibi/narrative";
 import {
   detectBlueprintDrift,
   exactSpan,
+  locateSpan,
   normalizeMutableSlot,
   type BlueprintDriftNotice,
   type BlueprintEntityKind,
@@ -135,21 +136,18 @@ export async function seedBlueprintToBookCodex({
 
     let targetEntityId = knownByName.get(name);
     let expectedFileHash: string | null = null;
+    let existingFacts: readonly BookFact[] = [];
     let isNewEntity = false;
 
     if (targetEntityId !== undefined) {
-      const cachedHash = knownHashById.get(targetEntityId);
-      if (cachedHash !== undefined) {
-        expectedFileHash = cachedHash;
-      } else {
-        const doc = await client.read({ id: targetEntityId });
-        if (doc.kind !== "entity") {
-          warnings.push(`「${name}」已有设定文件暂不可读，已跳过写入。`);
-          continue;
-        }
-        expectedFileHash = doc.fileHashHex;
-        knownHashById.set(targetEntityId, doc.fileHashHex);
+      const doc = await client.read({ id: targetEntityId });
+      if (doc.kind !== "entity") {
+        warnings.push(`「${name}」已有设定文件暂不可读，已跳过写入。`);
+        continue;
       }
+      expectedFileHash = doc.fileHashHex;
+      existingFacts = doc.facts;
+      knownHashById.set(targetEntityId, doc.fileHashHex);
     } else {
       targetEntityId = suggestEntityId(normalizeSuggestKind(entity.kind), reserved);
       reserved.add(targetEntityId);
@@ -159,70 +157,84 @@ export async function seedBlueprintToBookCodex({
 
     let entityTouched = false;
 
-    // 1. 写入公开明牌设定（读者与角色自第一章章首起可见）
+    // 1. 写入公开明牌设定（绝不覆盖作者在既有实体上已维护的「基础人设」）
     if (publicText.length > 0) {
-      const publicReq: BookSaveFactRequest = {
-        mountId: listing.mountId,
-        entityId: targetEntityId,
-        expectedFileHash,
-        ...(expectedFileHash === null
-          ? { newEntity: { name, kind: entity.kind, lorebook: newEntityLorebook } }
-          : {}),
-        fact: {
-          id: `f_${crypto.randomUUID()}`,
-          slot: "基础人设",
-          text: publicText,
-          validFrom: startPoint,
-          readerFrom: startPoint,
-          knowledge: {
-            learned: [],
-            commonFrom: startPoint,
-          },
-          source: "author",
-        },
-      };
-      const res = await client.saveFact(publicReq);
-      if (res.status === "saved" && res.fileHashHex !== null) {
-        expectedFileHash = res.fileHashHex;
-        knownHashById.set(targetEntityId, res.fileHashHex);
-        knownByName.set(name, targetEntityId);
-        seededFacts += 1;
-        entityTouched = true;
+      const sameSlotPublic = existingFacts.find(
+        (fact) => fact.slot === "基础人设" && fact.readerFrom !== null,
+      );
+      if (sameSlotPublic !== undefined) {
+        // 既有实体已存在公开人设，保留作者设定避免静默覆盖。
       } else {
-        warnings.push(`「${name}」公开人设未写入：${res.message}`);
-        if (isNewEntity) continue;
+        const publicReq: BookSaveFactRequest = {
+          mountId: listing.mountId,
+          entityId: targetEntityId,
+          expectedFileHash,
+          ...(expectedFileHash === null
+            ? { newEntity: { name, kind: entity.kind, lorebook: newEntityLorebook } }
+            : {}),
+          fact: {
+            id: `f_${crypto.randomUUID()}`,
+            slot: "基础人设",
+            text: publicText,
+            validFrom: startPoint,
+            readerFrom: startPoint,
+            knowledge: {
+              learned: [],
+              commonFrom: startPoint,
+            },
+            source: "author",
+          },
+        };
+        const res = await client.saveFact(publicReq);
+        if (res.status === "saved" && res.fileHashHex !== null) {
+          expectedFileHash = res.fileHashHex;
+          knownHashById.set(targetEntityId, res.fileHashHex);
+          knownByName.set(name, targetEntityId);
+          seededFacts += 1;
+          entityTouched = true;
+        } else {
+          warnings.push(`「${name}」公开人设未写入：${res.message}`);
+          if (isNewEntity) continue;
+        }
       }
     }
 
-    // 2. 写入隐藏底牌（严格 readerFrom: null、knowledge.learned: []，永不提前泄底）
+    // 2. 写入隐藏底牌（严格 readerFrom: null、knowledge.learned: []；绝不覆盖作者已有底牌）
     if (secretText.length > 0) {
-      const secretReq: BookSaveFactRequest = {
-        mountId: listing.mountId,
-        entityId: targetEntityId,
-        expectedFileHash,
-        ...(expectedFileHash === null
-          ? { newEntity: { name, kind: entity.kind, lorebook: newEntityLorebook } }
-          : {}),
-        fact: {
-          id: `f_${crypto.randomUUID()}`,
-          slot: "隐藏底牌",
-          text: secretText,
-          validFrom: startPoint,
-          readerFrom: null,
-          knowledge: {
-            learned: [],
-          },
-          source: "author",
-        },
-      };
-      const res = await client.saveFact(secretReq);
-      if (res.status === "saved" && res.fileHashHex !== null) {
-        knownHashById.set(targetEntityId, res.fileHashHex);
-        knownByName.set(name, targetEntityId);
-        seededFacts += 1;
-        entityTouched = true;
+      const sameSlotSecret = existingFacts.find(
+        (fact) => fact.slot === "隐藏底牌" && fact.readerFrom === null,
+      );
+      if (sameSlotSecret !== undefined) {
+        // 既有实体已存在隐藏底牌，保留作者设定避免静默覆盖。
       } else {
-        warnings.push(`「${name}」隐藏底牌未写入：${res.message}`);
+        const secretReq: BookSaveFactRequest = {
+          mountId: listing.mountId,
+          entityId: targetEntityId,
+          expectedFileHash,
+          ...(expectedFileHash === null
+            ? { newEntity: { name, kind: entity.kind, lorebook: newEntityLorebook } }
+            : {}),
+          fact: {
+            id: `f_${crypto.randomUUID()}`,
+            slot: "隐藏底牌",
+            text: secretText,
+            validFrom: startPoint,
+            readerFrom: null,
+            knowledge: {
+              learned: [],
+            },
+            source: "author",
+          },
+        };
+        const res = await client.saveFact(secretReq);
+        if (res.status === "saved" && res.fileHashHex !== null) {
+          knownHashById.set(targetEntityId, res.fileHashHex);
+          knownByName.set(name, targetEntityId);
+          seededFacts += 1;
+          entityTouched = true;
+        } else {
+          warnings.push(`「${name}」隐藏底牌未写入：${res.message}`);
+        }
       }
     }
 
@@ -373,6 +385,7 @@ export async function autoSealAndSyncChapter({
   const chapterBody = chapterDoc?.kind === "chapter" ? chapterDoc.body : null;
   const chapterHash = chapterDoc?.kind === "chapter" ? chapterDoc.fileHashHex : null;
   const privateRanges = chapterBody !== null ? privateNoteRanges(chapterBody) : [];
+  const sealHashFresh = chapterHash !== null && seal.fileHashHex === chapterHash;
 
   const reserved = new Set(collectReservedEntityIds(listing));
   const knownById = new Map<string, { id: string; fileHashHex: string; facts: BookFact[] }>();
@@ -389,6 +402,34 @@ export async function autoSealAndSyncChapter({
 
   for (const item of syncItems) {
     const { entityName, text: factText } = item;
+
+    // 严禁在封章哈希过期、引文失效、重复或命中 %% 私密行时降级为 source: "author" 自动落盘。
+    let factSource: BookSaveFactRequest["fact"]["source"] | null = null;
+    let sourceFileHash: string | undefined;
+    const rawQuote = item.quote.trim();
+    if (sealHashFresh && chapterBody !== null && chapterHash !== null && rawQuote.length > 0) {
+      const idx = chapterBody.indexOf(item.quote);
+      const unique = idx >= 0 && chapterBody.indexOf(item.quote, idx + 1) === -1;
+      const hitsPrivate =
+        idx >= 0 &&
+        privateRanges.some((range) => idx < range.toU16 && idx + item.quote.length > range.fromU16);
+      if (unique && !hitsPrivate) {
+        const span = exactSpan(chapterBody, idx, idx + item.quote.length);
+        // quote 已确认全文唯一，不保存相邻 prefix/suffix，避免把紧邻的 %% 私密行带入 codex/*.yaml。
+        const ref = {
+          chapter: seal.chapterId,
+          quote: span.quote,
+        };
+        if (locateSpan(chapterBody, { from: span.from, to: span.to, quote: span.quote, prefix: "", suffix: "" }, true) !== null) {
+          factSource = ref;
+          sourceFileHash = chapterHash;
+        }
+      }
+    }
+    if (factSource === null || sourceFileHash === undefined) {
+      warnings.push(`「${entityName}」引文已变化或位于私密批注，已跳过自动写入设定库`);
+      continue;
+    }
 
     let targetEntityId =
       (item.entityId && listing.entities.some((ent) => ent.id === item.entityId)
@@ -416,64 +457,74 @@ export async function autoSealAndSyncChapter({
       reserved.add(targetEntityId);
     }
 
-    // 双时态 validTo 自动归档：仅归档严格早于当前章的同槽位旧活跃事实，防止逆序重封章误写 validTo <= validFrom
+    // 双时态区间自洽维护：支持 1 -> 2 -> 1 逆序重封章，复用同章已有 ID 并以最早后续同槽位事实作为 validTo。
     const mutableSlot = item.slot ? normalizeMutableSlot(item.slot) : "";
-    if (expectedFileHash !== null && cachedEntity !== undefined && mutableSlot.length > 0 && currentChapterRank >= 0) {
-      const staleFacts = cachedEntity.facts.filter((fact) => {
-        if (fact.slot === undefined || normalizeMutableSlot(fact.slot) !== mutableSlot) return false;
-        if (fact.validTo !== undefined || fact.readerFrom === null) return false;
+    let sameChapterFact: BookFact | undefined;
+    let earliestLaterFact: BookFact | undefined;
+    let earliestLaterRank = Infinity;
+    if (cachedEntity !== undefined && mutableSlot.length > 0 && currentChapterRank >= 0) {
+      const slotFacts = cachedEntity.facts.filter(
+        (fact) =>
+          fact.slot !== undefined &&
+          normalizeMutableSlot(fact.slot) === mutableSlot &&
+          fact.readerFrom !== null,
+      );
+      sameChapterFact = slotFacts.find(
+        (fact) =>
+          chapterRank.get(fact.validFrom.chapter) === currentChapterRank &&
+          fact.source !== "author" &&
+          "edge" in fact.validFrom &&
+          fact.validFrom.edge === "end",
+      );
+      for (const fact of slotFacts) {
         const factRank = chapterRank.get(fact.validFrom.chapter);
-        return factRank !== undefined && factRank < currentChapterRank;
-      });
-      for (const oldFact of staleFacts) {
-        const archivedFact: BookFact = {
-          ...oldFact,
-          validTo: anchorPoint,
-        };
-        const archiveRes = await bookClient.saveFact({
-          mountId: listing.mountId,
-          entityId: targetEntityId,
-          expectedFileHash,
-          fact: archivedFact,
-        });
-        if (archiveRes.status === "saved" && archiveRes.fileHashHex !== null) {
-          expectedFileHash = archiveRes.fileHashHex;
-          cachedEntity.fileHashHex = archiveRes.fileHashHex;
-          cachedEntity.facts = cachedEntity.facts.map((fact) =>
-            fact.id === oldFact.id ? archivedFact : fact,
-          );
-        } else {
-          warnings.push(`「${entityName}」旧状态「${oldFact.slot ?? mutableSlot}」未自动归档：${archiveRes.message}`);
+        if (factRank !== undefined && factRank > currentChapterRank && factRank < earliestLaterRank) {
+          earliestLaterRank = factRank;
+          earliestLaterFact = fact;
         }
       }
-    }
 
-    let factSource: BookSaveFactRequest["fact"]["source"] = "author";
-    let sourceFileHash: string | undefined;
-    const rawQuote = item.quote.trim();
-    if (chapterBody !== null && chapterHash !== null && rawQuote.length > 0) {
-      const idx = chapterBody.indexOf(item.quote);
-      const unique = idx >= 0 && chapterBody.indexOf(item.quote, idx + 1) === -1;
-      const hitsPrivate =
-        idx >= 0 &&
-        privateRanges.some((range) => idx < range.toU16 && idx + item.quote.length > range.fromU16);
-      if (unique && !hitsPrivate) {
-        const span = exactSpan(chapterBody, idx, idx + item.quote.length);
-        factSource = {
-          chapter: seal.chapterId,
-          quote: span.quote,
-          ...(span.prefix ? { prefix: span.prefix } : {}),
-          ...(span.suffix ? { suffix: span.suffix } : {}),
-        };
-        sourceFileHash = chapterHash;
+      if (expectedFileHash !== null) {
+        const staleFacts = slotFacts.filter((fact) => {
+          const factRank = chapterRank.get(fact.validFrom.chapter);
+          if (factRank === undefined || factRank >= currentChapterRank) return false;
+          if (fact.validTo === undefined) return true;
+          const validToRank = chapterRank.get(fact.validTo.chapter);
+          return validToRank !== undefined && validToRank > currentChapterRank;
+        });
+        let archiveFailed = false;
+        for (const oldFact of staleFacts) {
+          const archivedFact: BookFact = {
+            ...oldFact,
+            validTo: anchorPoint,
+          };
+          const archiveRes = await bookClient.saveFact({
+            mountId: listing.mountId,
+            entityId: targetEntityId,
+            expectedFileHash,
+            fact: archivedFact,
+          });
+          if (archiveRes.status === "saved" && archiveRes.fileHashHex !== null) {
+            expectedFileHash = archiveRes.fileHashHex;
+            cachedEntity.fileHashHex = archiveRes.fileHashHex;
+            cachedEntity.facts = cachedEntity.facts.map((fact) =>
+              fact.id === oldFact.id ? archivedFact : fact,
+            );
+          } else {
+            archiveFailed = true;
+            warnings.push(`「${entityName}」旧状态「${oldFact.slot ?? mutableSlot}」未自动归档，已跳过写入重叠新状态：${archiveRes.message}`);
+          }
+        }
+        if (archiveFailed) continue;
       }
     }
 
     const newFact: BookFact = {
-      id: `f_${crypto.randomUUID()}`,
+      id: sameChapterFact?.id ?? `f_${crypto.randomUUID()}`,
       ...(item.slot?.trim() ? { slot: item.slot.trim() } : {}),
       text: factText,
       validFrom: anchorPoint,
+      ...(earliestLaterFact !== undefined ? { validTo: earliestLaterFact.validFrom } : {}),
       readerFrom: anchorPoint,
       knowledge: {
         learned: [],
@@ -487,14 +538,18 @@ export async function autoSealAndSyncChapter({
       entityId: targetEntityId,
       expectedFileHash,
       ...(expectedFileHash === null ? { newEntity: { name: entityName, kind: item.entityKind } } : {}),
-      ...(sourceFileHash !== undefined ? { sourceFileHash } : {}),
+      sourceFileHash,
       fact: newFact,
     };
 
     const res = await bookClient.saveFact(req);
     if (res.status === "saved" && res.fileHashHex !== null) {
       syncedCount += 1;
-      const nextFacts = cachedEntity !== undefined ? [...cachedEntity.facts, newFact] : [newFact];
+      const nextFacts = cachedEntity !== undefined
+        ? (sameChapterFact !== undefined
+            ? cachedEntity.facts.map((fact) => (fact.id === sameChapterFact!.id ? newFact : fact))
+            : [...cachedEntity.facts, newFact])
+        : [newFact];
       knownById.set(targetEntityId, { id: targetEntityId, fileHashHex: res.fileHashHex, facts: nextFacts });
       knownByName.set(entityName, targetEntityId);
     } else {

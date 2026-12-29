@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { resolveBookQuote, type BookIndex, type BookRepository } from "@zhibi/book";
+import { resolveBookQuote, type BookChapterDocument, type BookIndex, type BookRepository } from "@zhibi/book";
 import type { BoundProfile, CloudEvent, StreamOptions } from "@zhibi/cloud";
 import { privateNoteRanges, sentenceRanges, stripPrivateNoteLines, type NarrativeToolTurn } from "@zhibi/narrative";
 import { preservesPrivateNoteLines } from "./studio-adoption.js";
@@ -24,7 +24,7 @@ import {
 import { MAX_STUDIO_TEXT, StudioError } from "./studio-input.js";
 import { verifyReplacementSafety } from "../shared/prose-quality.js";
 import { suggestLenses, type CreativeLens } from "../shared/creative-lenses.js";
-import { checkAppend, currentBookVersion, evidenceFromHit, extractNoteClauses, findSource, foreshadowNotes, groundTask, noteSafeSource,
+import { chapterDocument, checkAppend, currentBookVersion, evidenceFromHit, extractNoteClauses, findSource, foreshadowNotes, groundTask, noteSafeSource,
   SECRET_CLAUSE_SPLIT, type Grounded, type GroundingInput } from "./studio-materials.js";
 import { clueCharacters, draftDelta, normalizedClue, noteSafeExactSpan, overlapsPrediction, readDiscussion, readDraft, readReplacement,
   readReviewBundle, taskInstructions } from "./studio-output.js";
@@ -273,6 +273,8 @@ export class StudioSession {
   private readonly active = new Map<string, ActiveRun>();
   private readonly terminalOverrides = new Map<string, StudioRun>();
   private readonly raceSnapshots = new Map<string, string>();
+  private readonly sealGenerations = new Map<string, number>();
+  private activeDirectorCount = 0;
   private readonly directorAbort = new AbortController();
   private closed = false;
 
@@ -707,12 +709,21 @@ export class StudioSession {
     return this.store.saveBlueprint(blueprint);
   }
 
+  private async runDirectorOp<T>(fn: () => Promise<T>): Promise<T> {
+    this.activeDirectorCount += 1;
+    try {
+      return await fn();
+    } finally {
+      this.activeDirectorCount -= 1;
+    }
+  }
+
   deconstructHitSample(input: {
     readonly sampleText: string;
     readonly sampleTitle?: string;
     readonly profileId: string;
   }): Promise<HitNovelDna> {
-    return runDeconstructHitSample(this, input);
+    return this.runDirectorOp(() => runDeconstructHitSample(this, input));
   }
 
   generateStoryBlueprint(input: {
@@ -721,7 +732,7 @@ export class StudioSession {
     readonly referenceDna?: HitNovelDna;
     readonly profileId: string;
   }): Promise<StoryDirectorBlueprint> {
-    return runGenerateStoryBlueprint(this, input);
+    return this.runDirectorOp(() => runGenerateStoryBlueprint(this, input));
   }
 
   regenerateChapterBeats(input: {
@@ -729,7 +740,7 @@ export class StudioSession {
     readonly twistHint?: string;
     readonly profileId: string;
   }): Promise<StoryDirectorBlueprint> {
-    return runRegenerateChapterBeats(this, input);
+    return this.runDirectorOp(() => runRegenerateChapterBeats(this, input));
   }
 
   draftChapterByBeats(input: {
@@ -740,7 +751,7 @@ export class StudioSession {
     readonly profileId: string;
     readonly onProgress?: (progress: DirectorDraftProgress) => void;
   }): Promise<DirectorDraftResult> {
-    return runDraftChapterByBeats(this, input);
+    return this.runDirectorOp(() => runDraftChapterByBeats(this, input));
   }
 
   refineDirectorDraft(input: {
@@ -752,7 +763,7 @@ export class StudioSession {
     readonly profileId: string;
     readonly onProgress?: (progress: DirectorDraftProgress) => void;
   }): Promise<DirectorDraftResult> {
-    return runRefineDirectorDraft(this, input);
+    return this.runDirectorOp(() => runRefineDirectorDraft(this, input));
   }
 
   bootstrapBlueprintFromManuscript(input: {
@@ -760,7 +771,7 @@ export class StudioSession {
     readonly hint?: string;
     readonly profileId: string;
   }): Promise<StoryDirectorBlueprint> {
-    return runBootstrapBlueprintFromManuscript(this, input);
+    return this.runDirectorOp(() => runBootstrapBlueprintFromManuscript(this, input));
   }
 
   cascadeUpdatePlannedBeats(input: {
@@ -768,13 +779,13 @@ export class StudioSession {
     readonly driftReason?: string;
     readonly profileId: string;
   }): Promise<StoryDirectorBlueprint> {
-    return runCascadeUpdatePlannedBeats(this, input);
+    return this.runDirectorOp(() => runCascadeUpdatePlannedBeats(this, input));
   }
 
   regenerateTitleCandidates(input: {
     readonly profileId: string;
   }): Promise<StoryDirectorBlueprint> {
-    return runRegenerateTitleCandidates(this, input);
+    return this.runDirectorOp(() => runRegenerateTitleCandidates(this, input));
   }
 
   generateChapterAuthorNote(input: {
@@ -782,7 +793,7 @@ export class StudioSession {
     readonly order: number;
     readonly profileId: string;
   }): Promise<ChapterAuthorNote> {
-    return runGenerateChapterAuthorNote(this, input);
+    return this.runDirectorOp(() => runGenerateChapterAuthorNote(this, input));
   }
 
   listChapterSeals(): readonly ChapterSealBundle[] {
@@ -790,11 +801,32 @@ export class StudioSession {
   }
 
   async sealChapter(input: { readonly chapterId: string; readonly profileId: string }): Promise<ChapterSealBundle> {
-    const profile = await this.resolveDirectorProfile(input.profileId);
-    const bundle = await runChapterSeal({ repo: this.repo, chapterId: input.chapterId, profile });
-    if (this.closed) throw new StudioError("WORKSPACE_CLOSED", "创作会话已断开。");
-    this.store.upsertChapterSeal(bundle);
-    return bundle;
+    const gen = (this.sealGenerations.get(input.chapterId) ?? 0) + 1;
+    this.sealGenerations.set(input.chapterId, gen);
+    return this.runDirectorOp(async () => {
+      const profile = await this.resolveDirectorProfile(input.profileId);
+      const bundle = await runChapterSeal({
+        repo: this.repo,
+        chapterId: input.chapterId,
+        profile,
+        signal: this.directorSignal,
+      });
+      if (this.closed) throw new StudioError("WORKSPACE_CLOSED", "创作会话已断开。");
+      if (this.sealGenerations.get(input.chapterId) !== gen) {
+        throw new StudioError("TARGET_CHANGED", "封章任务已过期，请按最新正文重新封章。");
+      }
+      let currentDoc: BookChapterDocument;
+      try {
+        currentDoc = chapterDocument(this.repo, input.chapterId);
+      } catch {
+        throw new StudioError("TARGET_CHANGED", "目标章节已不存在或不可读取，已中止写入旧封章记忆。");
+      }
+      if (currentDoc.fileHashHex !== bundle.fileHashHex) {
+        throw new StudioError("TARGET_CHANGED", "封章期间正文已修改，已拦截过期封章记忆。");
+      }
+      this.store.upsertChapterSeal(bundle);
+      return bundle;
+    });
   }
 
   async preview(topicId: string | null, task: StudioTaskInput) {
@@ -802,6 +834,7 @@ export class StudioSession {
   }
 
   get hasActiveRun() { return this.active.size > 0; }
+  get hasActiveDirectorOp() { return this.activeDirectorCount > 0; }
 
   private assertProfileReadyForPrepare(task: StudioTaskInput, afterResolve: boolean): void {
     if (!this.guard) return;

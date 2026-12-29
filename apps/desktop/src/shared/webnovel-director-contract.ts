@@ -280,6 +280,7 @@ export interface DirectorProgressEvent {
   readonly type: "director_event";
   readonly mountId: string;
   readonly reqId: string;
+  readonly chapterId?: string;
   readonly progress: DirectorDraftProgress;
 }
 
@@ -458,12 +459,11 @@ export function normalizeMutableSlot(rawSlot: string): string {
   const s = rawSlot.trim().replace(/[\s·\-_/]+/gu, "");
   if (!s || STATIC_SLOTS.has(s)) return "";
   if (/倒计时|剩余时间|期限|寿命|时限/u.test(s)) return "倒计时";
-  if (/资金|余额|存款|身价|资产|现金|欠款|债务|筹码|账面/u.test(s)) return "资金筹码";
+  if (/欠款|债务|负债|借条|赌债/u.test(s)) return "负债欠款";
+  if (/资金|余额|存款|身价|资产|现金|筹码|账面/u.test(s)) return "资金资产";
   if (/境界|修为|等级|战力|段位|阶位/u.test(s)) return "境界等级";
-  if (/伤势|健康|状态|体能|中毒|血量/u.test(s)) return "伤势状态";
-  if (/位置|地点|所在|去向|住处|藏身/u.test(s)) return "当前位置";
-  if (/持有|物品|器物|武器|装备|道具|钥匙|凭证/u.test(s)) return "持有物件";
-  if (/关系|立场|阵营|好感|婚约|盟友|敌对/u.test(s)) return "人物关系";
+  if (/伤势|健康|身体状态|体能|中毒|血量/u.test(s)) return "伤势状态";
+  if (/^(?:当前|所在|藏身)?(?:位置|地点|去向|住处)$/u.test(s)) return "当前位置";
   return s.slice(0, 24);
 }
 
@@ -589,7 +589,10 @@ export function foldMutableStateLedger(
     if (!hashMatches && typeof ch.publicBody !== "string") continue;
 
     const elapsed =
-      typeof seal.elapsedHoursEstimate === "number" && Number.isFinite(seal.elapsedHoursEstimate) && seal.elapsedHoursEstimate > 0
+      hashMatches &&
+      typeof seal.elapsedHoursEstimate === "number" &&
+      Number.isFinite(seal.elapsedHoursEstimate) &&
+      seal.elapsedHoursEstimate > 0
         ? seal.elapsedHoursEstimate
         : 0;
     if (elapsed > 0) {

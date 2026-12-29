@@ -63,8 +63,36 @@ export function preservesPrivateNoteLines(before: string, range: { readonly from
   });
 }
 
+/** 提取文本中全部 `%%` 私密批注行（去除行尾换行符，保留原行首空白与批注内容）。 */
+export function extractPrivateNoteLines(body: string): readonly string[] {
+  return privateNoteRanges(body)
+    .map(({ fromU16, toU16 }) => body.slice(fromU16, toU16).replace(/(?:\r\n|[\r\n\u2028\u2029])$/u, ""))
+    .filter((line) => line.length > 0);
+}
+
+/** 校验整章替换后是否按出现频次完整保留了原章全部 `%%` 私密批注行。 */
+export function retainsAllPrivateNoteLines(before: string, after: string): boolean {
+  const required = extractPrivateNoteLines(before);
+  if (required.length === 0) return true;
+  const remaining = new Map<string, number>();
+  for (const line of extractPrivateNoteLines(after)) {
+    remaining.set(line, (remaining.get(line) ?? 0) + 1);
+  }
+  for (const line of required) {
+    const count = remaining.get(line) ?? 0;
+    if (count <= 0) return false;
+    remaining.set(line, count - 1);
+  }
+  return true;
+}
+
 function adoptedBody(candidate: StudioCandidate, body: string, sameFile: boolean): string {
-  if (candidate.target.kind === "append" || candidate.replacement === null) return candidate.text;
+  if (candidate.target.kind === "append" || candidate.replacement === null) {
+    if (candidate.target.kind === "chapter" && !retainsAllPrivateNoteLines(body, candidate.text)) {
+      return changed("原章包含私密批注，整章采用须保留原有私密批注行，或改用选区/分段对比采用。");
+    }
+    return candidate.text;
+  }
   let range: { readonly from: number; readonly to: number } | null;
   if (candidate.target.span !== null) {
     if (!sameFile) return changed("原选区对应的正式稿基线已变化，请比较原文并重新圈选。");
