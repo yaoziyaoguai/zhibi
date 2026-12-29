@@ -17,16 +17,22 @@ import {
   ShelfOnboarding,
 } from "../src/renderer/OnboardingGuide.js";
 import {
+  appendSeedSpark,
   applyStarterExample,
   clampOnboardingStep,
   consumeNewBookHandoff,
+  HERO_INSPIRATION_PRESETS,
   isStarterExampleText,
   loadOnboardingStatus,
   ONBOARDING_STEPS,
   ONBOARDING_STORAGE_KEY,
+  pickRandomHeroPresetText,
   resolveNewBookHandoff,
   saveOnboardingStatus,
+  SEED_SPARK_MAX_CHARS,
+  SEED_SPARK_PROMPTS,
   shelfPathGuidance,
+  shouldShowSeedSparks,
   starterExampleText,
   type OnboardingPath,
   type OnboardingStorageLike,
@@ -956,6 +962,112 @@ describe("起步示例安全边界（starterExampleText / applyStarterExample / 
     expect(isStarterExampleText(`${discussExample} `)).toBe(false);
     expect(isStarterExampleText("")).toBe(false);
     expect(isStarterExampleText("我自己写的开头")).toBe(false);
+  });
+});
+
+describe("半句种子三维追问与空点温和递笔契约（SEED_SPARK_PROMPTS / appendSeedSpark / hero-try-random-preset）", () => {
+  it("SEED_SPARK_PROMPTS 提供纯本机三枚全题材短追问槽位，且 100% 保留 HERO_INSPIRATION_PRESETS 原文", () => {
+    expect(HERO_INSPIRATION_PRESETS.map((p) => [p.id, p.testId])).toEqual([
+      ["suspense", "first-example"],
+      ["drama", "hero-preset-drama"],
+      ["wonder", "hero-preset-wonder"],
+    ]);
+    expect(HERO_INSPIRATION_PRESETS[0]?.draftText).toBe(starterExampleText("draft"));
+    expect(HERO_INSPIRATION_PRESETS[0]?.discussText).toBe(starterExampleText("discuss"));
+
+    expect(SEED_SPARK_PROMPTS.map((item) => [item.id, item.label])).toEqual([
+      ["contrast", "+ 主角反差"],
+      ["dilemma", "+ 开场困境"],
+      ["anomaly", "+ 反常细节"],
+    ]);
+    const lockedOrClicheRe = /栖港|光年|停战令|殖民地|陆沉|老崔|鱼符|修表摊|系统叮|倒吸凉气|命运的齿轮/u;
+    for (const spark of SEED_SPARK_PROMPTS) {
+      expect(spark.snippet.trim().length).toBeGreaterThan(10);
+      expect(spark.snippet).toMatch(/[\u4e00-\u9fff]/u);
+      expect(spark.snippet).not.toMatch(FORBIDDEN_JARGON_RE);
+      expect(spark.snippet).not.toMatch(lockedOrClicheRe);
+    }
+  });
+
+  it("appendSeedSpark 智能处理句尾标点衔接，绝不覆盖用户已写文字", () => {
+    const snippet = SEED_SPARK_PROMPTS[0]!.snippet;
+    expect(appendSeedSpark("", snippet)).toBe(snippet);
+    expect(appendSeedSpark("   \t ", snippet)).toBe(snippet);
+    expect(appendSeedSpark("雨夜旧书店", "   ")).toBe("雨夜旧书店");
+
+    // 无句尾标点时自动补全中文逗号，保留原句前缀
+    const fromPlain = appendSeedSpark("雨夜旧当铺来了位神秘客人", snippet);
+    expect(fromPlain).toBe(`雨夜旧当铺来了位神秘客人，${snippet}`);
+
+    // 句尾已有中文或英文标点、省略号、破折号、换行时不产生重复标点，也不删除用户标点
+    expect(appendSeedSpark("雨夜旧当铺，", snippet)).toBe(`雨夜旧当铺，${snippet}`);
+    expect(appendSeedSpark("雨夜旧当铺；", `，${snippet}`)).toBe(`雨夜旧当铺；${snippet}`);
+    expect(appendSeedSpark("雨夜旧当铺：", snippet)).toBe(`雨夜旧当铺：${snippet}`);
+    expect(appendSeedSpark("雨夜旧当铺……", snippet)).toBe(`雨夜旧当铺……${snippet}`);
+    expect(appendSeedSpark("雨夜旧当铺。", snippet)).toBe(`雨夜旧当铺。${snippet}`);
+    expect(appendSeedSpark("是谁在敲门？", snippet)).toBe(`是谁在敲门？${snippet}`);
+    expect(appendSeedSpark("他低声说：“别回头。”", snippet)).toBe(`他低声说：“别回头。”${snippet}`);
+    expect(appendSeedSpark("第一幕\n", snippet)).toBe(`第一幕\n${snippet}`);
+    expect(appendSeedSpark("Rainy night,", snippet)).toBe(`Rainy night, ${snippet}`);
+
+    // 重复点击同一追问幂等不重贴，连续点击不同追问自然串联
+    expect(appendSeedSpark(fromPlain, snippet)).toBe(fromPlain);
+    const chained = appendSeedSpark(fromPlain, SEED_SPARK_PROMPTS[1]!.snippet);
+    expect(chained).toContain("雨夜旧当铺来了位神秘客人");
+    expect(chained).toContain(SEED_SPARK_PROMPTS[0]!.snippet);
+    expect(chained).toContain(SEED_SPARK_PROMPTS[1]!.snippet);
+  });
+
+  it("shouldShowSeedSparks 与 BookShelf 追问胶囊仅在输入非空且 < 60 字时展现", () => {
+    expect(SEED_SPARK_MAX_CHARS).toBe(60);
+    expect(shouldShowSeedSparks("")).toBe(false);
+    expect(shouldShowSeedSparks("   \n\t ")).toBe(false);
+    expect(shouldShowSeedSparks("雨夜旧当铺")).toBe(true);
+    expect(shouldShowSeedSparks("甲".repeat(59))).toBe(true);
+    expect(shouldShowSeedSparks("甲".repeat(60))).toBe(false);
+    expect(shouldShowSeedSparks(starterExampleText("draft"))).toBe(false);
+
+    const shortSeedHtml = renderBookShelf({
+      home: true,
+      initialHeroIdea: "雨夜旧当铺来了位典当怀表的客人",
+      onboarding: makeShelfOnboarding({ visible: true }),
+    });
+    expect(shortSeedHtml.match(/data-testid="hero-seed-spark"/gu)).toHaveLength(3);
+    expect(shortSeedHtml).toContain("+ 主角反差");
+    expect(shortSeedHtml).toContain("+ 开场困境");
+    expect(shortSeedHtml).toContain("+ 反常细节");
+    expect(shortSeedHtml.match(/data-testid="first-start"/gu)).toHaveLength(1);
+    expect(shortSeedHtml).not.toMatch(FORBIDDEN_JARGON_RE);
+
+    const longSeedHtml = renderBookShelf({
+      home: true,
+      initialHeroIdea: "甲".repeat(60),
+      onboarding: makeShelfOnboarding({ visible: true }),
+    });
+    expect(longSeedHtml).not.toContain('data-testid="hero-seed-spark"');
+  });
+
+  it("空点温和递笔渲染 hero-try-random-preset 按钮，且 pickRandomHeroPresetText 按意图选取预设灵感", () => {
+    const gentleHintHtml = renderBookShelf({
+      home: true,
+      initialHeroEmptyHint: true,
+      onboarding: makeShelfOnboarding({ visible: true }),
+    });
+    expect(gentleHintHtml).toContain('class="hero-inline-hint"');
+    expect(gentleHintHtml).toContain('data-testid="hero-try-random-preset"');
+    expect(gentleHintHtml).toContain("随机试一个灵感");
+    expect(gentleHintHtml).not.toMatch(FORBIDDEN_JARGON_RE);
+
+    const draftPool = HERO_INSPIRATION_PRESETS.map((item) => item.draftText);
+    const discussPool = HERO_INSPIRATION_PRESETS.map((item) => item.discussText);
+    for (const r of [0, 0.34, 0.67, 0.99, Number.NaN]) {
+      expect(draftPool).toContain(pickRandomHeroPresetText("draft", "", r));
+      expect(discussPool).toContain(pickRandomHeroPresetText("discuss", "", r));
+    }
+    // 已有某条预设时优先轮换至其他预设
+    const rotated = pickRandomHeroPresetText("draft", draftPool[0], 0);
+    expect(rotated).not.toBe(draftPool[0]);
+    expect(draftPool).toContain(rotated);
   });
 });
 

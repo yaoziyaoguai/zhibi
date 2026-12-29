@@ -890,3 +890,293 @@ describe("全书三层时间线记忆与反套路 sceneSources 容错", () => {
     expect(taskInstructions("discuss", false, undefined, true)).toContain("二至三条固定线名");
   });
 });
+
+describe("Wave 2 防剧透反转伏笔编译、配角声纹反哺与封章留存相位持久化", () => {
+  it("plot_reversal 与 proactive_next 自动挂入至多 4 条最近已公开伏笔原句与前文状态，严锁私密 thread.note 绝不出站", async () => {
+    const fixture = createFixture({
+      chapters: [
+        {
+          id: "c1",
+          title: "第一章",
+          order: 1,
+          body: [
+            "阿锦把断成两截的青铜钥匙藏进柜台暗槽。",
+            "老崔低头包扎右手虎口深可见骨的刀伤。",
+            "黑猫跳上窗台，脖子上系着褪色红绳。",
+            "%% 私密批注：红绳里其实缝着城防布防图",
+          ].join("\n"),
+        },
+        {
+          id: "c2",
+          title: "第二章",
+          order: 2,
+          body: [
+            "邮差递来一封没有邮戳的灰信封。",
+            "账房先生把写着三日限期的欠条按在桌角。",
+            "更夫敲过三更，码头铁栅门缓缓落锁。",
+          ].join("\n"),
+        },
+      ],
+      foreshadows: [
+        { id: "f1", note: "青铜钥匙其实是开启城南旧粮仓的凭证", plantedAt: { chapter: "c1", after: "阿锦把断成两截的青铜钥匙藏进柜台暗槽。" } },
+        { id: "f2", note: "老崔的刀伤是昨晚替副官挡刀留下的", plantedAt: { chapter: "c1", after: "老崔低头包扎右手虎口深可见骨的刀伤。" } },
+        { id: "f3", note: "黑猫是巡夜暗哨驯养的信使", plantedAt: { chapter: "c1", after: "黑猫跳上窗台，脖子上系着褪色红绳。" } },
+        { id: "f4", note: "灰信封里装的是空白船票", plantedAt: { chapter: "c2", after: "邮差递来一封没有邮戳的灰信封。" } },
+        { id: "f5", note: "欠条背面的指印属于失踪的商会会长", plantedAt: { chapter: "c2", after: "账房先生把写着三日限期的欠条按在桌角。" } },
+        { id: "f_edge_secret", note: "三更落锁后总督密使会从水路潜入", plantedAt: { chapter: "c2", edge: "end" } },
+      ],
+    });
+
+    for (const craftMode of ["plot_reversal", "proactive_next"] as const) {
+      const preview = await fixture.session.preview(fixture.topic.id, {
+        expectedRevision: fixture.topic.revision,
+        intent: "discuss",
+        craftMode,
+        instruction: craftMode === "plot_reversal" ? "设计反套路反转。" : "请帮我推荐 3 个下一步抓手。",
+        target: fixture.appendTarget("c2"),
+        profileId: "p1",
+        decisions: [],
+      });
+      expect(preview.blocked).toBe(false);
+      const joined = preview.materials.map((m) => m.text).join("\n");
+      // 最近 4 条有公开 after 的伏笔原句（f5, f4, f3, f2）自动进入材料，最早的第 5 条 f1 因 4 条上限被裁剪（除非被状态账本命中）
+      expect(joined).toContain("账房先生把写着三日限期的欠条按在桌角。");
+      expect(joined).toContain("邮差递来一封没有邮戳的灰信封。");
+      expect(joined).toContain("黑猫跳上窗台，脖子上系着褪色红绳。");
+      expect(joined).toContain("老崔低头包扎右手虎口深可见骨的刀伤。");
+
+      // 私密 thread.note 与 %% 批注 100% 锁在本机绝不出站
+      for (const secretNote of [
+        "开启城南旧粮仓",
+        "替副官挡刀",
+        "巡夜暗哨驯养",
+        "装的是空白船票",
+        "失踪的商会会长",
+        "总督密使会从水路潜入",
+        "城防布防图",
+      ]) {
+        expect(joined).not.toContain(secretNote);
+      }
+
+      // required: false 支持作者通过 omitted 手动移除自动挂载的伏笔原句
+      const envelopeMat = preview.materials.find((m) => m.text.includes("没有邮戳的灰信封"));
+      expect(envelopeMat?.removable).toBe(true);
+      const omittedPreview = await fixture.session.preview(fixture.topic.id, {
+        expectedRevision: fixture.topic.revision,
+        intent: "discuss",
+        craftMode,
+        instruction: "设计反套路反转。",
+        target: fixture.appendTarget("c2"),
+        profileId: "p1",
+        decisions: [],
+        omitted: [envelopeMat!.key],
+      });
+      expect(omittedPreview.materials.some((m) => m.text.includes("没有邮戳的灰信封"))).toBe(false);
+    }
+
+    // 首章整章回顾讨论（chapterReviewDiscussion）下触发 plot_reversal 额外调用 collectPriorStateEvidence 挂入伤势/藏物状态原句
+    const c1ReviewDiscuss = await fixture.session.preview(fixture.topic.id, {
+      expectedRevision: fixture.topic.revision,
+      intent: "discuss",
+      craftMode: "plot_reversal",
+      instruction: "围绕钥匙与刀伤设计反转。",
+      target: fixture.officialTarget("c1"),
+      profileId: "p1",
+      decisions: [],
+    });
+    expect(c1ReviewDiscuss.blocked).toBe(false);
+    const c1Joined = c1ReviewDiscuss.materials.map((m) => m.text).join("\n");
+    expect(c1Joined).toContain("阿锦把断成两截的青铜钥匙藏进柜台暗槽。");
+    expect(c1Joined).toContain("老崔低头包扎右手虎口深可见骨的刀伤。");
+  });
+
+  it("已建主角设定卡时，未建 YAML 卡的配角封章声纹在出场或点名时仍精准注入不漏筛", async () => {
+    const fixture = createFixture({
+      chapters: [
+        {
+          id: "c1",
+          title: "旧摊",
+          order: 1,
+          body: [
+            "阿锦走进巷尾废品摊。",
+            "刘老倌磕了磕铜烟锅说：“废纸三文一斤，旧车票不卖。”",
+          ].join("\n"),
+        },
+        {
+          id: "c2",
+          title: "再访",
+          order: 2,
+          body: "天刚擦黑，阿锦又站在了刘老倌的废品摊前。",
+        },
+      ],
+      // 仅为主角阿锦建了 YAML 卡，配角刘老倌未建卡
+      entities: [{ id: "jin", kind: "character", name: "阿锦", aliases: ["锦娘"] }],
+    });
+    const doc1 = fixture.repo.read({ id: "c1" });
+    if (doc1.kind !== "chapter") throw new Error("missing c1");
+    fixture.session.store.upsertChapterSeal({
+      chapterId: "c1",
+      chapterTitle: "旧摊",
+      fileHashHex: doc1.fileHashHex,
+      generatedAt: Date.now(),
+      oneLiner: "阿锦向刘老倌打听旧车票遭拒。",
+      sceneBeats: "入巷访摊；刘老倌拒卖旧票。",
+      tensionScore: 6,
+      activeCharacters: ["阿锦", "刘老倌"],
+      factProposals: [],
+      voiceprints: [
+        {
+          speaker: "刘老倌",
+          quote: "刘老倌磕了磕铜烟锅说：“废纸三文一斤，旧车票不卖。”",
+          styleNote: "慢条斯理，拿买卖行话挡回试探。",
+        },
+      ],
+    });
+
+    const preview = await fixture.session.preview(fixture.topic.id, {
+      expectedRevision: fixture.topic.revision,
+      intent: "draft",
+      instruction: "接着写阿锦再次试探摊主。",
+      target: fixture.appendTarget("c2"),
+      profileId: "p1",
+      decisions: [],
+    });
+    expect(preview.blocked).toBe(false);
+    const joined = preview.materials.map((m) => m.text).join("\n");
+    expect(joined).toContain("刘老倌声纹特征：慢条斯理，拿买卖行话挡回试探。");
+    expect(joined).toContain("废纸三文一斤，旧车票不卖。");
+  });
+
+  it("sealChapter 零 Token 持久化 endingHookTier 与 pacingPhase，隔离 %% 批注并在重开时严格校验枚举合法性", async () => {
+    const fixture = createFixture({
+      chapters: [
+        {
+          id: "c1",
+          title: "危机夜",
+          order: 1,
+          body: [
+            "阿锦重伤吐血，被搜捕围困在死胡同，陷入绝境。",
+            "话音未落，身后暗处突然响起拉动枪栓的冷响，黑影猛地破门逼近！",
+            "%% 私密备注：其实大家洗漱完毕躺在床上沉沉睡去了，大获全胜成功翻盘破局。",
+          ].join("\n"),
+        },
+      ],
+    });
+
+    queuedResponses.push(JSON.stringify({
+      oneLiner: "阿锦负伤被困死胡同，门外黑影逼近。",
+      sceneBeats: "重伤被困；黑影破门。",
+      tensionScore: 9,
+      activeCharacters: ["阿锦"],
+      factProposals: [],
+      voiceprints: [],
+    }));
+
+    const seal = await fixture.session.sealChapter({ chapterId: "c1", profileId: "p1" });
+    expect(seal.endingHookTier).toBe("strong");
+    expect(seal.pacingPhase).toBe("suppress");
+
+    const reopened = fixture.open();
+    expect(reopened.listChapterSeals()).toEqual([seal]);
+    reopened.close();
+
+    // 篡改磁盘 JSON 中的 endingHookTier 为非法值，验证 validateSealBundle 严格拦截
+    const subdirs = fs.readdirSync(fixture.studioDir);
+    const workspacePath = path.join(fixture.studioDir, subdirs[0]!, "workspace.json");
+    const rawJson = fs.readFileSync(workspacePath, "utf8");
+    fs.writeFileSync(workspacePath, rawJson.replace('"endingHookTier":"strong"', '"endingHookTier":"invalid_tier"'));
+    expect(() => fixture.open().listChapterSeals()).toThrow(expect.objectContaining({
+      code: "STUDIO_RECORD_INVALID",
+    }));
+
+    // 恢复 endingHookTier，篡改 pacingPhase 为非法值，同样严格拦截
+    fs.writeFileSync(workspacePath, rawJson.replace('"pacingPhase":"suppress"', '"pacingPhase":"invalid_phase"'));
+    expect(() => fixture.open().listChapterSeals()).toThrow(expect.objectContaining({
+      code: "STUDIO_RECORD_INVALID",
+    }));
+  });
+
+  it("结构化方向卡剥离重复序号前缀、保留正常数字标题，并下发规范简体与自然断章切点约束", () => {
+    const rawStructured = JSON.stringify({
+      reply: "三条不同切入点。",
+      options: [
+        { title: "走向一：十点准时等鱼上钩", consequence: "正面交锋", scenes: ["开门对峙"] },
+        { title: "① 302室的猫眼", consequence: "借物反制", scenes: ["贴近门板"] },
+        { title: "03. 1号仓库夜巡", consequence: "意外目击", scenes: ["翻过围栏"] },
+      ],
+    });
+    const parsed = readDiscussion(rawStructured, [], false, false, [], false, "story_ignite");
+    expect(parsed.options.map((item) => item.title)).toEqual([
+      "十点准时等鱼上钩",
+      "302室的猫眼",
+      "1号仓库夜巡",
+    ]);
+
+    const rawNormal = JSON.stringify({
+      reply: "普通讨论保留原样。",
+      options: [
+        { title: "302室的猫眼", consequence: "线索", scenes: ["观察"] },
+      ],
+    });
+    expect(readDiscussion(rawNormal, []).options[0]?.title).toBe("302室的猫眼");
+
+    const draftPrompt = taskInstructions("draft", false);
+    expect(draftPrompt).toContain("全程使用规范简体中文，勿夹杂繁体字");
+    expect(draftPrompt).toContain("不要在悬念抛出后再补出门离开、入睡散场或街景天气收尾");
+  });
+
+  it("readDraft 与 draftDelta 兼容多行与围栏 JSON 章头，readDiscussion 在角色推演模式下对齐简写 sceneSources", () => {
+    const multiLineRaw = [
+      "{",
+      '  "kind": "chapter",',
+      '  "title": "旧盐仓"',
+      "}",
+      "",
+      "天刚放亮，陆远把木橛从门后拔了出来，掌心全是冷汗。",
+      "[[章末]]",
+    ].join("\n");
+    expect(draftDelta(multiLineRaw)).toBe("天刚放亮，陆远把木橛从门后拔了出来，掌心全是冷汗。");
+    expect(readDraft(multiLineRaw)).toEqual({
+      title: "旧盐仓",
+      body: "天刚放亮，陆远把木橛从门后拔了出来，掌心全是冷汗。",
+    });
+
+    const fencedMultiLine = [
+      "```json",
+      "{",
+      '  "kind": "chapter",',
+      '  "title": "夜渡"',
+      "}",
+      "```",
+      "",
+      "霜降那夜，渡口起了厚雾。",
+      "[[章末]]",
+    ].join("\n");
+    expect(draftDelta(fencedMultiLine)).toBe("霜降那夜，渡口起了厚雾。");
+    expect(readDraft(fencedMultiLine)).toEqual({
+      title: "夜渡",
+      body: "霜降那夜，渡口起了厚雾。",
+    });
+
+    // 模型在章头 JSON 闭合 `}` 后漏换行直接写正文，必须正常剥离章头不漏进正文
+    const inlineSameLineHead =
+      '{"kind":"chapter","title":"青锁破门"} 温九手里的青铜锁在仓门“哐”一声撞响时，半个齿缝里震落几点锈屑。\n[[章末]]';
+    expect(draftDelta(inlineSameLineHead)).toBe("温九手里的青铜锁在仓门“哐”一声撞响时，半个齿缝里震落几点锈屑。");
+    expect(readDraft(inlineSameLineHead)).toEqual({
+      title: "青锁破门",
+      body: "温九手里的青铜锁在仓门“哐”一声撞响时，半个齿缝里震落几点锈屑。",
+    });
+
+    const rehearsalRaw = JSON.stringify({
+      reply: "陆远：门外犬吠近了。\n苏青：你腰间的铜牌从哪儿来？",
+      options: [
+        { title: "走向一：当场亮牌反客为主", consequence: "借势脱身", scenes: ["亮出铜牌", "反问温九"], sceneSources: [] },
+        { title: "走向二：弃匣换生路", consequence: "保全性命", scenes: ["掀开后窗", "诱敌转向"], sceneSources: ["巡检司逼近", ""] },
+      ],
+    });
+    const parsedRehearsal = readDiscussion(rehearsalRaw, [], false, false, [], false, undefined, true);
+    expect(parsedRehearsal.options.map((o) => o.title)).toEqual(["当场亮牌反客为主", "弃匣换生路"]);
+    expect(parsedRehearsal.options[0]?.sceneSources).toEqual([[], []]);
+    expect(parsedRehearsal.options[1]?.sceneSources).toEqual([["巡检司逼近"], []]);
+  });
+});

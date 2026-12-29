@@ -7,8 +7,17 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mountV1Book, type BookIndex } from "@zhibi/book";
 import { stream, type BoundProfile, type CloudEvent, type StreamOptions } from "@zhibi/cloud";
 import type { ApprovedRequest } from "@zhibi/narrative";
-import { analyzeProseQuality, createProseSpanBuilder, verifyReplacementSafety } from "../src/shared/prose-quality.js";
-import { exactSpan, locateSpan, type OfficialTarget, type StudioRunEvent, type StudioTaskInput } from "../src/shared/studio-contract.js";
+import { analyzeNarrativeRetention, analyzeProseQuality, createProseSpanBuilder, verifyReplacementSafety } from "../src/shared/prose-quality.js";
+import {
+  exactSpan,
+  locateSpan,
+  polishLabels,
+  type HookArchetype,
+  type NarrativeCraftMode,
+  type OfficialTarget,
+  type StudioRunEvent,
+  type StudioTaskInput,
+} from "../src/shared/studio-contract.js";
 import { preservesPrivateNoteLines as rendererPreservesPrivateNoteLines } from "../src/renderer/App.js";
 import { overlapsPrivateNoteLine } from "../src/renderer/ChapterEditor.js";
 import { formatPlatformCleanManuscript } from "../src/renderer/clean-manuscript.js";
@@ -20,6 +29,8 @@ import { StudioManuscript } from "../src/renderer/StudioManuscript.js";
 import { ProfileResolutionGuard } from "../src/utility/profile-guard.js";
 import { preservesPrivateNoteLines } from "../src/utility/studio-adoption.js";
 import * as studioBrief from "../src/utility/studio-brief.js";
+import { isOpenTaskFrameDirective, projectPremise, sceneDirection } from "../src/utility/creative-methods.js";
+import { studioCommand } from "../src/utility/studio-input.js";
 import { extractNoteClauses } from "../src/utility/studio-materials.js";
 import { readDiscussion, readReview, readReviewBundle, taskInstructions } from "../src/utility/studio-output.js";
 import { evaluateBlindLeakRisk, StudioSession } from "../src/utility/studio-session.js";
@@ -1787,6 +1798,40 @@ it("审稿兼容原意见数组，读者身份和预测分开解析，非法值�
   expect(() => read(undefined, 42)).toThrow();
   expect(() => read("deduction", "动机不清")).toThrow(/盲读预测/u);
   expect(() => read(undefined, undefined, "第三根柱子")).toThrow("审稿意见引用的原句无法定位到该稿版。");
+
+  // 多条意见中单条引用前文无法定位到本章时，保留其余可精确定位的意见；同时支持外层引号容错与 >=6 字前文子句依据匹配
+  const ch3Body = "温九镇定地掏出那把完好无损的青铜锁把大门锁死。苏青盯着陆远腰间的铜牌发愣。";
+  const ch1Mat = {
+    key: "search:ch1:0",
+    label: "《夜渡》",
+    text: "温九把青铜锁往船舷一磕，锁梁咔嚓一声齐根断成两截沉进了江底。",
+    source: {
+      chapter: "ch_1",
+      fileHashHex: "hash-ch1",
+      quote: "温九把青铜锁往船舷一磕，锁梁咔嚓一声齐根断成两截沉进了江底。",
+      prefix: "",
+      suffix: "",
+    },
+    sourceOffset: 10,
+    removable: true,
+  };
+  const continuityRaw = JSON.stringify({
+    opinions: [
+      {
+        quote: "这是前文第一章才有的句子，不在本章",
+        comment: "误引前文的条目",
+      },
+      {
+        quote: "“温九镇定地掏出那把完好无损的青铜锁把大门锁死。”",
+        comment: "青铜锁已在第一章断成两截沉江，此处完好无损构成吃书矛盾。",
+        evidence: "锁梁咔嚓一声齐根断成两截沉进了江底",
+      },
+    ],
+  });
+  const salvaged = readReviewBundle(continuityRaw, ch3Body, 0, ch3Body.length, [ch1Mat], "continuity");
+  expect(salvaged.opinions).toHaveLength(1);
+  expect(salvaged.opinions[0]?.span.quote).toBe("温九镇定地掏出那把完好无损的青铜锁把大门锁死。");
+  expect(salvaged.opinions[0]?.evidence?.key).toBe("search:ch1:0");
 });
 
 it("盲猜以独立线索分级，忽略短词和重复窗口，命中提示不带出完整私密分句", () => {
@@ -1800,4 +1845,250 @@ it("盲猜以独立线索分级，忽略短词和重复窗口，命中提示不�
   expect(alert).toMatchObject({ level: "leak_risk", readerGuess: prediction });
   expect(alert.matchedHint).toBeTruthy();
   expect(alert.matchedHint).not.toMatch(/第三根柱子|小周/u);
+});
+
+it("analyzeNarrativeRetention 精准识别五大章末钩子、四大平收杀手、三大开篇慢热与跨章相位，严格隔离 %% 且 <0.4ms", () => {
+  const hookSamples: readonly [HookArchetype, string][] = [
+    ["suspense_question", "陈默推开铁盒，借着微弱的手电光看去。\n盒底没有账本，只有一张泛黄的黑白合照——照片背面的签名究竟是谁？"],
+    ["imminent_crisis", "阿锦刚把账册塞进暗格。\n话音未落，走廊尽头骤然响起急促的脚步声，下一秒铁门被人从外猛地踹开！"],
+    ["cognitive_reversal", "老崔颤抖着掀开白布。\n死者根本不是渡口掌柜——明明十年前就已经死在火场里的林小满，怎么会活生生站在门外！"],
+    ["temptation_secret", "周岚把牛皮纸档案袋推到桌心，亮出一串铜制密钥。\n“里面是三号金库的底价名单，敢不敢赌一把，做笔交易？”"],
+    ["identity_glimpse", "青年抬手按住刀柄，湿透的左臂袖口滑落半寸。\n苍白的手腕内侧，赫然刻着北镇抚司失传已久的暗金徽记。"],
+  ];
+  for (const [expectedArchetype, sampleBody] of hookSamples) {
+    const bodyWithNote = `${sampleBody}\n  %% 私密备注：这段结束后主角其实安稳地上床睡着了。`;
+    const diag = analyzeNarrativeRetention(bodyWithNote);
+    expect(diag.hook.tier, expectedArchetype).toBe("strong");
+    expect(diag.hook.archetype, expectedArchetype).toBe(expectedArchetype);
+    expect(diag.hook.tailSpan).not.toBeNull();
+    expect(diag.hook.tailSpan!.quote.length).toBeLessThanOrEqual(420);
+    expect(diag.hook.tailSpan!.quote + diag.hook.tailSpan!.prefix + diag.hook.tailSpan!.suffix).not.toContain("%%");
+    expect(locateSpan(bodyWithNote, diag.hook.tailSpan!, true)).toEqual({
+      from: diag.hook.tailSpan!.from,
+      to: diag.hook.tailSpan!.to,
+    });
+  }
+
+  // 克制器物暗刻/机芯异响类文学悬疑结尾不应被误判为「平淡收尾」
+  const restrainedDiag = analyzeNarrativeRetention(
+    "表壳里那行字被灯一照，能读出前半截了——刻的是几个年月日，末尾紧跟一个“七”字，笔画跟铜片上的一模一样。他把放大镜挪开，镊子尖轻轻点了一下铜片边缘，听见底下齿轮空转了一格。\n\n指针还是没动。",
+  );
+  expect(restrainedDiag.hook.tier).not.toBe("flat");
+
+  const killerSamples = [
+    ["sleep_rest", "忙完店里的杂事，阿锦洗漱妥当，吹灭油灯躺在床上沉沉睡去。"],
+    ["scenic_fade", "渡口的喧嚣散尽，静谧的月光洒在江面上，夜色渐渐归于平静。"],
+    ["summary_closure", "他合上笔记本望向远方。总而言之，从这一刻起，命运的齿轮开始转动。"],
+    ["low_tension_flat", "他把洗干净的茶杯整齐码回木架，顺手将桌上的旧报纸折好放进抽屉。"],
+  ] as const;
+  for (const [expectedKiller, tailLine] of killerSamples) {
+    const sampleBody = `老崔在柜台前算完了今日的船资。\n%% 突然门外传来枪响，黑影猛地破门而入！\n${tailLine}`;
+    const diag = analyzeNarrativeRetention(sampleBody);
+    expect(diag.hook.tier, expectedKiller).toBe("flat");
+    expect(diag.hook.killer, expectedKiller).toBe(expectedKiller);
+    expect(diag.hook.tailSpan).not.toBeNull();
+    expect(diag.hook.tailSpan!.quote + diag.hook.tailSpan!.prefix + diag.hook.tailSpan!.suffix).not.toContain("枪响");
+    expect(locateSpan(sampleBody, diag.hook.tailSpan!, true)).toEqual({
+      from: diag.hook.tailSpan!.from,
+      to: diag.hook.tailSpan!.to,
+    });
+  }
+
+  const slowOpenings = [
+    [
+      "worldbuilding_dump",
+      "这片大陆名为苍穹大陆，自古以来距今已有数千年历史。整个世界的修炼体系分为九大境界，由三大帝国与七大宗门共同统治。\n山脚下的小镇今日格外安静。",
+    ],
+    [
+      "wakeup_mirror_trope",
+      "林凡头痛欲裂地从睡梦中醒来，迷迷糊糊地走到洗手台前，看着镜子里那张陌生的年轻面孔，前世的记忆如潮水般涌入脑海。\n他居然重生了。",
+    ],
+    [
+      "static_scenery_lead",
+      "阳光明媚，万里无云，柔和的微风拂面而来，远处的青山绿水郁郁葱葱，炊烟袅袅升起，鸟语花香宛如世外桃源。\n村口的老树下摆着一张石桌。",
+    ],
+  ] as const;
+  for (const [expectedIssue, openSample] of slowOpenings) {
+    const withNoteLead = `%% “快逃！刀已经抵住门了！”他带着血伤撞开门。\n${openSample}`;
+    const diag = analyzeNarrativeRetention(withNoteLead, { isOpeningChapter: true });
+    expect(diag.opening.tier, expectedIssue).toBe("slow");
+    expect(diag.opening.issue, expectedIssue).toBe(expectedIssue);
+    expect(diag.opening.openingSpan).not.toBeNull();
+    expect(diag.opening.openingSpan!.quote.length).toBeLessThanOrEqual(520);
+    expect(diag.opening.openingSpan!.quote + diag.opening.openingSpan!.prefix + diag.opening.openingSpan!.suffix).not.toContain("%%");
+    expect(locateSpan(withNoteLead, diag.opening.openingSpan!, true)).toEqual({
+      from: diag.opening.openingSpan!.from,
+      to: diag.opening.openingSpan!.to,
+    });
+  }
+
+  const grippingDiag = analyzeNarrativeRetention(
+    "阿锦左手缠着染血的纱布撞开木门，把欠条拍在桌上：“天亮前不交出账本，谁也走不了！”\n老崔脸色铁青地盯着她。",
+    { isOpeningChapter: true },
+  );
+  expect(grippingDiag.opening.tier).toBe("gripping");
+
+  expect(analyzeNarrativeRetention("他受辱惨败，重伤吐血被迫退让，身陷绝境。").pacingPhase).toBe("suppress");
+  expect(analyzeNarrativeRetention("她当场亮出铁证揭穿骗局，反将一军成功翻盘破局！").pacingPhase).toBe("payoff");
+  expect(analyzeNarrativeRetention("两人沿着石阶走下码头，核对了明日发船的时刻表。").pacingPhase).toBe("transition");
+
+  // 5000 字章节性能基准：单章平均耗时 < 0.4ms
+  const longChapter = Array.from({ length: 160 }, (_, idx) =>
+    `第${idx + 1}段：海风吹过栈桥，巡夜人提着铜灯核对货单与木箱封条。`,
+  ).join("\n").slice(0, 5000);
+  analyzeNarrativeRetention(longChapter); // 预热
+  const t0 = performance.now();
+  for (let i = 0; i < 200; i += 1) analyzeNarrativeRetention(longChapter, { isOpeningChapter: true });
+  const avgMs = (performance.now() - t0) / 200;
+  expect(avgMs).toBeLessThan(0.4);
+});
+
+it("flat_telling 精准捕获旁白直白流水账并豁免短对白与 %% 批注，polish 支持首档 vivid 化平为奇", async () => {
+  expect(Object.keys(polishLabels)[0]).toBe("vivid");
+  expect(polishLabels.vivid).toBe("化平为奇");
+
+  const prose = [
+    "“我非常生气！”阿锦把茶盏搁在桌上。",
+    "%% 他特别伤心，两人激烈地争吵了一番。",
+    "老崔非常生气，两人大吵了一架，随后经过了一场激烈的打斗。",
+  ].join("\n");
+  const issues = analyzeProseQuality(prose);
+  const flatHits = issues.filter((item) => item.kind === "flat_telling");
+  expect(flatHits.map((item) => item.span.quote)).toEqual([
+    "非常生气",
+    "两人大吵了一架",
+    "经过了一场激烈的打斗",
+  ]);
+  for (const hit of flatHits) {
+    expect(hit.suggestion).toContain("化平为奇");
+    expect(locateSpan(prose, hit.span, true)).toEqual({ from: hit.span.from, to: hit.span.to });
+  }
+
+  const { task, target, runWith } = fixture();
+  const span = exactSpan(line, 0, line.length);
+  const parsed = studioCommand("run", {
+    topicId: "t1",
+    task: { ...task, intent: "revise", polish: "vivid", target: { ...target, span } },
+  });
+  expect(parsed).toMatchObject({ params: { task: { intent: "revise", polish: "vivid" } } });
+  expect(() => studioCommand("run", {
+    topicId: "t1",
+    task: { ...task, intent: "draft", polish: "vivid" },
+  })).toThrow("精修方式无效");
+
+  const revised = await runWith(
+    { ...task, intent: "revise", polish: "vivid", target: { ...target, span }, instruction: "把这句改成具体动作。" },
+    "老崔拇指抵住铁栓，一点点将门闩卡回槽底。",
+  );
+  expect(revised.state).toBe("completed");
+  expect(calls.at(-1)!.request.system).toContain("化平为奇");
+  expect(calls.at(-1)!.request.system).toContain("器物交互");
+});
+
+it("5 种 craftMode 与 hookArchetype 白名单严密校验透传、受限视角免打字指令零误锁、输出解析与全 8 源底牌防剧透二次扫描", async () => {
+  expect(sceneDirection()).not.toMatch(/系统叮|黄金三章|爽点/u);
+  for (const directive of [
+    "帮我搭 3 个抓人开局。",
+    "请帮我推荐 3 个下一步抓手。",
+    "设计反套路反转。",
+    "帮我设计章末钩子。",
+  ]) {
+    expect(isOpenTaskFrameDirective(directive), directive).toBe(true);
+    expect(projectPremise(directive, []), directive).toEqual({ visible: "", withheld: [] });
+  }
+  expect(projectPremise("站长伪造了电文，帮我设计反套路反转。", []).withheld).toContain("站长伪造了电文");
+
+  const { task, target, topic, read, runWith } = fixture(true);
+  const span = exactSpan(line, 0, line.length);
+  const parseTask = (patch: Record<string, unknown>) =>
+    studioCommand("run", { topicId: topic.id, task: { ...task, ...patch } });
+
+  for (const mode of ["story_ignite", "proactive_next"] as const) {
+    expect(parseTask({ intent: "discuss", craftMode: mode })).toMatchObject({ params: { task: { craftMode: mode } } });
+    expect(() => parseTask({ intent: "draft", craftMode: mode })).toThrow("叙事技法模式无效");
+    expect(() => parseTask({ intent: "revise", target: { ...target, span }, craftMode: mode })).toThrow("叙事技法模式无效");
+    expect(() => parseTask({ intent: "discuss", allowDraft: true, craftMode: mode })).toThrow("叙事技法模式无效");
+    expect(() => parseTask({ intent: "discuss", matrix: true, craftMode: mode })).toThrow("叙事技法模式无效");
+    expect(() => parseTask({ intent: "discuss", unstuck: true, craftMode: mode })).toThrow("叙事技法模式无效");
+  }
+
+  expect(parseTask({ intent: "revise", target: { ...target, span }, craftMode: "opening_grab" }))
+    .toMatchObject({ params: { task: { craftMode: "opening_grab" } } });
+  expect(() => parseTask({ intent: "revise", target, craftMode: "opening_grab" })).toThrow("叙事技法模式无效");
+  expect(() => parseTask({ intent: "discuss", craftMode: "opening_grab" })).toThrow("叙事技法模式无效");
+
+  for (const mode of ["chapter_hook", "plot_reversal"] as const) {
+    expect(parseTask({ intent: "discuss", craftMode: mode })).toMatchObject({ params: { task: { craftMode: mode } } });
+    expect(parseTask({ intent: "revise", target: { ...target, span }, craftMode: mode }))
+      .toMatchObject({ params: { task: { craftMode: mode } } });
+    expect(() => parseTask({ intent: "revise", target, craftMode: mode })).toThrow("叙事技法模式无效");
+  }
+
+  expect(parseTask({
+    intent: "revise",
+    target: { ...target, span },
+    craftMode: "chapter_hook",
+    hookArchetype: "imminent_crisis",
+  })).toMatchObject({
+    params: { task: { craftMode: "chapter_hook", hookArchetype: "imminent_crisis" } },
+  });
+  expect(() => parseTask({
+    intent: "discuss",
+    craftMode: "plot_reversal",
+    hookArchetype: "imminent_crisis",
+  })).toThrow("章末钩子母型无效");
+  expect(() => parseTask({
+    intent: "discuss",
+    craftMode: "chapter_hook",
+    hookArchetype: "unknown_hook",
+  })).toThrow("章末钩子母型无效");
+
+  // taskInstructions 与 readDiscussion 技法护栏
+  for (const mode of ["story_ignite", "proactive_next", "plot_reversal", "chapter_hook"] as NarrativeCraftMode[]) {
+    const sys = taskInstructions("discuss", true, undefined, false, false, { craftMode: mode, restricted: mode === "plot_reversal" });
+    expect(sys).toContain("options 必须包含恰好 3 个走向");
+    expect(sys).toContain("本轮只讨论。");
+    expect(sys).not.toContain('"draft":{"option"');
+    if (mode === "plot_reversal") {
+      expect(sys).toContain("clue");
+      expect(sys).toContain("secret");
+    }
+  }
+  const threeCards = JSON.stringify({
+    reply: "给你三个开局方案。",
+    options: [
+      { title: "雨夜退票", consequence: "当场得罪船帮", scenes: ["阿锦把染血船票拍在柜上。", "船帮护卫堵住后门。"], sceneSources: [] },
+      { title: "错领遗物", consequence: "卷入总督失窃案", scenes: ["老崔打开寄存铜匣。"], sceneSources: [] },
+      { title: "钟声停摆", consequence: "必须在天亮前修好塔钟", scenes: ["钟楼指针卡在子时。"], sceneSources: [] },
+    ],
+  });
+  const parsedCards = readDiscussion(threeCards, [], false, false, [], false, "story_ignite");
+  expect(parsedCards.options).toHaveLength(3);
+  expect(parsedCards.options[0]!.sceneSources).toEqual([[], []]);
+  expect(() => readDiscussion(
+    JSON.stringify({ reply: "只给一条", options: [{ title: "单线", consequence: "无选择", scenes: ["推门"] }] }),
+    [], false, false, [], false, "proactive_next",
+  )).toThrow(expect.objectContaining({ code: "INVALID_MODEL_OUTPUT" }));
+
+  // StudioSession revise + craftMode：收集 warnings + 全 8 源底牌二次防剧透扫描
+  const hookRun = await runWith(
+    {
+      ...task,
+      intent: "revise",
+      craftMode: "chapter_hook",
+      hookArchetype: "imminent_crisis",
+      target: { ...target, span },
+      instruction: "把结尾改成危机降临钩子。",
+    },
+    `老崔没关门，3声闷响后他看见${note}，门外黑影骤然逼近！`,
+  );
+  expect(hookRun.state).toBe("completed");
+  expect(calls.at(-1)!.request.system).toContain("章末断章留钩");
+  expect(calls.at(-1)!.request.system).toContain("危机降临");
+  expect(hookRun.warnings).toEqual(expect.arrayContaining([
+    expect.stringContaining("数字"),
+    expect.stringContaining("否定"),
+    expect.stringContaining("未公开底牌"),
+  ]));
+  expect(read().candidates.at(-1)?.replacement).toContain("黑影骤然逼近");
 });

@@ -511,9 +511,52 @@ describe("书架首章实操入口呈现边界（BookShelf first-start）", () =
     expect(step1Empty).toContain('data-testid="first-idea"');
     expect(step1Empty).toContain('maxLength="24000"');
     expect(step1Empty).toContain('data-testid="first-example"');
+    expect(step1Empty).not.toContain('data-testid="hero-seed-spark"');
     expect(step1Empty).toContain('data-testid="first-next"');
     expect(step1Empty).toMatch(/data-testid="first-next"[^>]*disabled=""/u);
     expect(step1Empty).toContain('data-testid="first-exit"');
+
+    const step1ShortIdea = renderToStaticMarkup(
+      createElement(FirstChapterStart, {
+        step: 1,
+        idea: "凌晨四点渡船靠岸，船上只有一把红伞",
+        directory: "",
+        title: "",
+        busy: false,
+        error: null,
+        onIdea: () => {},
+        onStepChange: () => {},
+        onDirectory: () => {},
+        onTitle: () => {},
+        onPick: () => {},
+        onCreate: () => {},
+        onExit: () => {},
+      }),
+    );
+    expect(step1ShortIdea.match(/data-testid="hero-seed-spark"/gu)).toHaveLength(3);
+    expect(step1ShortIdea).toContain("+ 主角反差");
+    expect(step1ShortIdea).toContain("+ 开场困境");
+    expect(step1ShortIdea).toContain("+ 反常细节");
+    expect(step1ShortIdea).toContain('data-testid="first-example"');
+
+    const step1LongIdea = renderToStaticMarkup(
+      createElement(FirstChapterStart, {
+        step: 1,
+        idea: "雨".repeat(60),
+        directory: "",
+        title: "",
+        busy: false,
+        error: null,
+        onIdea: () => {},
+        onStepChange: () => {},
+        onDirectory: () => {},
+        onTitle: () => {},
+        onPick: () => {},
+        onCreate: () => {},
+        onExit: () => {},
+      }),
+    );
+    expect(step1LongIdea).not.toContain('data-testid="hero-seed-spark"');
 
     const step2WithError = renderToStaticMarkup(
       createElement(FirstChapterStart, {

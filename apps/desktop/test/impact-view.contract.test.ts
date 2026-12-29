@@ -14,11 +14,14 @@ import type {
 import {
   buildImpactBookScopeKey,
   buildImpactRevisionInstruction,
+  computeBookRadar,
   createImpactModalState,
+  FLAT_ENDING_STREAK_WARNING_CHAPTERS,
   formatForeshadowOptionLabel,
   formatForeshadowQuickLabel,
   impactEntityKindLabel,
   impactModalReducer,
+  loadBookRadar,
   MAX_QUICK_ENTITIES,
   MAX_QUICK_THREADS,
   normalizeImpactQuote,
@@ -28,6 +31,7 @@ import {
   selectImpactQuickPicks,
   StudioImpact,
   StudioImpactDialogBody,
+  SUPPRESS_STREAK_WARNING_CHAPTERS,
   traceImpact,
   type FocusableElementLike,
   type ImpactReport,
@@ -707,5 +711,246 @@ describe("真模态键盘焦点循环、Esc/关闭焦点返回与温纸/墨夜�
     // 不硬编码十六进制色或纯黑 rgba/rgb 遮罩，确保温纸与墨夜一致适配
     expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/u);
     expect(css).not.toMatch(/\brgba?\(/u);
+  });
+});
+
+describe("伏笔与节奏雷达：章末钩子分布、连续压抑/平收预警与章末点击定位跳转", () => {
+  function makeFourChapterListing(): BookWorkspaceListing {
+    return makeListing({
+      chapters: [
+        {
+          id: "c1",
+          volumeId: "v1",
+          volumeTitle: "第一卷",
+          volumeIndex: 1,
+          order: 1,
+          title: "夜雨受挫",
+          relPath: "manuscript/v1/c1.md",
+          pov: null,
+          styleId: null,
+          hasOrderConflict: false,
+          orderConflictPaths: [],
+        },
+        {
+          id: "c2",
+          volumeId: "v1",
+          volumeTitle: "第一卷",
+          volumeIndex: 1,
+          order: 2,
+          title: "孤城困局",
+          relPath: "manuscript/v1/c2.md",
+          pov: null,
+          styleId: null,
+          hasOrderConflict: false,
+          orderConflictPaths: [],
+        },
+        {
+          id: "c3",
+          volumeId: "v1",
+          volumeTitle: "第一卷",
+          volumeIndex: 1,
+          order: 3,
+          title: "暗巷绝境",
+          relPath: "manuscript/v1/c3.md",
+          pov: null,
+          styleId: null,
+          hasOrderConflict: false,
+          orderConflictPaths: [],
+        },
+        {
+          id: "c4",
+          volumeId: "v1",
+          volumeTitle: "第一卷",
+          volumeIndex: 1,
+          order: 4,
+          title: "破门惊变",
+          relPath: "manuscript/v1/c4.md",
+          pov: null,
+          styleId: null,
+          hasOrderConflict: false,
+          orderConflictPaths: [],
+        },
+      ],
+    });
+  }
+
+  it("零成本识别各章强钩子母型与平收，汇总连续 >= 3 章压抑与连续 >= 2 章平收预警，严锁 %% 私密批注", async () => {
+    expect(SUPPRESS_STREAK_WARNING_CHAPTERS).toBe(3);
+    expect(FLAT_ENDING_STREAK_WARNING_CHAPTERS).toBe(2);
+
+    const listing = makeFourChapterListing();
+    const chapterData = {
+      c1: {
+        title: "夜雨受挫",
+        hash: "hash-c1",
+        body:
+          "林知远在堂前受辱重伤，又遭人栽赃污蔑被迫停职退让。\n" +
+          "%% 绝密批注：幕后黑手其实是州府通判，话音未落破门而入的假钩子绝不能被扫描！\n" +
+          "回到客栈后，他吹灭油灯，躺在床上沉沉睡去。",
+      },
+      c2: {
+        title: "孤城困局",
+        hash: "hash-c2",
+        body:
+          "次日查封令下达，林知远负伤败退，赔偿欠下巨债，在围困与搜捕中陷入劣势。\n" +
+          "夜深之后，众人各自回房睡了。",
+      },
+      c3: {
+        title: "暗巷绝境",
+        hash: "hash-c3",
+        body:
+          "第三日证人失手被捕，林知远走投无路陷入绝境，再度受辱被迫退让。\n" +
+          "话音未落，门外忽然传来踹开木门的巨响，三道黑影持刀破门逼近！",
+      },
+      c4: {
+        title: "破门惊变",
+        hash: "hash-c4",
+        body:
+          "林知远当场亮出铁证反击揭穿骗局，对手面如死灰哑口无言，一举翻盘逆转掌控主动！\n" +
+          "桌上那枚破碎的玉佩背面，赫然刻着失踪十年的禁军编号！",
+      },
+    } as const;
+
+    const client = makeFakeClient(chapterData, {});
+    const report = await loadBookRadar(client, listing);
+
+    expect(report.totalChapters).toBe(4);
+    // c1 与 c2 均为平收（且 %% 中的危机词绝不污染 c1 的平收判定），c3 与 c4 均为强钩子
+    expect(report.chapterRhythms.map((r) => r.hookTier)).toEqual(["flat", "flat", "strong", "strong"]);
+    expect(report.chapterRhythms[0]?.hookTag).toBe("平收");
+    expect(report.chapterRhythms[1]?.hookTag).toBe("平收");
+    expect(report.chapterRhythms[2]?.hookTag).toBe("强钩子·危机");
+    expect(report.chapterRhythms[3]?.hookTag).toContain("强钩子");
+
+    // c1..c3 连续 3 章 suppress，c4 为 payoff
+    expect(report.chapterRhythms.map((r) => r.pacingPhase)).toEqual([
+      "suppress",
+      "suppress",
+      "suppress",
+      "payoff",
+    ]);
+    expect(report.maxSuppressStreak).toBe(3);
+    expect(report.maxFlatEndingStreak).toBe(2);
+
+    // 触发 1 条连续 3 章压抑预警 + 1 条连续 2 章平收预警
+    expect(report.rhythmAlerts.map((a) => a.kind)).toEqual(["suppress_streak", "flat_streak"]);
+    const suppressAlert = report.rhythmAlerts.find((a) => a.kind === "suppress_streak")!;
+    expect(suppressAlert.count).toBe(3);
+    expect(suppressAlert.fromChapterId).toBe("c1");
+    expect(suppressAlert.toChapterId).toBe("c3");
+
+    const flatAlert = report.rhythmAlerts.find((a) => a.kind === "flat_streak")!;
+    expect(flatAlert.count).toBe(2);
+    expect(flatAlert.fromChapterId).toBe("c1");
+    expect(flatAlert.toChapterId).toBe("c2");
+
+    // 平收章 tailSource 携带真实 fileHashHex 与公开尾句，绝不含 %% 私密文本或私密伏笔 note
+    expect(report.chapterRhythms[0]?.tailSource).toMatchObject({
+      chapter: "c1",
+      fileHashHex: "hash-c1",
+    });
+    expect(report.chapterRhythms[0]?.tailSource?.quote).toContain("沉沉睡去");
+    expect(JSON.stringify(report)).not.toContain("州府通判");
+    expect(JSON.stringify(report)).not.toContain(SECRET_NOTE_A);
+    expect(JSON.stringify(report)).not.toContain(SECRET_NOTE_B);
+
+    // 渲染雷达视图：验证钩子微标签、预警横幅与可点击的平收定位按钮，且保留既有标题
+    const scopeKey = buildImpactBookScopeKey(listing);
+    const radarState = {
+      ...createImpactModalState(scopeKey),
+      open: true,
+      activeTab: "radar" as const,
+      radar: report,
+    };
+    const radarHtml = renderToStaticMarkup(
+      createElement(StudioImpactDialogBody, {
+        listing,
+        state: radarState,
+        onClose: () => {},
+        onChoiceChange: () => {},
+        onTermChange: () => {},
+        onProposalChange: () => {},
+        onSubmit: () => {},
+        onPickQuick: () => {},
+        onToggleThreadNote: () => {},
+        onOpenRow: () => {},
+      }),
+    );
+
+    expect(radarHtml).toContain("各章字数与对白节奏（共 4 章）");
+    expect(radarHtml).toContain('data-testid="radar-rhythm-alerts"');
+    expect(radarHtml).toContain('data-alert-kind="suppress_streak"');
+    expect(radarHtml).toContain('data-alert-kind="flat_streak"');
+    expect(radarHtml).toContain('data-testid="radar-hook-jump"');
+    expect(radarHtml).toContain('data-testid="radar-hook-badge"');
+    expect(radarHtml).toContain("强钩子·危机");
+    expect(radarHtml).toContain(">平收</button>");
+    expect(radarHtml).toContain("全书节奏与伏笔账本");
+    expect(radarHtml).not.toContain(">改设定查波及<");
+  });
+
+  it("traceImpact 句级匹配不把 FTS 片段边缘覆盖的无关前句误标为「正文提到」", async () => {
+    const listing = makeListing();
+    const para = "“陆远，今晚这趟船不载货，只渡一只黑漆木匣。”温九把青铜锁往船舷一磕，锁梁咔嚓断成两截。";
+    const fakeClient = makeFakeClient(
+      {
+        c1: {
+          kind: "chapter",
+          mountId: "m1",
+          id: "c1",
+          volumeId: "v1",
+          volumeTitle: "第一卷",
+          order: 1,
+          title: "断铃夜渡",
+          relPath: "manuscript/v1/01.md",
+          pov: null,
+          worldAsOf: null,
+          povChanges: [],
+          styleId: null,
+          note: null,
+          diagnostics: [],
+          frontmatter: {},
+          body: para,
+          rawText: para,
+          fileHashHex: "hash-c1",
+          checkoutToken: null,
+          hasBom: false,
+          lineEnding: "LF",
+          hasOrderConflict: false,
+          orderConflictPaths: [],
+        },
+      },
+      {
+        "text:青铜锁": [
+          {
+            chapterId: "c1",
+            chapterTitle: "断铃夜渡",
+            fileHashHex: "hash-c1",
+            fromU16: 0,
+            toU16: para.length,
+            quote: para,
+            prefix: "",
+            suffix: "",
+          },
+        ],
+      },
+    );
+    const impact = await traceImpact(fakeClient, listing, "", "青铜锁");
+    expect(impact.groups).toHaveLength(1);
+    const rows = impact.groups[0]!.rows;
+    expect(rows.some((row) => row.source.quote.includes("只渡一只黑漆木匣") && row.reason.includes("正文提到"))).toBe(false);
+    expect(rows.some((row) => row.source.quote.includes("青铜锁") && row.direct && row.reason.includes("正文提到「青铜锁」"))).toBe(true);
+  });
+
+  it("低于连续阈值的单章平收或两章蓄力不产生噪音预警", () => {
+    const listing = makeListing();
+    const bodies = new Map<string, string>([
+      ["c1", "林知远受辱负伤被迫退让。\n他吹灭油灯，躺在床上沉沉睡去。"],
+      ["c2", "林知远仍在劣势中周旋受挫。\n话音未落，窗外忽然传来破门巨响，黑影持刀逼近！"],
+    ]);
+    const report = computeBookRadar(listing, bodies);
+    expect(report.maxSuppressStreak).toBe(2);
+    expect(report.maxFlatEndingStreak).toBe(1);
+    expect(report.rhythmAlerts).toEqual([]);
   });
 });

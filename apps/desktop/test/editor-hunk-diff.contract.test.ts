@@ -1,6 +1,9 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { history, undo } from "@codemirror/commands";
-import { EditorState } from "@codemirror/state";
+import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { privateNoteRanges } from "@zhibi/narrative";
 import {
@@ -9,10 +12,20 @@ import {
   type ParagraphDiffHunk,
 } from "../src/renderer/editor-hunk-diff.js";
 import {
+  CHAPTER_BODY_PLACEHOLDER,
+  computeEditorPopoverPosition,
+  computePlusGhostDecorations,
+  dispatchAcceptAllHunks,
+  dispatchAcceptHunk,
   hunkDiffField,
   removeHunkEffect,
+  resolveSelectionCraftChip,
   setHunkReviewEffect,
 } from "../src/renderer/ChapterEditor.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const editorFlowCssPath = path.resolve(__dirname, "../src/renderer/editor-flow.css");
+const chapterHeaderCssPath = path.resolve(__dirname, "../src/renderer/chapter-header.css");
 
 function applySingle(doc: string, hunk: ParagraphDiffHunk): string {
   const resolved = resolveHunkRange(doc, hunk);
@@ -357,5 +370,218 @@ describe("CM6 hunkDiffField 状态机与撤销安全契约", () => {
     });
     expect(ok).toBe(true);
     expect(undone.doc.toString()).toBe(base);
+  });
+});
+
+describe("编辑器浮层双向 Flip 避让、位置感知技法芯片、+++ 幽灵胶囊与热区/变量契约", () => {
+  it("computeEditorPopoverPosition：空间充足时置底，1000×660 下半屏触底自动 Flip 上翻且左右边界严格 Clamp", () => {
+    // 1. 上半屏空间充足 -> placement = "bottom"
+    const upper = computeEditorPopoverPosition({
+      anchorTop: 140,
+      anchorBottom: 166,
+      anchorLeft: 220,
+      width: 512,
+      height: 104,
+      viewportWidth: 1000,
+      viewportHeight: 660,
+      minTop: 56,
+      pad: 16,
+    });
+    expect(upper).toEqual({
+      left: 220,
+      top: 174,
+      placement: "bottom",
+    });
+
+    // 2. 1000×660 矮窗下半屏：下方不足 104px -> 自动翻转到选区上方（底边 <= anchorTop，零遮挡正编辑行），右侧越界自动左收
+    const lower = computeEditorPopoverPosition({
+      anchorTop: 548,
+      anchorBottom: 574,
+      anchorLeft: 760,
+      width: 512,
+      height: 104,
+      viewportWidth: 1000,
+      viewportHeight: 660,
+      minTop: 56,
+      pad: 16,
+    });
+    expect(lower.placement).toBe("top");
+    expect(lower.left).toBe(1000 - 512 - 16);
+    expect(lower.top).toBe(548 - 8 - 104);
+    expect(lower.top + 104).toBeLessThanOrEqual(548);
+
+    // 3. 左边缘负坐标与极端窄矮视口 -> 严格 Clamp 在 [pad, max] 与 [minTop, maxTop] 内，绝不越界
+    const clamped = computeEditorPopoverPosition({
+      anchorTop: 130,
+      anchorBottom: 156,
+      anchorLeft: -40,
+      width: 512,
+      height: 160,
+      viewportWidth: 420,
+      viewportHeight: 240,
+      minTop: 56,
+      pad: 16,
+    });
+    expect(clamped.left).toBe(16);
+    expect(clamped.top).toBeGreaterThanOrEqual(56);
+    expect(clamped.top).toBeLessThanOrEqual(Math.max(56, 240 - 160 - 16));
+  });
+
+  it("resolveSelectionCraftChip：按选区位置精确切换黄金开篇抓手 / 埋反转 / 章末留钩子", () => {
+    // 选区起点 <= 520 -> 黄金开篇抓手
+    expect(resolveSelectionCraftChip(0, 120, 2400)).toMatchObject({
+      label: "黄金开篇抓手",
+      craftMode: "opening_grab",
+    });
+    expect(resolveSelectionCraftChip(520, 620, 2400)).toMatchObject({
+      label: "黄金开篇抓手",
+      craftMode: "opening_grab",
+    });
+
+    // 章中（起点 > 520 且距章尾 > 420）-> 埋反转
+    expect(resolveSelectionCraftChip(521, 900, 2400)).toMatchObject({
+      label: "埋反转",
+      craftMode: "plot_reversal",
+    });
+
+    // 距章尾 <= 420 -> 章末留钩子
+    expect(resolveSelectionCraftChip(1800, 1980, 2400)).toMatchObject({
+      label: "章末留钩子",
+      craftMode: "chapter_hook",
+    });
+    expect(resolveSelectionCraftChip(2100, 2400, 2400)).toMatchObject({
+      label: "章末留钩子",
+      craftMode: "chapter_hook",
+    });
+
+    // 短章（docLength = 420）首段返回黄金开篇抓手，末段（330..420）返回章末留钩子
+    expect(resolveSelectionCraftChip(0, 110, 420)).toMatchObject({
+      label: "黄金开篇抓手",
+      craftMode: "opening_grab",
+    });
+    expect(resolveSelectionCraftChip(330, 420, 420)).toMatchObject({
+      label: "章末留钩子",
+      craftMode: "chapter_hook",
+    });
+  });
+
+  it("空白占位符保留既有前缀，且行尾 +++ 幽灵胶囊仅在非组字公开行尾出现、零文档污染", () => {
+    expect(CHAPTER_BODY_PLACEHOLDER.startsWith("开始写正文…")).toBe(true);
+    expect(CHAPTER_BODY_PLACEHOLDER).toContain("⌘K");
+    expect(CHAPTER_BODY_PLACEHOLDER).toContain("+++");
+
+    const countWidgets = (state: EditorState, opts?: { composing?: boolean; frozen?: boolean }) => {
+      const decos = computePlusGhostDecorations(state, opts);
+      let count = 0;
+      decos.between(0, state.doc.length, () => {
+        count += 1;
+      });
+      return count;
+    };
+
+    const docWithPlus = "门外风雪骤紧+++";
+    const activeState = EditorState.create({
+      doc: docWithPlus,
+      selection: EditorSelection.cursor(docWithPlus.length),
+    });
+    expect(countWidgets(activeState)).toBe(1);
+    expect(activeState.doc.toString()).toBe(docWithPlus);
+
+    // 组字态、冻结态、有选区、光标不在行尾、删掉一个 +、或位于 %% 私密批注行均不渲染
+    expect(countWidgets(activeState, { composing: true })).toBe(0);
+    expect(countWidgets(activeState, { frozen: true })).toBe(0);
+    expect(
+      countWidgets(
+        EditorState.create({
+          doc: docWithPlus,
+          selection: EditorSelection.range(0, docWithPlus.length),
+        }),
+      ),
+    ).toBe(0);
+    expect(
+      countWidgets(
+        EditorState.create({
+          doc: "门外风雪骤紧++",
+          selection: EditorSelection.cursor("门外风雪骤紧++".length),
+        }),
+      ),
+    ).toBe(0);
+    const privatePlus = "%% 私密备注+++";
+    expect(
+      countWidgets(
+        EditorState.create({
+          doc: privatePlus,
+          selection: EditorSelection.cursor(privatePlus.length),
+        }),
+      ),
+    ).toBe(0);
+  });
+
+  it("editor-flow.css 5 处交互热区均 >= 28px 且具备方向感知微弹入；chapter-header.css 清零失效幽灵变量", () => {
+    const flowCss = fs.readFileSync(editorFlowCssPath, "utf8");
+    for (const selector of [
+      ".inline-critique-close-icon",
+      ".cm-hunk-btn",
+      ".inline-ai-chip",
+      ".daily-target-chip",
+      ".zstudio-taste-chip",
+    ]) {
+      const escaped = selector.replace(".", "\\.");
+      const block = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`, "u").exec(flowCss);
+      expect(block, `缺少 ${selector} 样式块`).not.toBeNull();
+      const minH = /min-height:\s*(\d+)px/u.exec(block![1]!);
+      expect(Number(minH?.[1] ?? 0), `${selector} min-height 必须 >= 28px`).toBeGreaterThanOrEqual(28);
+    }
+    expect(flowCss).toContain(".cm-plus-ghost-hint");
+    expect(flowCss).toContain('data-placement="top"');
+    expect(flowCss).toContain('data-placement="bottom"');
+    expect(flowCss).toContain("prefers-reduced-motion: reduce");
+
+    const headerCss = fs.readFileSync(chapterHeaderCssPath, "utf8");
+    expect(headerCss).not.toContain("var(--warn)");
+    expect(headerCss).not.toContain("var(--bg-canvas)");
+    expect(headerCss).not.toContain("var(--font-prose-serif)");
+    expect(headerCss).toContain("var(--signal-warn)");
+    expect(headerCss).toContain("var(--surface-subtle)");
+    expect(headerCss).toContain("var(--font-reading)");
+  });
+
+  it("dispatchAcceptAllHunks 与 dispatchAcceptHunk 采纳后折叠残留选区，避免触发幽灵选区浮条", () => {
+    const base = "旧第一段内容。\n第二段保持不变。";
+    const proposed = "改写后的全新第一段内容。\n第二段保持不变。";
+    const hunks = computeParagraphHunks(base, proposed);
+    expect(hunks).toHaveLength(1);
+
+    const makeMockView = (initialState: EditorState) => {
+      const mock = {
+        state: initialState,
+        compositionStarted: false,
+        dispatch(spec: Parameters<EditorState["update"]>[0]) {
+          mock.state = mock.state.update(spec).state;
+        },
+      };
+      return mock as unknown as EditorView;
+    };
+
+    const initial = EditorState.create({
+      doc: base,
+      selection: EditorSelection.range(0, "旧第一段内容。".length),
+      extensions: [history(), hunkDiffField],
+    }).update({
+      effects: setHunkReviewEffect.of({ label: "化平为奇", hunks }),
+    }).state;
+
+    const viewAll = makeMockView(initial);
+    expect(viewAll.state.selection.main.empty).toBe(false);
+    expect(dispatchAcceptAllHunks(viewAll)).toBe(true);
+    expect(viewAll.state.doc.toString()).toBe(proposed);
+    expect(viewAll.state.selection.main.empty).toBe(true);
+    expect(viewAll.state.selection.main.head).toBe("改写后的全新第一段内容。".length);
+
+    const viewOne = makeMockView(initial);
+    expect(dispatchAcceptHunk(viewOne, hunks[0]!.id)).toBe(true);
+    expect(viewOne.state.doc.toString()).toBe(proposed);
+    expect(viewOne.state.selection.main.empty).toBe(true);
+    expect(viewOne.state.selection.main.head).toBe("改写后的全新第一段内容。".length);
   });
 });

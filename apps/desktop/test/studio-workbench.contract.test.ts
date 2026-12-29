@@ -1,8 +1,12 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { BookWorkspaceListing, WorkspacePortClient } from "@zhibi/book/client";
 import type {
+  ChapterSealBundle,
   OfficialTarget,
   StudioMaterial,
   StudioPreview,
@@ -10,7 +14,12 @@ import type {
   WritingTarget,
 } from "../src/shared/studio-contract.js";
 import type { StudioClient } from "../src/renderer/studio-client.js";
-import { StudioDesk } from "../src/renderer/StudioDesk.js";
+import {
+  buildNextChapterHandoffView,
+  NextChapterHandoffCard,
+  resolveEligibleSealCharacterPool,
+  StudioDesk,
+} from "../src/renderer/StudioDesk.js";
 import { findPassages } from "../src/renderer/StudioManuscript.js";
 import { analyzeProseQuality, createProseSpanBuilder } from "../src/shared/prose-quality.js";
 import { locateSpan } from "../src/shared/studio-contract.js";
@@ -881,5 +890,331 @@ describe("UI-P0-3：本地 preview 调度器去抖、过时抛弃、IME 保护�
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("Wave 2：选区浮条 ⌘K 互斥、空书点火降噪、双时态封章角色池、下章承接卡与微表面 CSS", () => {
+  function renderDesk(overrides: Partial<Parameters<typeof StudioDesk>[0]> = {}) {
+    return renderToStaticMarkup(
+      createElement(StudioDesk, {
+        client: makeDummyStudioClient(),
+        listing: makeListing(true),
+        profiles: [{ id: "p1", displayName: "主力模型", providerLabel: "OpenAI", model: "gpt", configured: true }],
+        profileStates: { p1: { state: "ready", stateVersion: 1 } },
+        profilesCorrupt: false,
+        chapterId: "ch_1",
+        hasSelection: false,
+        session: null,
+        maintenanceEpoch: 0,
+        onPlant: () => {},
+        onDockChange: () => {},
+        onSplitChange: () => {},
+        visible: false,
+        onShow: () => {},
+        onClose: () => {},
+        captureTarget: async () => chapterTarget,
+        onAdopt: async () => "ch_1",
+        onReadChapter: () => {},
+        onFocusBody: () => {},
+        onOpenSource: () => {},
+        onConfigure: async () => {},
+        factClient: makeDummyFactClient(),
+        onFactSaved: () => {},
+        ...overrides,
+      }),
+    );
+  }
+
+  it("inlineAiOpen=true 时彻底隐藏选区浮条；传入 onRequestInlineAi 时首项新增原位改写 ⌘K 并保留原 6 按钮顺序", () => {
+    const hiddenHtml = renderDesk({ visible: false, hasSelection: true, inlineAiOpen: true, onRequestInlineAi: () => {} });
+    expect(hiddenHtml).not.toContain('data-testid="studio-selection-bar"');
+
+    const morphHtml = renderDesk({ visible: false, hasSelection: true, inlineAiOpen: false, onRequestInlineAi: () => {} });
+    expect(morphHtml).toContain('data-testid="studio-selection-bar"');
+    expect(morphHtml).toContain("原位改写 ⌘K");
+    const expectedOrder = [
+      "studio-inline-ai-trigger",
+      "studio-polish-formal",
+      "studio-discuss-quote",
+      "studio-check-passage",
+      "thread-plant",
+      "studio-record-fact",
+      "studio-extract-fact",
+    ];
+    let lastPos = -1;
+    for (const id of expectedOrder) {
+      const pos = morphHtml.indexOf(`data-testid="${id}"`);
+      expect(pos, `${id} 应按既定顺序存在`).toBeGreaterThan(lastPos);
+      lastPos = pos;
+    }
+  });
+
+  it("空书欢迎区挂载单行 <=3 枚起手胶囊（含 studio-ignite-btn）、标记 data-empty-welcome 且去黑话", () => {
+    const html = renderDesk({ visible: true, listing: makeListing(false), chapterId: null });
+    expect(html).toContain('data-empty-welcome="true"');
+    expect(html).toContain('data-testid="studio-quick-prompts"');
+    expect(html).toContain('data-testid="studio-ignite-btn"');
+    expect(html).toContain("✨ 帮我搭 3 个抓人开局");
+    const chipMatches = html.match(/class="zstudio-quick-chip(?:\s+[^"]*)?"/g) ?? [];
+    expect(chipMatches.length).toBeLessThanOrEqual(3);
+    expect(chipMatches.length).toBeGreaterThanOrEqual(1);
+    expect(html).toContain("写两版挑一版");
+    expect(html).not.toContain("双写法赛马");
+
+    // 带半句灵感进入空书时，依然保留「✨ 帮我搭 3 个抓人开局」，仅收起空白填空模板
+    const prefilledHtml = renderDesk({
+      visible: true,
+      listing: makeListing(false),
+      chapterId: null,
+      firstChapterIdea: "老街钟表铺深夜收到一块停在明早七点的怀表",
+    });
+    expect(prefilledHtml).toContain('data-testid="studio-ignite-btn"');
+    expect(prefilledHtml).not.toContain('data-testid="studio-slot-conflict"');
+    expect(prefilledHtml).not.toContain('data-testid="studio-slot-protagonist"');
+  });
+
+  it("封章角色池严守双时态顺序、worldAsOf 时点、文件哈希一致与 rehearsal <= 8 人硬上限", () => {
+    const chapters = [1, 2, 3, 4].map((n) => ({
+      id: `ch_${n}`,
+      volumeId: "v1",
+      volumeIndex: 0,
+      order: n,
+      title: `第${n}章`,
+      relPath: `manuscript/vol-1/0${n}.md`,
+      fileHashHex: `hash-${n}`,
+      checkoutToken: `tok-${n}`,
+      hasOrderConflict: false,
+      pov: null,
+      styleId: null,
+      wordCount: 500,
+    })) as unknown as BookWorkspaceListing["chapters"];
+
+    const entities = [
+      { id: "e_1", relPath: "codex/1.yaml", kind: "character", name: "主角甲", aliases: ["小甲"], factCount: 1 },
+      { id: "e_2", relPath: "codex/2.yaml", kind: "character", name: "搭档乙", aliases: [], factCount: 1 },
+    ] as unknown as BookWorkspaceListing["entities"];
+
+    const makeSeal = (chapterId: string, fileHashHex: string, activeCharacters: readonly string[]): ChapterSealBundle => ({
+      chapterId,
+      chapterTitle: chapterId,
+      fileHashHex,
+      generatedAt: 1,
+      oneLiner: "摘要",
+      sceneBeats: "节拍",
+      tensionScore: 70,
+      activeCharacters,
+      factProposals: [],
+      voiceprints: [],
+    });
+
+    const seals: readonly ChapterSealBundle[] = [
+      makeSeal("ch_1", "hash-1", ["小甲", "配角丙", "配角丁"]),
+      makeSeal("ch_2", "hash-2", ["配角戊", "配角己", "配角庚"]),
+      makeSeal("ch_3", "hash-3", ["配角辛", "配角壬", "配角癸"]),
+      makeSeal("ch_4", "hash-4", ["未来反派BOSS"]),
+    ];
+
+    // 1) 编辑/讨论第 3 章时：仅合并 ch_1、ch_2，严禁混入当前章 ch_3 与未来章 ch_4
+    const atCh3 = resolveEligibleSealCharacterPool({
+      chapters,
+      entities,
+      seals,
+      targetMode: { kind: "chapter", chapterId: "ch_3" },
+    });
+    expect(atCh3.characterNames).toEqual(["主角甲", "搭档乙", "配角丙", "配角丁", "配角戊", "配角己", "配角庚"]);
+    expect(atCh3.characterNames).not.toContain("配角辛");
+    expect(atCh3.characterNames).not.toContain("未来反派BOSS");
+    // 已有实体别名“小甲”不重复进入 sealOnlyCharacters
+    expect(atCh3.sealOnlyCharacters).not.toContain("小甲");
+
+    // 2) 接 ch_3 续写第 4 章时：合并 ch_1..ch_3（共 10 人），rehearsalCast 强制截断至 8 人，且仍排除未来章 ch_4
+    const appendAfterCh3 = resolveEligibleSealCharacterPool({
+      chapters,
+      entities,
+      seals,
+      targetMode: { kind: "append", precedingChapterId: "ch_3" },
+    });
+    expect(appendAfterCh3.characterNames).toHaveLength(10);
+    expect(appendAfterCh3.characterNames).not.toContain("未来反派BOSS");
+    expect(appendAfterCh3.rehearsalCast).toHaveLength(8);
+    expect(appendAfterCh3.rehearsalCast).toEqual(appendAfterCh3.characterNames.slice(0, 8));
+
+    // 3) worldAsOf 闪回至 ch_2 章首时：仅允许 ch_1；闪回至 ch_2 章尾时：允许 ch_1、ch_2
+    const flashbackStart = resolveEligibleSealCharacterPool({
+      chapters,
+      entities,
+      seals,
+      targetMode: { kind: "append", precedingChapterId: "ch_3" },
+      worldAsOf: { chapter: "ch_2", edge: "start" },
+    });
+    expect(flashbackStart.characterNames).toEqual(["主角甲", "搭档乙", "配角丙", "配角丁"]);
+
+    const flashbackEnd = resolveEligibleSealCharacterPool({
+      chapters,
+      entities,
+      seals,
+      targetMode: { kind: "append", precedingChapterId: "ch_3" },
+      worldAsOf: { chapter: "ch_2", edge: "end" },
+    });
+    expect(flashbackEnd.characterNames).toContain("配角戊");
+    expect(flashbackEnd.characterNames).not.toContain("配角辛");
+
+    // 4) 文件哈希失配（正文已改未重封章）与不限章节（none）严禁并入过期/跨界封章角色
+    const staleHashPool = resolveEligibleSealCharacterPool({
+      chapters,
+      entities,
+      seals,
+      targetMode: { kind: "append", precedingChapterId: "ch_2" },
+      liveChapterHashes: new Map([["ch_2", "dirty-unsaved-hash"]]),
+    });
+    expect(staleHashPool.characterNames).toEqual(["主角甲", "搭档乙", "配角丙", "配角丁"]);
+
+    const unscopedPool = resolveEligibleSealCharacterPool({
+      chapters,
+      entities,
+      seals,
+      targetMode: { kind: "none" },
+    });
+    expect(unscopedPool.characterNames).toEqual(["主角甲", "搭档乙"]);
+
+    // 5) 真实 BookChapterSummary 不含内联 fileHashHex：未完成磁盘哈希读取前严格 fail-closed，读取核验后正常解锁
+    const summaryOnlyChapters = chapters.map(({ id, volumeId, volumeIndex, order, title, relPath, hasOrderConflict, pov, styleId }) => ({
+      id,
+      volumeId,
+      volumeTitle: "第一卷",
+      volumeIndex,
+      order,
+      title,
+      relPath,
+      hasOrderConflict,
+      orderConflictPaths: [],
+      pov,
+      styleId,
+    })) as unknown as BookWorkspaceListing["chapters"];
+
+    const unverifiedPool = resolveEligibleSealCharacterPool({
+      chapters: summaryOnlyChapters,
+      entities,
+      seals,
+      targetMode: { kind: "append", precedingChapterId: "ch_1" },
+      liveChapterHashes: new Map(),
+    });
+    expect(unverifiedPool.characterNames).toEqual(["主角甲", "搭档乙"]);
+
+    const verifiedPool = resolveEligibleSealCharacterPool({
+      chapters: summaryOnlyChapters,
+      entities,
+      seals,
+      targetMode: { kind: "append", precedingChapterId: "ch_1" },
+      liveChapterHashes: new Map([["ch_1", "hash-1"]]),
+    });
+    expect(verifiedPool.characterNames).toEqual(["主角甲", "搭档乙", "配角丙", "配角丁"]);
+  });
+
+  it("NextChapterHandoffCard 准确聚合上章定格、连续 >=3 章压抑预警、第 2-5 章节奏胶囊与双擎按钮，且绝不泄露 %% 批注与未公开伏笔", () => {
+    const chapters = [1, 2, 3].map((n) => ({
+      id: `ch_${n}`,
+      volumeId: "v1",
+      volumeIndex: 0,
+      order: n,
+      title: `第${n}章`,
+      relPath: `manuscript/vol-1/0${n}.md`,
+      fileHashHex: `hash-${n}`,
+      checkoutToken: `tok-${n}`,
+      hasOrderConflict: false,
+      pov: null,
+      styleId: null,
+      wordCount: 800,
+    })) as unknown as BookWorkspaceListing["chapters"];
+
+    const suppressSeal = (n: number): ChapterSealBundle => ({
+      chapterId: `ch_${n}`,
+      chapterTitle: `第${n}章`,
+      fileHashHex: `hash-${n}`,
+      generatedAt: n,
+      oneLiner: `第${n}章受挫`,
+      sceneBeats: "退守",
+      tensionScore: 76,
+      activeCharacters: ["沈砚", "阿乔"],
+      factProposals: [],
+      voiceprints: [],
+      pacingPhase: "suppress",
+      endingHookTier: "strong",
+    });
+
+    const SECRET_LINE = "%% 绝密批注：城主其实已经中毒";
+    const view = buildNextChapterHandoffView({
+      chapters,
+      preceding: chapters[2]!,
+      seals: [suppressSeal(1), suppressSeal(2)],
+      precedingBody: `沈砚重伤被迫退入暗巷，查封令贴满了渡口。\n${SECRET_LINE}`,
+      publicThreads: [
+        { id: "fs_pub", note: "带裂纹的铜牌", hasPublicPlant: true },
+        { id: "fs_priv", note: "未公开底牌绝不展示", hasPublicPlant: false },
+      ],
+      characterNames: ["沈砚", "阿乔"],
+    });
+
+    expect(view.nextChapterNumber).toBe(4);
+    expect(view.suppressStreak).toBe(3);
+    expect(view.suppressWarning).toBe(true);
+    expect(view.pacingHint?.chapterNumber).toBe(4);
+    expect(view.publicThreads.map((t) => t.id)).toEqual(["fs_pub"]);
+    expect(view.endStateSummary).not.toContain("绝密批注");
+
+    const html = renderToStaticMarkup(
+      createElement(NextChapterHandoffCard, {
+        view,
+        instruction: "",
+        weaveForeshadowIds: [],
+        disabled: false,
+        onApplyPacing: () => {},
+        onToggleThread: () => {},
+        onInsertActor: () => {},
+        onProactiveNext: () => {},
+        onPlotReversal: () => {},
+      }),
+    );
+    expect(html).toContain('data-testid="studio-next-handoff-card"');
+    expect(html).toContain('data-suppress-warning="true"');
+    expect(html).toContain("连续 3 章蓄力压抑未兑现");
+    expect(html).toContain('data-testid="studio-handoff-pacing-chip"');
+    expect(html).toContain('data-testid="studio-proactive-next-btn"');
+    expect(html).toContain("推荐 3 个下一步抓手");
+    expect(html).toContain('data-testid="studio-plot-reversal-btn"');
+    expect(html).toContain("设计反套路反转");
+    expect(html).not.toContain("绝密批注");
+    expect(html).not.toContain("未公开底牌绝不展示");
+
+    // 第 6 章以后不再强塞前五章节奏胶囊
+    const sixChapters = [1, 2, 3, 4, 5].map((n) => ({
+      ...chapters[0]!,
+      id: `ch_${n}`,
+      order: n,
+      title: `第${n}章`,
+      fileHashHex: `hash-${n}`,
+    })) as unknown as BookWorkspaceListing["chapters"];
+    const ch6View = buildNextChapterHandoffView({
+      chapters: sixChapters,
+      preceding: sixChapters[4]!,
+      seals: [],
+    });
+    expect(ch6View.nextChapterNumber).toBe(6);
+    expect(ch6View.pacingHint).toBeNull();
+  });
+
+  it("studio.css 与 companion.css 满足打字心流退隐、微高光内缘、无失效变量、无死样式与 >=28px 热区契约", () => {
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const studioCss = fs.readFileSync(path.resolve(dir, "../src/renderer/studio.css"), "utf8");
+    const companionCss = fs.readFileSync(path.resolve(dir, "../src/renderer/companion.css"), "utf8");
+
+    expect(studioCss).toContain(".workspace-center:has(.formal-stage .cm-focused) > .zstudio-launcher");
+    expect(studioCss).toContain("opacity: 0.46");
+    expect(studioCss).toContain(".zstudio-adopted-pill");
+    expect(studioCss).toContain('data-empty-welcome="true"');
+    expect(studioCss).toContain("inset 0 1px 0 var(--line-specular)");
+    expect(companionCss).toContain("inset 0 1px 0 var(--line-specular)");
+    expect(studioCss).not.toContain("--accent-2");
+    expect(studioCss).not.toContain(".shelf-landscape");
   });
 });

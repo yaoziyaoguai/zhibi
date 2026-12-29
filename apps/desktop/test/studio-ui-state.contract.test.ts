@@ -49,7 +49,10 @@ import {
   shouldSuppressTopError,
 } from "../src/renderer/StudioDesk.js";
 import { PassagePicker, StudioManuscript } from "../src/renderer/StudioManuscript.js";
-import { assembleStudioTask, evaluateSendReadiness, isEmptyContinuationPreview } from "../src/renderer/studio-preview-state.js";
+import { appendBriefPreference, BriefEditor, BRIEF_PREFERENCE_PRESETS, fillBriefFromDecision, VoicePair } from "../src/renderer/StudioBrief.js";
+import { assembleStudioTask, evaluateSendReadiness, isEmptyContinuationPreview, resolveStudioInstruction } from "../src/renderer/studio-preview-state.js";
+import { isOpenTaskFrameDirective, visibleCondition } from "../src/utility/creative-methods.js";
+import { studioCommand } from "../src/utility/studio-input.js";
 import {
   directionCardState,
   handoffQuotes,
@@ -985,6 +988,29 @@ describe("StudioNotes 方向卡状态分离与大纲矩阵定位", () => {
     expect(resolveDiscussionScrollTarget({ messages: [m4, m5], jumpToMatrix: true })).toEqual({
       kind: "bottom",
     });
+
+    // 带走向卡（无专业透镜）的回复定位到消息顶部，避免滚过 01/02 卡片；带专业透镜时仍直跳方向卡区
+    const mOptions = makeMessage({
+      id: "m-opts",
+      text: "先给三条截然不同的开局。",
+      options: [{ id: "o1", title: "雨夜来客", consequence: "当场卷入", scenes: ["敲门"] }],
+    });
+    expect(resolveDiscussionScrollTarget({ messages: [m4, mOptions], jumpToMatrix: false })).toEqual({
+      kind: "message",
+      messageId: "m-opts",
+      preferDirections: false,
+    });
+    const mExpertise = makeMessage({
+      id: "m-exp",
+      text: "科技推演结果。",
+      expertise: { rules: ["光速上限"], insights: [] },
+      options: [{ id: "o2", title: "信号延迟", consequence: "错判敌情", scenes: ["电台"] }],
+    });
+    expect(resolveDiscussionScrollTarget({ messages: [m4, mExpertise], jumpToMatrix: false })).toEqual({
+      kind: "message",
+      messageId: "m-exp",
+      preferDirections: true,
+    });
   });
 
   it("大纲矩阵导航覆盖顶栏与左栏全分支，首点定位、同主题重排、新开主题均不清空未发输入", () => {
@@ -1554,5 +1580,423 @@ describe("走向卡一键直写、逐段原位对比与 0 Token 伏笔节奏雷�
     expect(html).toContain('data-testid="impact-radar-panel"');
     expect(html).toContain('data-testid="radar-overdue-count"');
     expect(html).not.toContain(SECRET_NOTE);
+  });
+});
+
+describe("Wave 2：craftMode 任务组装、默认白话指令与 IPC 边界对齐", () => {
+  const validHash = "a".repeat(64);
+  const appendFirst: WritingTarget = {
+    kind: "append",
+    volumeId: "v1",
+    volumeTitle: "第一卷",
+    title: "第1章",
+    previous: null,
+  };
+  const appendNext: WritingTarget = {
+    kind: "append",
+    volumeId: "v1",
+    volumeTitle: "第一卷",
+    title: "第2章",
+    previous: { chapterId: "ch_1", title: "封仓夜", fileHashHex: validHash, checkoutToken: "t1" },
+  };
+  const reviseSpan = exactSpan("他吹灭油灯，躺在床上沉沉睡去。", 0, 15);
+  const reviseChapterTarget: OfficialTarget = {
+    ...chapterTarget,
+    fileHashHex: validHash,
+    span: reviseSpan,
+  };
+
+  const baseAssembly = {
+    topic: null,
+    target: appendNext,
+    profileId: "openai-1",
+    profileVersion: 1,
+    audition: false,
+    continuing: false,
+    allowDraft: false,
+    matrix: false,
+    restricted: false,
+    polish: undefined,
+    useCurrent: false,
+    changedDirection: false,
+    decisions: [],
+    taskFocus: null,
+    reply: undefined,
+    optionReply: undefined,
+    canUseLenses: false,
+    lensChoice: undefined,
+    sources: [],
+    scene: {},
+  } as const;
+
+  it("5 种 craftMode 均提供免打字白话默认指令（用户手写非空时优先），且讨论默认指令满足受限视角开放框架校验", () => {
+    for (const craftMode of ["story_ignite", "proactive_next", "plot_reversal", "chapter_hook"] as const) {
+      const text = resolveStudioInstruction({
+        instruction: "",
+        intent: "discuss",
+        audition: false,
+        continuing: false,
+        polish: undefined,
+        craftMode,
+        hasBriefOrDecisions: false,
+        taskFocus: null,
+      });
+      expect(text.trim().length).toBeGreaterThan(6);
+      expect(visibleCondition(text)).toBe(true);
+      expect(isOpenTaskFrameDirective(text)).toBe(true);
+    }
+
+    const openingText = resolveStudioInstruction({
+      instruction: "",
+      intent: "revise",
+      audition: false,
+      continuing: false,
+      polish: undefined,
+      craftMode: "opening_grab",
+      hasBriefOrDecisions: false,
+      taskFocus: null,
+    });
+    expect(openingText).toContain("开篇抓手");
+    expect(visibleCondition(openingText)).toBe(true);
+
+    const typedHookText = resolveStudioInstruction({
+      instruction: "",
+      intent: "revise",
+      audition: false,
+      continuing: false,
+      polish: undefined,
+      craftMode: "chapter_hook",
+      hookArchetype: "imminent_crisis",
+      hasBriefOrDecisions: false,
+      taskFocus: null,
+    });
+    expect(typedHookText).toContain("危机降临");
+    expect(visibleCondition(typedHookText)).toBe(true);
+
+    // 用户手写非空指令始终优先
+    expect(
+      resolveStudioInstruction({
+        instruction: "主角半夜收到一封没有邮戳的退票单",
+        intent: "discuss",
+        audition: false,
+        continuing: false,
+        polish: undefined,
+        craftMode: "story_ignite",
+        hasBriefOrDecisions: false,
+        taskFocus: null,
+      }),
+    ).toBe("主角半夜收到一封没有邮戳的退票单");
+  });
+
+  it("assembleStudioTask 精确透传合法 craftMode/hookArchetype，自动剥离跨意图非法组合并通过 studioCommand 校验", () => {
+    const igniteTask = assembleStudioTask({
+      ...baseAssembly,
+      target: appendFirst,
+      intent: "discuss",
+      instruction: "帮我构思三个抓人的第一章开局方案。",
+      craftMode: "story_ignite",
+      hookArchetype: "imminent_crisis",
+    });
+    expect(igniteTask.craftMode).toBe("story_ignite");
+    // hookArchetype 仅允许在 chapter_hook 下透传
+    expect(igniteTask.hookArchetype).toBeUndefined();
+    expect(() => studioCommand("run", { topicId: "t1", task: igniteTask })).not.toThrow();
+
+    // 从 continuing 切入 proactive_next / plot_reversal 讨论时自动剥离 continuation 与 pickup，防止 IPC 拒收
+    const proactiveFromContinuing = assembleStudioTask({
+      ...baseAssembly,
+      intent: "discuss",
+      continuing: true,
+      pickup: `source:${validHash}`,
+      instruction: "帮我设计三个贴合前文期待的下一步剧情抓手。",
+      craftMode: "proactive_next",
+    });
+    expect(proactiveFromContinuing.craftMode).toBe("proactive_next");
+    expect(proactiveFromContinuing.continuation).toBeUndefined();
+    expect(proactiveFromContinuing.pickup).toBeUndefined();
+    expect(() => studioCommand("run", { topicId: "t1", task: proactiveFromContinuing })).not.toThrow();
+
+    // chapter_hook 选区返修携带 hookArchetype
+    const hookRevise = assembleStudioTask({
+      ...baseAssembly,
+      intent: "revise",
+      target: reviseChapterTarget,
+      instruction: "改写章末收尾",
+      taskFocus: { span: reviseSpan, craftMode: "chapter_hook", hookArchetype: "cognitive_reversal" },
+    });
+    expect(hookRevise.craftMode).toBe("chapter_hook");
+    expect(hookRevise.hookArchetype).toBe("cognitive_reversal");
+    expect(() => studioCommand("run", { topicId: "t1", task: hookRevise })).not.toThrow();
+
+    // 非法组合（如 draft + story_ignite、无选区 + opening_grab、unstuck + craftMode）自动收敛剔除
+    expect(
+      assembleStudioTask({
+        ...baseAssembly,
+        intent: "draft",
+        instruction: "写整章",
+        craftMode: "story_ignite",
+      }).craftMode,
+    ).toBeUndefined();
+    expect(
+      assembleStudioTask({
+        ...baseAssembly,
+        intent: "revise",
+        target: { ...reviseChapterTarget, span: null },
+        instruction: "强化开篇",
+        craftMode: "opening_grab",
+      }).craftMode,
+    ).toBeUndefined();
+    expect(
+      assembleStudioTask({
+        ...baseAssembly,
+        intent: "discuss",
+        unstuck: true,
+        instruction: "反套路",
+        craftMode: "proactive_next",
+      }).craftMode,
+    ).toBeUndefined();
+  });
+
+  it("craftMode 特殊请求不覆写主实时预览摘要，且运行摘要显示白话动作名", async () => {
+    const seq = { current: 0 };
+    const data: StudioPreview = { materials: [], notices: [], blocked: false };
+    let synced = true;
+    await requestManualPreview(
+      seq,
+      { preview: async () => data },
+      null,
+      { task: makeTask({ intent: "discuss", craftMode: "proactive_next" }), syncLivePreview: true },
+      (res) => {
+        synced = res.syncLivePreview;
+      },
+    );
+    expect(synced).toBe(false);
+
+    const summary = formatRunSummary(
+      makeRun({ task: makeTask({ intent: "discuss", craftMode: "story_ignite" }) }),
+      [],
+      [{ id: "openai-1", displayName: "OpenAI 1" }],
+      () => "12:00",
+    );
+    expect(summary.main).toContain("开篇三选一");
+  });
+});
+
+describe("Wave 2：StudioManuscript RetentionPulseBar、强钩子微徽标与去黑话渲染契约", () => {
+  function renderManuscript(
+    candidateOverrides: Partial<StudioCandidate>,
+    propOverrides: Partial<Parameters<typeof StudioManuscript>[0]> = {},
+  ) {
+    const cand: StudioCandidate = {
+      ref: { id: "cand-1", version: 1 },
+      title: "封仓夜",
+      target: chapterTarget,
+      text: "“票在桌上，自己验。”他把钥匙推过去。\n\n话音未落，门外忽然传来撬锁的脆响！",
+      replacement: null,
+      parents: [],
+      decisions: [],
+      runId: "run-1",
+      scene: {},
+      at: 1,
+      ...candidateOverrides,
+    };
+    return renderToStaticMarkup(
+      createElement(StudioManuscript, {
+        candidate: cand,
+        materials: [],
+        versions: [cand],
+        compare: null,
+        compareOptions: [cand],
+        chapterId: chapterTarget.chapterId,
+        positions: new Map(),
+        jump: null,
+        edit: null,
+        busy: false,
+        onLocateIssue: () => {},
+        onPolishIssue: () => {},
+        onPick: () => {},
+        onAssignCompare: () => {},
+        onCompare: () => {},
+        onMerge: () => {},
+        onSwap: () => {},
+        onContinueRevision: () => {},
+        onDiscard: () => {},
+        onEdit: () => {},
+        onChange: () => {},
+        onSave: () => {},
+        onVariant: () => {},
+        onReview: () => {},
+        onRevise: () => {},
+        onOpenHunkDiff: () => {},
+        onReadChapter: () => {},
+        onAdopt: () => {},
+        ...propOverrides,
+      }),
+    );
+  }
+
+  it("强钩子整章候选稿仅在稿头静默显示微徽标，不挂载 RetentionPulseBar，去黑话且保留逐段原位对比原文案", () => {
+    const html = renderManuscript({});
+    expect(html).toContain('data-testid="studio-hook-badge"');
+    expect(html).toContain("强钩子 · 危机降临");
+    expect(html).not.toContain('data-testid="studio-retention-bar"');
+    expect(html).toContain("双稿对照 · A/B");
+    expect(html).not.toContain("赛马审稿");
+    expect(html).toContain('data-testid="studio-open-hunk-diff"');
+    expect(html).toContain("zstudio-hunk-trigger");
+    expect(html).toContain("逐段原位对比");
+  });
+
+  it("平淡断章整章候选稿挂载 RetentionPulseBar、5 母型下拉与一键「章末留钩子」", () => {
+    const html = renderManuscript({
+      text: "“账目核完了。”周砚秋合上册子。\n\n他洗漱一番后吹灭蜡烛，躺在床上沉沉睡去。",
+    });
+    expect(html).toContain('data-testid="studio-retention-bar"');
+    expect(html).toContain('data-testid="studio-hook-archetype-select"');
+    expect(html).toContain('data-testid="studio-craft-hook-btn"');
+    expect(html).toContain("章末留钩子");
+    expect(html).not.toContain('data-testid="studio-craft-opening-btn"');
+  });
+
+  it("慢热开篇仅在首章（isOpeningChapter=true）展示「强化开篇抓手」，非首章与局部选区替换稿均不误触发", () => {
+    const slowOpeningText =
+      "他缓缓睁开双眼，看着镜子里那张陌生年轻的脸，前世的记忆如潮水涌来。\n\n就在这时，门外突然传来急促的撞门声！";
+    const firstChapterHtml = renderManuscript({ text: slowOpeningText }, { isOpeningChapter: true });
+    expect(firstChapterHtml).toContain('data-testid="studio-retention-bar"');
+    expect(firstChapterHtml).toContain('data-testid="studio-craft-opening-btn"');
+    expect(firstChapterHtml).toContain("强化开篇抓手");
+
+    const laterChapterHtml = renderManuscript({ text: slowOpeningText }, { isOpeningChapter: false });
+    expect(laterChapterHtml).not.toContain('data-testid="studio-craft-opening-btn"');
+    expect(laterChapterHtml).not.toContain('data-testid="studio-retention-bar"');
+
+    // 局部选区替换稿（replacement !== null）不运行整章留存诊断条
+    const spanReplacementHtml = renderManuscript({
+      target: { ...chapterTarget, span: exactSpan("他躺在床上沉沉睡去。", 0, 10) },
+      text: "他躺在床上沉沉睡去。",
+      replacement: "他躺在床上沉沉睡去。",
+    });
+    expect(spanReplacementHtml).not.toContain('data-testid="studio-retention-bar"');
+    expect(spanReplacementHtml).not.toContain('data-testid="studio-hook-badge"');
+  });
+
+  it("QualityBar 识别直白流水账（flat_telling）并展示白话分类标签", () => {
+    const html = renderManuscript({
+      text: "听到这个消息，他心里非常愤怒，和对方激烈地争吵了一番。\n\n突然门外传来撬锁声！",
+    });
+    expect(html).toContain('data-testid="studio-quality-bar"');
+    expect(html).toContain("直白流水账");
+  });
+});
+
+describe("Wave 2：StudioBrief 白话化、一键回填防泄密与 VoicePair 写法副标题", () => {
+  const emptyTopic = {
+    id: "t1",
+    title: "测试主题",
+    revision: 1,
+    chapterIds: [],
+    updatedAt: 1,
+    messages: [],
+    decisions: [],
+    selectedDecisions: [],
+    candidates: [],
+    opinions: [],
+    runs: [],
+    adoptions: [],
+  };
+
+  it("100% 保留 5 个 studio-brief-* 输入框直出可见、白话可留空 placeholder、4 枚写法胶囊与公开回填防泄密", () => {
+    const SECRET = "幕后真凶其实是老站长私吞了赈灾银";
+    const dualTrackDecision = {
+      ref: { topicId: "t1", id: "d1", version: 1 },
+      messageId: "m1",
+      target: chapterTarget,
+      option: {
+        id: "opt-1",
+        title: "内鬼设局",
+        consequence: "老站长暗中销毁底账",
+        clue: "桌上多出一枚沾着煤灰的铜钥匙",
+        secret: SECRET,
+        scenes: ["推门查验票箱", "发现封条有二次火漆痕迹"],
+      },
+    };
+    const html = renderToStaticMarkup(
+      createElement(BriefEditor, {
+        topic: emptyTopic,
+        decisions: [dualTrackDecision],
+        busy: false,
+        onSave: () => {},
+        onLocate: () => {},
+      }),
+    );
+    for (const key of ["change", "cost", "visible", "preference", "keep"]) {
+      expect(html).toContain(`data-testid="studio-brief-${key}"`);
+    }
+    expect(html).toContain("可留空");
+    expect(html).toContain('data-testid="studio-brief-fill-decision"');
+    expect(html.match(/data-testid="studio-brief-pref-chip"/g)).toHaveLength(BRIEF_PREFERENCE_PRESETS.length);
+    expect(html).not.toContain(SECRET);
+
+    // 验证受限/悬疑双轨走向回填绝不混入 option.secret 及受限隐藏 title/consequence
+    const blank = { change: "", cost: "", visible: "", preference: "", keep: "" };
+    const filledDual = fillBriefFromDecision(blank, dualTrackDecision.option);
+    expect(JSON.stringify(filledDual)).not.toContain(SECRET);
+    expect(JSON.stringify(filledDual)).not.toContain("老站长");
+    expect(filledDual.visible).toContain("沾着煤灰的铜钥匙");
+
+    // 普通公开走向正常回填公开标题、代价与场景
+    const filledPublic = fillBriefFromDecision(blank, {
+      id: "opt-2",
+      title: "当众验秤",
+      consequence: "赢下口碑但得罪商会",
+      scenes: ["摆出标准砝码", "当街复称"],
+    });
+    expect(filledPublic.change).toBe("当众验秤");
+    expect(filledPublic.cost).toBe("赢下口碑但得罪商会");
+    expect(filledPublic.visible).toBe("摆出标准砝码 → 当街复称");
+
+    expect(appendBriefPreference("", "短句快节奏，靠动作推进")).toBe("短句快节奏，靠动作推进");
+    expect(appendBriefPreference("短句快节奏，靠动作推进", "短句快节奏，靠动作推进")).toBe("短句快节奏，靠动作推进");
+    expect(appendBriefPreference("短句快节奏", "多用潜台词")).toBe("短句快节奏；多用潜台词");
+  });
+
+  it("VoicePair 将写法差异 technique 提至样段正文上方作副标题，并保留 details 内选句保留按钮", () => {
+    const message: StudioMessage = {
+      id: "m-voice",
+      role: "assistant",
+      text: "",
+      options: [],
+      target: chapterTarget,
+      samples: [
+        { text: "他把算盘推到桌沿。铜珠撞出一声脆响。", technique: "外部器物动作压迫，零心理描写" },
+        { text: "“这账不对吧？”她指尖点在第三行墨迹上。", technique: "短对白切入，以反问抢占主动" },
+      ],
+    };
+    const html = renderToStaticMarkup(
+      createElement(VoicePair, {
+        message,
+        busy: false,
+        onPick: () => {},
+        onWrite: () => {},
+      }),
+    );
+    const techPos = html.indexOf('data-testid="studio-sample-technique"');
+    const samplePos = html.indexOf('data-testid="studio-sample"');
+    expect(techPos).toBeGreaterThan(0);
+    expect(samplePos).toBeGreaterThan(techPos);
+    expect(html).toContain("外部器物动作压迫，零心理描写");
+    expect(html).toContain('data-testid="studio-keep-line"');
+  });
+
+  it("选区浮条在左栏/顶栏交互时通过 focusin/pointerdown/click 稳定收起，重挂载时重算坐标并支持 .cm-selectionBackground 锚点回退", () => {
+    const deskSource = fs.readFileSync(
+      path.resolve(import.meta.dirname, "../src/renderer/StudioDesk.tsx"),
+      "utf8",
+    );
+    expect(deskSource).toContain("}, [hasSelection, visible, chapterId, inlineAiOpen, editorFocusInChrome]);");
+    expect(deskSource).toContain('paper.querySelector<HTMLElement>(".cm-selectionBackground")?.getBoundingClientRect()');
+    expect(deskSource).toContain('document.addEventListener("focusin", onChromeInteraction, true);');
+    expect(deskSource).toContain('document.addEventListener("pointerdown", onChromeInteraction, true);');
+    expect(deskSource).toContain('document.addEventListener("click", onChromeInteraction, true);');
   });
 });

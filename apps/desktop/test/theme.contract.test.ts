@@ -26,6 +26,8 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const paperCssPath = path.resolve(__dirname, "../src/shared/paper.css");
 const stylesCssPath = path.resolve(__dirname, "../src/renderer/styles.css");
+const bookshelfCssPath = path.resolve(__dirname, "../src/renderer/bookshelf.css");
+const firstChapterStartCssPath = path.resolve(__dirname, "../src/renderer/first-chapter-start.css");
 
 function createMemoryStorage(initial: Readonly<Record<string, string>> = {}): {
   readonly storage: ReadingStorageLike;
@@ -444,5 +446,76 @@ describe("paper.css 与 styles.css 六档语义字号、默认日夜与按钮热
       m[1]!.trim(),
     );
     expect(xxsRules).toEqual([".brand-mark small", ".chapter-number"]);
+  });
+
+  it("paper.css 暗色 5 级微表面阶梯（void -> rail -> studio -> stage -> elevated）亮度严格单调递增", () => {
+    const parseHexRgb = (hex: string): readonly [number, number, number] => {
+      const clean = hex.replace(/^#/, "");
+      expect(clean).toMatch(/^[0-9a-fA-F]{6}$/);
+      return [
+        Number.parseInt(clean.slice(0, 2), 16),
+        Number.parseInt(clean.slice(2, 4), 16),
+        Number.parseInt(clean.slice(4, 6), 16),
+      ];
+    };
+    const relativeLuminance = (hex: string): number => {
+      const [r, g, b] = parseHexRgb(hex).map((v) => {
+        const s = v / 255;
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+
+    const expectedLadder: ReadonlyArray<readonly [string, string, string]> = [
+      ["--bg-void", "#f6f6f4", "#111113"],
+      ["--bg-rail", "#f6f6f4", "#141417"],
+      ["--bg-studio", "#fafafa", "#17171b"],
+      ["--bg-stage", "#ffffff", "#1b1b1f"],
+      ["--bg-elevated", "#ffffff", "#222227"],
+    ];
+
+    const lightLums: number[] = [];
+    const darkLums: number[] = [];
+    const darkRgbs: Array<readonly [number, number, number]> = [];
+
+    for (const [token, expectedLight, expectedDark] of expectedLadder) {
+      const match = paperCss.match(
+        new RegExp(`${token}:\\s*light-dark\\(\\s*(#[0-9a-fA-F]{6})\\s*,\\s*(#[0-9a-fA-F]{6})\\s*\\);`),
+      );
+      expect(match, `缺少 ${token} 的 light-dark 定义`).not.toBeNull();
+      const [, lightHex, darkHex] = match!;
+      expect(lightHex!.toLowerCase()).toBe(expectedLight);
+      expect(darkHex!.toLowerCase()).toBe(expectedDark);
+      lightLums.push(relativeLuminance(lightHex!));
+      darkLums.push(relativeLuminance(darkHex!));
+      darkRgbs.push(parseHexRgb(darkHex!));
+    }
+
+    for (let i = 1; i < darkLums.length; i++) {
+      expect(darkLums[i]!).toBeGreaterThan(darkLums[i - 1]!);
+      expect(lightLums[i]!).toBeGreaterThanOrEqual(lightLums[i - 1]!);
+      // 暗色相邻层级至少拉开 >= 3 阶 RGB，杜绝 1 阶粘连
+      const prevRgb = darkRgbs[i - 1]!;
+      const currRgb = darkRgbs[i]!;
+      expect(currRgb[0] - prevRgb[0]).toBeGreaterThanOrEqual(3);
+      expect(currRgb[1] - prevRgb[1]).toBeGreaterThanOrEqual(3);
+      expect(currRgb[2] - prevRgb[2]).toBeGreaterThanOrEqual(3);
+    }
+    expect(lightLums.at(-1)!).toBeGreaterThan(lightLums[0]!);
+  });
+
+  it("书架与首章起步微表面升级：微高光内缘、柔和灵光提示、>=28px 追问胶囊、矿物书脊折痕与死样式清零", () => {
+    const bookshelfCss = fs.readFileSync(bookshelfCssPath, "utf8");
+    const firstStartCss = fs.readFileSync(firstChapterStartCssPath, "utf8");
+
+    expect(bookshelfCss).toMatch(/\.hero-composer-card\s*\{[^}]*inset 0 1px 0 var\(--line-specular\)/s);
+    expect(bookshelfCss).toMatch(/\.hero-composer-card:focus-within\s*\{[^}]*var\(--line-focus\)/s);
+    expect(bookshelfCss).toMatch(/\.hero-inline-hint\s*\{[^}]*background:\s*var\(--accent-soft\);/s);
+    expect(bookshelfCss).not.toMatch(/\.hero-inline-hint\s*\{[^}]*--signal-warn/s);
+    expect(bookshelfCss).toMatch(/\.hero-seed-spark-chip\s*\{[^}]*min-height:\s*28px;/s);
+    expect(bookshelfCss).toMatch(/\.hero-inline-hint-btn\s*\{[^}]*min-height:\s*28px;/s);
+    expect(bookshelfCss).toMatch(/\.book-spine\s*\{[^}]*inset 2px 0 0 rgba\(255,\s*255,\s*255,\s*0\.18\)/s);
+    expect(bookshelfCss).not.toMatch(/#ec4899|#f43f5e|#06b6d4/i);
+    expect(firstStartCss).not.toContain(".shelf-landscape");
   });
 });
