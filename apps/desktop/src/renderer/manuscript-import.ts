@@ -57,10 +57,29 @@ function stripQuotedYamlValue(raw: string): string {
   return trimmed;
 }
 
+function isLikelyYamlFrontmatter(header: string): boolean {
+  const lines = header.split("\n");
+  let seenTopKey = false;
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (trimmed.length === 0 || trimmed.startsWith("#")) continue;
+    if (/^[A-Za-z_][\w-]*[ \t]*:(?:[ \t].*|$)/u.test(rawLine)) {
+      seenTopKey = true;
+      continue;
+    }
+    if (seenTopKey && /^[ \t]+\S/u.test(rawLine)) {
+      continue;
+    }
+    return false;
+  }
+  return seenTopKey;
+}
+
 function stripMarkdownFrontmatter(text: string): { readonly title: string | null; readonly body: string } {
   const match = FRONTMATTER_BLOCK.exec(text);
   if (!match) return { title: null, body: text };
   const header = match[1] ?? "";
+  if (!isLikelyYamlFrontmatter(header)) return { title: null, body: text };
   const titleMatch = FRONTMATTER_TITLE.exec(header);
   const title = titleMatch ? stripQuotedYamlValue(titleMatch[1]!) : null;
   return { title: title && title.length > 0 ? title : null, body: text.slice(match[0].length) };
@@ -93,8 +112,15 @@ export function decodeManuscriptBytes(bytes: Uint8Array): {
     return { text: text.replace(/\r\n?/g, "\n"), encoding: "utf-8" };
   } catch (error) {
     if (!(error instanceof TypeError)) throw error;
-    const text = new TextDecoder("gb18030").decode(bytes);
-    return { text: text.replace(/\r\n?/g, "\n").replace(/^\uFEFF/, ""), encoding: "gb18030" };
+    try {
+      const text = new TextDecoder("gb18030", { fatal: true }).decode(bytes);
+      if (text.includes("\uFFFD")) {
+        throw new Error("解码结果包含替换字符，文件编码可能已损坏。");
+      }
+      return { text: text.replace(/\r\n?/g, "\n").replace(/^\uFEFF/, ""), encoding: "gb18030" };
+    } catch {
+      throw new Error("文件编码不完整或已损坏，无法按 UTF-8 或 GBK/GB18030 无损解码。");
+    }
   }
 }
 
@@ -129,7 +155,7 @@ function splitSingleDocument(
 
   const out: ImportedChapterDraft[] = [];
   const introText = preamble.join("\n").trim();
-  if (countVisibleChars(introText) >= 20) {
+  if (countVisibleChars(introText) > 0) {
     out.push({
       id: `${idPrefix}_0`,
       title: "序章",
@@ -162,7 +188,13 @@ export function parseImportedManuscriptFiles(
 
   if (sorted.length === 1) {
     const file = sorted[0]!;
-    const decoded = decodeManuscriptBytes(file.bytes);
+    let decoded: ReturnType<typeof decodeManuscriptBytes>;
+    try {
+      decoded = decodeManuscriptBytes(file.bytes);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(`「${file.name}」${detail}`);
+    }
     encodings.add(decoded.encoding);
     const isMd = /\.(?:md|markdown)$/iu.test(file.name);
     const fm = isMd ? stripMarkdownFrontmatter(decoded.text) : { title: null, body: decoded.text };
@@ -173,7 +205,13 @@ export function parseImportedManuscriptFiles(
   }
 
   sorted.forEach((file, index) => {
-    const decoded = decodeManuscriptBytes(file.bytes);
+    let decoded: ReturnType<typeof decodeManuscriptBytes>;
+    try {
+      decoded = decodeManuscriptBytes(file.bytes);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(`「${file.name}」${detail}`);
+    }
     encodings.add(decoded.encoding);
     const isMd = /\.(?:md|markdown)$/iu.test(file.name);
     const fm = isMd ? stripMarkdownFrontmatter(decoded.text) : { title: null, body: decoded.text };

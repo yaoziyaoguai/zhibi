@@ -44,17 +44,30 @@ export function ManuscriptImportModal({ busy = false, externalError = null, onCa
       items.push({ name: file.name, bytes: new Uint8Array(buf) });
     }
     if (items.length === 0) {
+      setDraft(null);
+      setBookTitle("");
+      setChapters([]);
       setParseError("请选择 .txt、.md 或 .markdown 格式的书稿文件。");
       return;
     }
-    const parsed = parseImportedManuscriptFiles(items);
-    if (parsed.chapters.length === 0) {
-      setParseError("所选文件为空，未能识别出可导入的正文。");
-      return;
+    try {
+      const parsed = parseImportedManuscriptFiles(items);
+      if (parsed.chapters.length === 0) {
+        setDraft(null);
+        setBookTitle("");
+        setChapters([]);
+        setParseError("所选文件为空，未能识别出可导入的正文。");
+        return;
+      }
+      setDraft(parsed);
+      setBookTitle(parsed.suggestedBookTitle);
+      setChapters(parsed.chapters);
+    } catch (error) {
+      setDraft(null);
+      setBookTitle("");
+      setChapters([]);
+      setParseError(error instanceof Error ? error.message : String(error));
     }
-    setDraft(parsed);
-    setBookTitle(parsed.suggestedBookTitle);
-    setChapters(parsed.chapters);
   }
 
   function handleDrop(event: DragEvent<HTMLDivElement>) {

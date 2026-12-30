@@ -6,7 +6,7 @@ import type {
   BookWorkspaceListing,
   WorkspacePortClient,
 } from "@zhibi/book/client";
-import { privateNoteRanges } from "@zhibi/narrative";
+import { privateNoteRanges, stripPrivateNoteLines } from "@zhibi/narrative";
 import {
   detectBlueprintDrift,
   exactSpan,
@@ -109,6 +109,32 @@ export async function seedBlueprintToBookCodex({
   }
 
   const startPoint: BookPoint = { chapter: chapterId, edge: "start" };
+  // 多章旧书接管时，绝不把后段章节才揭露的身份或设定倒填成第一章首行全员皆知；
+  // 优先定位首个包含该公开简介的章节末，否则锚定在接管边界（既有末章末）。
+  const chapterPublicBodies: Array<{ readonly id: string; readonly cleanBody: string }> = [];
+  if (listing.chapters.length > 1) {
+    for (const ch of listing.chapters) {
+      const chDoc = await client.read({ id: ch.id }).catch(() => null);
+      if (chDoc?.kind === "chapter") {
+        chapterPublicBodies.push({ id: ch.id, cleanBody: stripPrivateNoteLines(chDoc.body) });
+      }
+    }
+  }
+  const resolveSeedPublicAnchor = (publicSummary: string): BookPoint => {
+    if (listing.chapters.length <= 1 || chapterPublicBodies.length === 0) return startPoint;
+    const summaryTrimmed = publicSummary.trim();
+    if (summaryTrimmed.length > 0) {
+      const firstBody = chapterPublicBodies[0]!;
+      if (firstBody.cleanBody.includes(summaryTrimmed)) {
+        return { chapter: firstBody.id, edge: "start" };
+      }
+      const matched = chapterPublicBodies.find((item) => item.cleanBody.includes(summaryTrimmed));
+      if (matched !== undefined) {
+        return { chapter: matched.id, edge: "end" };
+      }
+    }
+    return { chapter: listing.chapters[listing.chapters.length - 1]!.id, edge: "end" };
+  };
   let seededEntities = 0;
   let seededFacts = 0;
   let seenCharacter = false;
@@ -165,6 +191,7 @@ export async function seedBlueprintToBookCodex({
       if (sameSlotPublic !== undefined) {
         // 既有实体已存在公开人设，保留作者设定避免静默覆盖。
       } else {
+        const entityPublicAnchor = resolveSeedPublicAnchor(entity.publicSummary);
         const publicReq: BookSaveFactRequest = {
           mountId: listing.mountId,
           entityId: targetEntityId,
@@ -176,11 +203,11 @@ export async function seedBlueprintToBookCodex({
             id: `f_${crypto.randomUUID()}`,
             slot: "基础人设",
             text: publicText,
-            validFrom: startPoint,
-            readerFrom: startPoint,
+            validFrom: entityPublicAnchor,
+            readerFrom: entityPublicAnchor,
             knowledge: {
               learned: [],
-              commonFrom: startPoint,
+              commonFrom: entityPublicAnchor,
             },
             source: "author",
           },
@@ -295,6 +322,9 @@ interface SyncFactItem {
   readonly quote: string;
 }
 
+const SOLO_PRIVATE_KNOWLEDGE_RE =
+  /(?:独自|悄悄|暗自|默默|暗中|私下|偷偷|不让人知|无人知晓|无人看见|心里|心中|心底|心想|暗想|默念|默记|背下)/u;
+
 /**
  * 章节采纳落盘后在后台静默执行封章与设定同步：
  * 1. 仅挑选 `quoteVerified === true` 的高置信度提案与动态状态更新（去重后合并写入）；
@@ -399,6 +429,14 @@ export async function autoSealAndSyncChapter({
   const anchorPoint: BookPoint = { chapter: seal.chapterId, edge: "end" };
   const chapterRank = new Map(listing.chapters.map((ch, idx) => [ch.id, idx]));
   const currentChapterRank = chapterRank.get(seal.chapterId) ?? -1;
+  const hasRestrictedChapterPov =
+    chapterDoc?.kind === "chapter" &&
+    ((chapterDoc.pov !== null && chapterDoc.pov.mode !== "omniscient") ||
+      chapterDoc.povChanges.some((pc) => pc.pov.mode !== "omniscient"));
+  const chapterPovEntity =
+    chapterDoc?.kind === "chapter" && chapterDoc.pov !== null && chapterDoc.pov.mode !== "omniscient"
+      ? chapterDoc.pov.entity
+      : undefined;
 
   for (const item of syncItems) {
     const { entityName, text: factText } = item;
@@ -457,11 +495,12 @@ export async function autoSealAndSyncChapter({
       reserved.add(targetEntityId);
     }
 
-    // 双时态区间自洽维护：支持 1 -> 2 -> 1 逆序重封章，复用同章已有 ID 并以最早后续同槽位事实作为 validTo。
+    // 双时态区间自洽维护 + 无槽重封幂等去重 + 单实体原子归档与写新事实。
     const mutableSlot = item.slot ? normalizeMutableSlot(item.slot) : "";
     let sameChapterFact: BookFact | undefined;
     let earliestLaterFact: BookFact | undefined;
     let earliestLaterRank = Infinity;
+    let archivedFacts: BookFact[] = [];
     if (cachedEntity !== undefined && mutableSlot.length > 0 && currentChapterRank >= 0) {
       const slotFacts = cachedEntity.facts.filter(
         (fact) =>
@@ -492,32 +531,48 @@ export async function autoSealAndSyncChapter({
           const validToRank = chapterRank.get(fact.validTo.chapter);
           return validToRank !== undefined && validToRank > currentChapterRank;
         });
-        let archiveFailed = false;
-        for (const oldFact of staleFacts) {
-          const archivedFact: BookFact = {
-            ...oldFact,
-            validTo: anchorPoint,
-          };
-          const archiveRes = await bookClient.saveFact({
-            mountId: listing.mountId,
-            entityId: targetEntityId,
-            expectedFileHash,
-            fact: archivedFact,
-          });
-          if (archiveRes.status === "saved" && archiveRes.fileHashHex !== null) {
-            expectedFileHash = archiveRes.fileHashHex;
-            cachedEntity.fileHashHex = archiveRes.fileHashHex;
-            cachedEntity.facts = cachedEntity.facts.map((fact) =>
-              fact.id === oldFact.id ? archivedFact : fact,
-            );
-          } else {
-            archiveFailed = true;
-            warnings.push(`「${entityName}」旧状态「${oldFact.slot ?? mutableSlot}」未自动归档，已跳过写入重叠新状态：${archiveRes.message}`);
-          }
+        archivedFacts = staleFacts.map((oldFact) => ({
+          ...oldFact,
+          validTo: anchorPoint,
+        }));
+      }
+    } else if (cachedEntity !== undefined && mutableSlot.length === 0) {
+      const rawSlot = item.slot?.trim() ?? "";
+      const existingSlotless = cachedEntity.facts.find((fact) => {
+        if (fact.source === "author") return false;
+        if (fact.validFrom.chapter !== seal.chapterId) return false;
+        if ((fact.slot ?? "") !== rawSlot) return false;
+        if (fact.text.trim() === factText.trim()) return true;
+        return typeof fact.source === "object" && fact.source.chapter === seal.chapterId && fact.source.quote === factSource.quote;
+      });
+      if (existingSlotless !== undefined) {
+        if (existingSlotless.text.trim() === factText.trim()) {
+          // 同一章同引文同内容的无槽事实已存在，幂等跳过避免重复入库。
+          continue;
         }
-        if (archiveFailed) continue;
+        sameChapterFact = existingSlotless;
       }
     }
+
+    // 受限视角章节或含个人心底独知标记的引文绝不升级为全员 commonFrom，仅授予视角人/主体角色本人。
+    const isSoloKnowledge =
+      hasRestrictedChapterPov ||
+      SOLO_PRIVATE_KNOWLEDGE_RE.test(item.quote) ||
+      SOLO_PRIVATE_KNOWLEDGE_RE.test(factText);
+    const knowledge: BookFact["knowledge"] = (() => {
+      if (!isSoloKnowledge) {
+        return {
+          learned: [],
+          commonFrom: anchorPoint,
+        };
+      }
+      const knowers = new Set<string>();
+      if (chapterPovEntity !== undefined) knowers.add(chapterPovEntity);
+      if (item.entityKind === "character") knowers.add(targetEntityId);
+      return {
+        learned: [...knowers].map((who) => ({ who, at: anchorPoint })),
+      };
+    })();
 
     const newFact: BookFact = {
       id: sameChapterFact?.id ?? `f_${crypto.randomUUID()}`,
@@ -526,10 +581,7 @@ export async function autoSealAndSyncChapter({
       validFrom: anchorPoint,
       ...(earliestLaterFact !== undefined ? { validTo: earliestLaterFact.validFrom } : {}),
       readerFrom: anchorPoint,
-      knowledge: {
-        learned: [],
-        commonFrom: anchorPoint,
-      },
+      knowledge,
       source: factSource,
     };
 
@@ -538,6 +590,7 @@ export async function autoSealAndSyncChapter({
       entityId: targetEntityId,
       expectedFileHash,
       ...(expectedFileHash === null ? { newEntity: { name: entityName, kind: item.entityKind } } : {}),
+      ...(archivedFacts.length > 0 && expectedFileHash !== null ? { archiveFacts: archivedFacts } : {}),
       sourceFileHash,
       fact: newFact,
     };
@@ -545,10 +598,14 @@ export async function autoSealAndSyncChapter({
     const res = await bookClient.saveFact(req);
     if (res.status === "saved" && res.fileHashHex !== null) {
       syncedCount += 1;
+      const archivedById = new Map(archivedFacts.map((f) => [f.id, f]));
       const nextFacts = cachedEntity !== undefined
-        ? (sameChapterFact !== undefined
-            ? cachedEntity.facts.map((fact) => (fact.id === sameChapterFact!.id ? newFact : fact))
-            : [...cachedEntity.facts, newFact])
+        ? (() => {
+            const withArchived = cachedEntity.facts.map((fact) => archivedById.get(fact.id) ?? fact);
+            return sameChapterFact !== undefined
+              ? withArchived.map((fact) => (fact.id === sameChapterFact!.id ? newFact : fact))
+              : [...withArchived, newFact];
+          })()
         : [newFact];
       knownById.set(targetEntityId, { id: targetEntityId, fileHashHex: res.fileHashHex, facts: nextFacts });
       knownByName.set(entityName, targetEntityId);

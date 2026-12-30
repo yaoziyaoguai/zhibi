@@ -3,7 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { createNewBook, mountV1Book, type BookIndex } from "@zhibi/book";
 import { stream, type BoundProfile, type CloudEvent, type StreamOptions } from "@zhibi/cloud";
-import type { ApprovedRequest } from "@zhibi/narrative";
+import { viewAt, type ApprovedRequest } from "@zhibi/narrative";
+import { ProfileStore } from "../src/main/profile-store.js";
+import type { ResolveProfileRequest, ResolveProfileResponse } from "../src/shared/shell-contract.js";
+import { ProfileResolutionGuard } from "../src/utility/profile-guard.js";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -333,7 +336,7 @@ describe("爆款网文总导演引擎端到端行为（离线模拟云流）", (
       async () => fakeProfile(),
       () => {},
     );
-    return { repo, session, chId: ch.chapterId, prompts: capturedPrompts };
+    return { repo, session, chId: ch.chapterId, storeDir, prompts: capturedPrompts };
   }
 
   it("deconstructHitSample 提取爆款基因并彻底清洗原样章专名", async () => {
@@ -1587,6 +1590,424 @@ describe("爆款网文总导演引擎端到端行为（离线模拟云流）", (
     expect(finalPlan1.status).toBe("drafted");
     expect(finalPlan1.authorNote?.hookAsk).toContain("求追读");
   });
+
+  it("全项目审计回归：跨视角/闪回/未揭示底牌/精修私有拦截、档案停用再恢复、原子归档与无槽幂等、声纹核验、断点与用量追溯", async () => {
+    const bp = sampleBlueprint();
+    const secret = "绝密底牌：陈默暗中收购了周家全部银行坏账。";
+    const replies = () => [
+      "客人放下斗笠问渡船什么时候开。女子把灯拨亮了，往海边指了指。".repeat(55),
+      "走到码头尽头，谁也不吭声。帆船慢慢驶进一片浓雾，灯忽然灭了。".repeat(50),
+      "老船工惊呼：“水底还有一个人！”".repeat(25),
+    ];
+
+    // 1. A1/A2/A3/A4：跨有限视角尾文、下章预告、未选视角 readerFrom:null 底牌、重排已绑定有限视角章均不外发隐藏事实
+    {
+      const s = setupSession(replies(), { restrictedPov: true });
+      writeChapterBody(s.repo, s.chId, `周明远心中默念：${secret}\n%%旁批只留本地`, 2);
+      const ch2 = s.repo.createChapter({
+        mountId: s.repo.mountId,
+        volumeId: s.repo.list().book.volumes[0]!.id,
+        title: "第二章 雨",
+        saveId: "audit-c2",
+        editSeq: 1,
+        pov: { mode: "third_limited", entity: "e_chen" },
+      });
+      expect(ch2.status).toBe("saved");
+      if (ch2.status !== "saved") return;
+      s.repo.list();
+      const bpWithNextSecret: StoryDirectorBlueprint = {
+        ...bp,
+        plannedChapters: bp.plannedChapters.map((c) => (c.order === 3 ? { ...c, corePayoff: secret } : c)),
+      };
+      s.session.saveBlueprint(bpWithNextSecret);
+      const res = await s.session.draftChapterByBeats({
+        chapterId: ch2.chapterId,
+        order: 2,
+        beatPlan: { ...bpWithNextSecret.plannedChapters[1]!, chapterId: ch2.chapterId },
+        targetChars: 3000,
+        profileId: "compatible-1",
+      });
+      const sentBlob = s.prompts.map((p) => `${p.system}\n${p.prompt}`).join("\n");
+      expect(sentBlob).not.toContain(secret);
+      expect(sentBlob).not.toContain("旁批只留本地");
+      // D4：runRecord 记录真实材料与累计用量
+      const run = s.session.readTopic(res.topicId).runs.at(-1)!;
+      expect(run.materials.length).toBeGreaterThan(0);
+      expect(run.usage).not.toBeNull();
+      expect(run.usage!.totalTokens).toBeGreaterThan(0);
+    }
+
+    // 2. A5：闪回章 worldAsOf 指向首章开头时，绝不携带首章后半段未来正文
+    {
+      const s = setupSession(replies());
+      const futureLine = "第二天黎明时他才从码头乘船离开。";
+      writeChapterBody(s.repo, s.chId, `傍晚，他问渡船什么时候开。\n${futureLine}`, 2);
+      const flashback = s.repo.createChapter({
+        mountId: s.repo.mountId,
+        volumeId: s.repo.list().book.volumes[0]!.id,
+        title: "第二章 闪回",
+        saveId: "audit-fb",
+        editSeq: 1,
+        worldAsOf: { chapter: s.chId, edge: "start" },
+      });
+      expect(flashback.status).toBe("saved");
+      if (flashback.status !== "saved") return;
+      s.repo.list();
+      s.session.saveBlueprint(bp);
+      await s.session.draftChapterByBeats({
+        chapterId: flashback.chapterId,
+        order: 2,
+        beatPlan: { ...bp.plannedChapters[1]!, chapterId: flashback.chapterId },
+        targetChars: 3000,
+        profileId: "compatible-1",
+      });
+      expect(s.prompts.some((p) => p.prompt.includes(futureLine))).toBe(false);
+    }
+
+    // 3. A6/E2：旧书接管不外发仅含隐藏事实的未出场角色名，且不把后章揭露身份倒填为第一章首行全员常识
+    {
+      const s = setupSession([]);
+      const hiddenName = "幕后代号薄荷绒布熊";
+      const revealLine = "顾言是失散多年的老船工的儿子。";
+      writeChapterBody(s.repo, s.chId, "天色昏暗，无人认识这个陌生人。", 2);
+      const c2 = s.repo.createChapter({
+        mountId: s.repo.mountId,
+        volumeId: s.repo.list().book.volumes[0]!.id,
+        title: "第二章 揭露",
+        saveId: "audit-e2",
+        editSeq: 1,
+      });
+      if (c2.status !== "saved") throw new Error("c2 failed");
+      s.repo.list();
+      writeChapterBody(s.repo, c2.chapterId, revealLine, 2);
+      s.repo.saveFact({
+        mountId: s.repo.mountId,
+        entityId: "e_hidden_only",
+        expectedFileHash: null,
+        newEntity: { name: hiddenName, kind: "character" },
+        fact: {
+          id: "f_hidden_only",
+          text: "另一本账的持有人。",
+          validFrom: { chapter: s.chId, edge: "start" },
+          readerFrom: null,
+          knowledge: { learned: [] },
+          source: "author",
+        },
+      });
+      queuedResponses.push(
+        JSON.stringify({
+          ...bp,
+          nextChapters: bp.plannedChapters.slice(2, 5),
+          entities: [{ name: "顾言", kind: "character", roleLabel: "渡客", publicSummary: revealLine }],
+        }),
+      );
+      const bootstrapped = await s.session.bootstrapBlueprintFromManuscript({
+        channel: "urban_hook",
+        profileId: "compatible-1",
+      });
+      expect(s.prompts.some((p) => p.prompt.includes(hiddenName))).toBe(false);
+      const seedRes = await seedBlueprintToBookCodex({
+        client: {
+          read: async (ref: { id: string }) => s.repo.read(ref),
+          saveFact: async (req: Parameters<typeof s.repo.saveFact>[0]) => s.repo.saveFact(req),
+        } as never,
+        listing: s.repo.list(),
+        chapterId: s.chId,
+        blueprint: bootstrapped,
+      });
+      expect(seedRes.warnings).toEqual([]);
+      const guEntry = s.repo.list().entities.find((e) => e.name === "顾言")!;
+      const guDoc = s.repo.read({ id: guEntry.id });
+      if (guDoc.kind !== "entity") throw new Error("expected entity");
+      const backdated = guDoc.facts.filter(
+        (f) => f.text.includes(revealLine) && f.readerFrom?.chapter === s.chId && f.knowledge.commonFrom?.chapter === s.chId,
+      );
+      expect(backdated).toHaveLength(0);
+    }
+
+    // 4. A7/E1：候选末段登记为 readerFrom:null 后精修拦截；已绑定蓝图不被未确认立项覆盖
+    {
+      const s = setupSession(replies(), { restrictedPov: true });
+      const bound = s.session.saveBlueprint({
+        ...bp,
+        plannedChapters: bp.plannedChapters.map((c, i) => (i === 0 ? { ...c, chapterId: s.chId, status: "drafted" as const } : c)),
+      })!;
+      const drafted = await s.session.draftChapterByBeats({
+        chapterId: s.chId,
+        order: 1,
+        beatPlan: bound.plannedChapters[0]!,
+        targetChars: 3000,
+        profileId: "compatible-1",
+      });
+      const tailSecret = drafted.candidate.text.trim().slice(-32);
+      s.repo.saveFact({
+        mountId: s.repo.mountId,
+        entityId: "e_priv_tail",
+        expectedFileHash: null,
+        newEntity: { name: "密信", kind: "item" },
+        fact: {
+          id: "f_priv_tail",
+          text: tailSecret,
+          validFrom: { chapter: s.chId, edge: "start" },
+          readerFrom: null,
+          knowledge: { learned: [] },
+          source: "author",
+        },
+      });
+      s.prompts.length = 0;
+      await expect(
+        s.session.refineDirectorDraft({
+          candidateRef: drafted.candidate.ref,
+          order: 1,
+          beatPlan: bound.plannedChapters[0]!,
+          mode: "sharpen_hook",
+          profileId: "compatible-1",
+        }),
+      ).rejects.toMatchObject({ code: "NEEDS_REVIEW" });
+      expect(s.prompts).toHaveLength(0);
+
+      queuedResponses.push(JSON.stringify({ ...bp, suggestedTitle: "未确认新方案" }));
+      const previewBp = await s.session.generateStoryBlueprint({
+        channel: "urban_hook",
+        idea: "新的厨师穿越菜谱脑洞",
+        profileId: "compatible-1",
+      });
+      expect(previewBp.suggestedTitle).toBe("未确认新方案");
+      const coldStore = new StudioStore(s.storeDir, s.repo.realBookRoot, s.repo.list().book.id);
+      expect(coldStore.getBlueprint()?.plannedChapters[0]?.chapterId).toBe(s.chId);
+    }
+
+    // 5. C1/C2/C3/C4/F2：无槽重封幂等、原子归档失败不截断旧事实、虚构声纹剔除、受限/内心独知不授 commonFrom
+    {
+      const s = setupSession([], { restrictedPov: true });
+      const innerQuote = "周明远悄悄背下了渡口金库暗号。";
+      writeChapterBody(s.repo, s.chId, `${innerQuote}\n渔船停在南岸。`, 2);
+      const c2 = s.repo.createChapter({
+        mountId: s.repo.mountId,
+        volumeId: s.repo.list().book.volumes[0]!.id,
+        title: "第二章 移船",
+        saveId: "audit-c2-sync",
+        editSeq: 1,
+        pov: { mode: "third_limited", entity: "e_chen" },
+      });
+      if (c2.status !== "saved") throw new Error("c2 failed");
+      s.repo.list();
+      writeChapterBody(s.repo, c2.chapterId, "渔船移到了北岸。", 2);
+
+      const ch1Doc = s.repo.read({ id: s.chId });
+      const ch2Doc = s.repo.read({ id: c2.chapterId });
+      if (ch1Doc.kind !== "chapter" || ch2Doc.kind !== "chapter") throw new Error("expected chapters");
+      const seal1 = parseChapterSealResponse(
+        JSON.stringify({
+          oneLiner: "摘要",
+          sceneBeats: "节拍",
+          tensionScore: 6,
+          activeCharacters: ["周明远"],
+          factProposals: [{ entityName: "周明远", entityKind: "character", text: innerQuote, quote: innerQuote }],
+          stateUpdates: [{ subject: "渔船", slot: "位置", category: "location", value: "南岸", isCountdown: false, quote: "渔船停在南岸。" }],
+          voiceprints: [{ speaker: "周明远", quote: "根本不存在的捏造台词", styleNote: "冷淡" }],
+        }),
+        ch1Doc,
+        ch1Doc.body,
+        s.repo.list().entities,
+      );
+      // C3：虚构声纹在封章解析期已被过滤
+      expect(seal1.voiceprints).toEqual([]);
+      const mockBook = {
+        read: async (ref: { id: string }) => s.repo.read(ref),
+        saveFact: async (req: Parameters<typeof s.repo.saveFact>[0]) => s.repo.saveFact(req),
+      };
+      await autoSealAndSyncChapter({ studioClient: { sealChapter: async () => seal1 } as never, bookClient: mockBook as never, listing: s.repo.list(), chapterId: s.chId, profileId: "compatible-1" });
+      // C1：重复同步同一无槽事实幂等
+      await autoSealAndSyncChapter({ studioClient: { sealChapter: async () => seal1 } as never, bookClient: mockBook as never, listing: s.repo.list(), chapterId: s.chId, profileId: "compatible-1" });
+      const zhouDoc = s.repo.read({ id: "e_zhou" });
+      if (zhouDoc.kind !== "entity") throw new Error("expected entity");
+      const innerFacts = zhouDoc.facts.filter((f) => f.text === innerQuote);
+      expect(innerFacts).toHaveLength(1);
+      expect(innerFacts[0]!.knowledge.commonFrom).toBeUndefined();
+      // F2：另一有限视角 e_chen 看不到周明远心里独知的暗号
+      const listNow = s.repo.list();
+      const v2 = viewAt(
+        {
+          volumes: listNow.book.volumes,
+          chapters: listNow.chapters.map((c) => s.repo.read({ id: c.id })) as never,
+          entities: listNow.entities.map((e) => s.repo.read({ id: e.id })) as never,
+          diagnostics: listNow.diagnostics,
+          privateNotes: [],
+        },
+        { kind: "position", chapterId: c2.chapterId, offsetU16: 0 },
+      );
+      expect(v2.kind).toBe("ready");
+      if (v2.kind === "ready") {
+        expect(v2.facts.map((item) => item.fact.text)).not.toContain(innerQuote);
+      }
+
+      // C2：新状态保存前引文被删除触发 source-changed，旧状态 validTo 不得被截断
+      const boatId = s.repo.list().entities.find((e) => e.name === "渔船")!.id;
+      const boatBefore = s.repo.read({ id: boatId });
+      if (boatBefore.kind !== "entity") throw new Error("expected boat");
+      const seal2 = parseChapterSealResponse(
+        JSON.stringify({
+          oneLiner: "摘要",
+          sceneBeats: "节拍",
+          tensionScore: 6,
+          activeCharacters: [],
+          factProposals: [],
+          stateUpdates: [{ subject: "渔船", slot: "位置", category: "location", value: "北岸", isCountdown: false, quote: "渔船移到了北岸。" }],
+          voiceprints: [],
+        }),
+        ch2Doc,
+        ch2Doc.body,
+        s.repo.list().entities,
+      );
+      const c2Sync = await autoSealAndSyncChapter({
+        studioClient: { sealChapter: async () => seal2 } as never,
+        bookClient: {
+          read: async (ref: { id: string }) => s.repo.read(ref),
+          saveFact: async (req: Parameters<typeof s.repo.saveFact>[0]) => {
+            if (req.fact.text.includes("北岸")) writeChapterBody(s.repo, c2.chapterId, "作者删掉了到岸记录。", 3);
+            return s.repo.saveFact(req);
+          },
+        } as never,
+        listing: s.repo.list(),
+        chapterId: c2.chapterId,
+        profileId: "compatible-1",
+      });
+      expect(c2Sync.warnings.length).toBeGreaterThan(0);
+      const boatAfter = s.repo.read({ id: boatId });
+      if (boatAfter.kind !== "entity") throw new Error("expected boat");
+      expect(boatAfter.facts).toEqual(boatBefore.facts);
+    }
+
+    // 6. D1/D2/D3/F1：跨轮改 %% 不泄入后续轮、档案停用再恢复不复活旧任务、换赛道断点失效而改第4幕仍命中续传
+    {
+      const s = setupSession(replies());
+      const line = "楼上的老太太把纸条折成了七只小船。";
+      writeChapterBody(s.repo, s.chId, line, 2);
+      const ch2 = s.repo.createChapter({
+        mountId: s.repo.mountId,
+        volumeId: s.repo.list().book.volumes[0]!.id,
+        title: "第二章 续",
+        saveId: "audit-d1",
+        editSeq: 1,
+      });
+      if (ch2.status !== "saved") throw new Error("ch2 failed");
+      s.repo.list();
+      s.session.saveBlueprint(bp);
+      let mutated = false;
+      await s.session.draftChapterByBeats({
+        chapterId: ch2.chapterId,
+        order: 2,
+        beatPlan: { ...bp.plannedChapters[1]!, chapterId: ch2.chapterId },
+        targetChars: 3000,
+        profileId: "compatible-1",
+        onProgress: (ev) => {
+          if (ev.stage === "pass1" && s.prompts.length === 1 && !mutated) {
+            writeChapterBody(s.repo, s.chId, `%% ${line}\n天快亮了。`, 3);
+            mutated = true;
+          }
+        },
+      });
+      expect(mutated).toBe(true);
+      expect(s.prompts[0]!.prompt).toContain(line);
+      expect(s.prompts.slice(1).some((p) => p.prompt.includes(line))).toBe(false);
+    }
+    {
+      const s = setupSession(replies());
+      const storage = {
+        encryptString: (plain: string) => Buffer.concat([Buffer.from("ENC:"), Buffer.from(Buffer.from(plain, "utf8").toString("base64"), "utf8")]),
+        decryptString: (cipher: Buffer) => Buffer.from(cipher.subarray(4).toString("utf8"), "base64").toString("utf8"),
+        isEncryptionAvailable: () => true,
+        getSelectedStorageBackend: () => "gnome_libsecret" as const,
+      };
+      const pStore = new ProfileStore(makeTempDir("zhibi-d2-prof-"), storage, "darwin");
+      expect(pStore.add({
+        kind: "compatible",
+        baseUrl: "https://example.invalid/v1",
+        model: "mock-model",
+        apiKey: "sk-fictional-test-only-0000",
+        contextWindow: 64000,
+        maxOutputTokens: 8192,
+        alias: "主线",
+      }).ok).toBe(true);
+      const guard = new ProfileResolutionGuard({
+        timeoutMs: 2_000,
+        postRequest(req: ResolveProfileRequest) {
+          const out = pStore.resolve(req.profileId);
+          const profile = out.profile !== null && out.profile.id === req.profileId ? out.profile : null;
+          const resp: ResolveProfileResponse = {
+            type: "profile_resolved",
+            reqId: req.reqId,
+            profile,
+            ...(profile === null ? { reason: out.reason ?? "unavailable" } : {}),
+            ...(out.stateVersion !== undefined ? { stateVersion: out.stateVersion } : {}),
+            revision: out.revision,
+          };
+          queueMicrotask(() => guard.handleResolved(resp));
+        },
+      });
+      guard.setActiveMount(s.repo.mountId);
+      const gSess = new StudioSession(s.repo, fakeIndex, s.repo.list().book.id, makeTempDir("zhibi-d2-sess-"), async () => null, () => {}, guard);
+      gSess.saveBlueprint(bp);
+      let toggled = false;
+      await expect(
+        gSess.draftChapterByBeats({
+          chapterId: s.chId,
+          order: 1,
+          beatPlan: { ...bp.plannedChapters[0]!, chapterId: s.chId },
+          targetChars: 3000,
+          profileId: "compatible-1",
+          onProgress: (ev) => {
+            if (toggled || s.prompts.length !== 1 || ev.stage !== "pass1") return;
+            for (const enabled of [false, true]) {
+              const r = pStore.setEnabled({ id: "compatible-1", enabled, expectedRevision: pStore.listForWindow().revision });
+              if (!r.ok) throw new Error("toggle failed");
+              guard.handleStateChanged({
+                type: "profile_state_changed",
+                revision: r.snapshot.revision,
+                profileId: "compatible-1",
+                state: enabled ? "active" : "disabled",
+                stateVersion: r.profile.stateVersion,
+                change: enabled ? "restored" : "disabled",
+              });
+            }
+            toggled = true;
+          },
+        }),
+      ).rejects.toMatchObject({ code: "PROFILE_REQUIRED" });
+      expect(s.prompts).toHaveLength(1);
+    }
+    {
+      const s = setupSession([replies()[0]!, { failReason: "timeout" }]);
+      s.session.saveBlueprint(bp);
+      const baseInput = {
+        chapterId: s.chId,
+        order: 1,
+        beatPlan: { ...bp.plannedChapters[0]!, chapterId: s.chId },
+        targetChars: 3000,
+        profileId: "compatible-1",
+      };
+      await expect(s.session.draftChapterByBeats(baseInput)).rejects.toThrow("已安全锁存");
+      // D3：换赛道后断点失效
+      s.session.saveBlueprint({ ...bp, channel: "suspense_rules" });
+      queuedResponses.push(replies()[0]!, replies()[1]!, replies()[2]!);
+      const channelSwitched = await s.session.draftChapterByBeats(baseInput);
+      expect(channelSwitched.resumedFromCheckpoint).toBe(false);
+
+      // F1：仅修改第 4 幕（后半场）仍合法命中前半场断点
+      queuedResponses.push(replies()[0]!, { failReason: "timeout" });
+      await expect(s.session.draftChapterByBeats(baseInput)).rejects.toThrow("已安全锁存");
+      queuedResponses.push(replies()[1]!, replies()[2]!);
+      const editedBeat4 = await s.session.draftChapterByBeats({
+        ...baseInput,
+        beatPlan: {
+          ...baseInput.beatPlan,
+          beats: baseInput.beatPlan.beats.map((b) => (b.phase === "合" ? { ...b, actionSummary: "钟楼倒了" } : b)),
+        },
+      });
+      expect(editedBeat4.resumedFromCheckpoint).toBe(true);
+    }
+  });
 });
 
 describe("总导演主航道界面与书架非空文件夹一键救援 SSR 契约", () => {
@@ -1615,6 +2036,36 @@ describe("总导演主航道界面与书架非空文件夹一键救援 SSR 契�
     );
     expect(html).toContain('data-testid="hero-channel-chip"');
     expect(html).toContain('data-testid="shelf-auto-subfolder-btn"');
+
+    // 已开书时的「切换或新建」抽屉（home: false）同样保留「导入旧稿」入口
+    const drawerHtml = renderToStaticMarkup(
+      createElement(BookShelf, {
+        home: false,
+        books: [],
+        directory: "/Users/demo/Desktop",
+        title: "爆款新书",
+        busy: false,
+        error: null,
+        onDirectory: () => {},
+        onTitle: () => {},
+        onPick: () => {},
+        onOpen: () => {},
+        onCreate: () => {},
+        onImportManuscript: () => {},
+        onDismiss: () => {},
+      }),
+    );
+    expect(drawerHtml).toContain('data-testid="import-manuscript-btn"');
+
+    // 接缝后隔段重复的系统/热搜框自动去重 + 陌生警告短信钩子识别为强钩子
+    const boxed = "【第三天23:47，醉驾撞人案地点由西城区改为北环高架辅道，顶包人已被更换。】";
+    const stitchedBox = stitchProsePasses(`前文段落。\n\n${boxed}`, `他刚跨上电瓶车，手机又是一震。\n\n${boxed}\n\n地点换了。`);
+    expect(stitchedBox.split(boxed).length - 1).toBe(1);
+    const smsRetention = analyzeNarrativeRetention(
+      "他把手机往兜里一塞，车头拐向夜市外头那条黑路。刚驶出去十来米，车把上手机又震了，是一条陌生号码发来的短信：\n\n「今晚仓库，别回家。」",
+      { isOpeningChapter: false },
+    );
+    expect(smsRetention.hook.tier).toBe("strong");
   });
 
   it("DirectorWorkbench 完整渲染立项舱、4幕分场卡与已成章单行验收条", () => {

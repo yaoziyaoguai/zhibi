@@ -426,6 +426,8 @@ export interface BookSaveFactRequest {
   /** 更新时给出作者看过的实体文件哈希，新建时明确传 null。 */
   readonly expectedFileHash: string | null;
   readonly fact: BookFact;
+  /** 可选：同一实体在本次原子提交中一并归档（写入 validTo）的旧事实。 */
+  readonly archiveFacts?: readonly BookFact[];
   readonly newEntity?: {
     readonly name: string;
     readonly kind: string;

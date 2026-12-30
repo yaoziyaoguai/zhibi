@@ -254,13 +254,13 @@ function ensureUtilityProcess(): UtilityProcess {
     const val = process.env[key];
     if (val !== undefined) cleanEnv[key] = val;
   }
-  // 只交付本机无凭据的 HTTPS 隧道路由。由云适配器限制到 OpenAI 官方端点。
-  const configuredProxy = process.env.https_proxy ?? process.env.HTTPS_PROXY;
+  // 只交付本机无凭据的 HTTPS 隧道路由（优先 ZHIBI_OPENAI_PROXY，其次 HTTPS_PROXY）。由云适配器限制到 OpenAI 官方端点。
+  const configuredProxy = process.env.ZHIBI_OPENAI_PROXY ?? process.env.https_proxy ?? process.env.HTTPS_PROXY;
   const proxy = configuredProxy === undefined ? null : URL.parse(configuredProxy);
   if (proxy !== null && proxy.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(proxy.hostname) &&
       proxy.username === "" && proxy.password === "" && proxy.pathname === "/" && proxy.search === "" && proxy.hash === "") {
     cleanEnv.ZHIBI_OPENAI_PROXY = proxy.origin;
-    const bypass = process.env.no_proxy ?? process.env.NO_PROXY;
+    const bypass = process.env.ZHIBI_OPENAI_NO_PROXY ?? process.env.no_proxy ?? process.env.NO_PROXY;
     if (bypass !== undefined) cleanEnv.ZHIBI_OPENAI_NO_PROXY = bypass;
   }
 

@@ -184,6 +184,8 @@ export function DirectorWorkbench({
   const activeChapterIdRef = useRef<string | null>(activeChapter?.id ?? null);
   activeChapterIdRef.current = activeChapter?.id ?? null;
   const draftOpTokenRef = useRef(0);
+  const activeDirectorReqIdRef = useRef<string | null>(null);
+  const seenDirectorReqIdsRef = useRef<Set<string>>(new Set());
   const draftingRef = useRef(false);
   const refiningRef = useRef(false);
   draftingRef.current = drafting;
@@ -288,13 +290,20 @@ export function DirectorWorkbench({
     }
   }, [matchedPlan]);
 
-  // 监听总导演实时成章事件流（按当前章节 ID 隔离，防切章串流）
+  // 监听总导演实时成章事件流（按当前章节 ID + reqId 双重隔离，防切章与重启串流）
   useEffect(() => {
     if (!studioClient.onDirectorEvent) return;
     return studioClient.onDirectorEvent((event) => {
       if (!aliveRef.current) return;
       if (!draftingRef.current && !refiningRef.current) return;
       if (event.chapterId !== undefined && event.chapterId !== activeChapterIdRef.current) return;
+      if (activeDirectorReqIdRef.current === null) {
+        if (seenDirectorReqIdsRef.current.has(event.reqId)) return;
+        activeDirectorReqIdRef.current = event.reqId;
+        seenDirectorReqIdsRef.current.add(event.reqId);
+      } else if (event.reqId !== activeDirectorReqIdRef.current) {
+        return;
+      }
       setDraftProgress(event.progress);
     });
   }, [studioClient]);
@@ -416,7 +425,10 @@ export function DirectorWorkbench({
           ? { ...generated, modelRouting: localModelRouting }
           : generated;
       setDraftBlueprint(withRouting);
-      if (withRouting !== generated) {
+      const hasCommittedBoundWork =
+        blueprint !== null &&
+        blueprint.plannedChapters.some((ch) => ch.chapterId !== undefined || ch.status === "drafted");
+      if (withRouting !== generated && !hasCommittedBoundWork) {
         void studioClient.saveBlueprint(withRouting).catch(() => {});
       }
     } catch (cause) {
@@ -443,9 +455,12 @@ export function DirectorWorkbench({
           ? { ...bootstrapped, modelRouting: localModelRouting }
           : bootstrapped;
       setDraftBlueprint(withRouting);
-      onBlueprintChange(withRouting);
-      if (withRouting !== bootstrapped) {
-        void studioClient.saveBlueprint(withRouting).catch(() => {});
+      // 总览舱中生成反推方案后先呈给作者预览，待显式点「确认接管」再写设定与覆盖生效蓝图。
+      if (mode !== "setup") {
+        onBlueprintChange(withRouting);
+        if (withRouting !== bootstrapped) {
+          void studioClient.saveBlueprint(withRouting).catch(() => {});
+        }
       }
     } catch (cause) {
       if (aliveRef.current) setError(errorMessage(cause));
@@ -462,6 +477,14 @@ export function DirectorWorkbench({
       commercialSynopsis: option.synopsis,
       updatedAt: Date.now(),
     };
+    const isUncommittedPreviewOverBound =
+      blueprint !== null &&
+      blueprint !== draftBlueprint &&
+      blueprint.plannedChapters.some((ch) => ch.chapterId !== undefined || ch.status === "drafted");
+    if (isUncommittedPreviewOverBound) {
+      setDraftBlueprint(updated);
+      return;
+    }
     await persistBlueprintPatch(updated);
   }
 
@@ -590,6 +613,7 @@ export function DirectorWorkbench({
     if (profileId === null || matchedPlan === null || activeChapter === null || drafting || refiningMode !== null) return;
     const startedChapterId = activeChapter.id;
     const token = ++draftOpTokenRef.current;
+    activeDirectorReqIdRef.current = null;
     setError(null);
     setDraftResult(null);
     setDrafting(true);
@@ -642,6 +666,7 @@ export function DirectorWorkbench({
     }
     const startedChapterId = activeChapter.id;
     const token = ++draftOpTokenRef.current;
+    activeDirectorReqIdRef.current = null;
     setError(null);
     setRefiningMode(refineMode);
     setDraftProgress({

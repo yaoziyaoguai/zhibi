@@ -893,7 +893,14 @@ export async function groundTask(repo: BookRepository, index: BookIndex, input: 
   // 章尾兼作原声或铺垫时，去重后仍能用作接续起点。
   const tailKeys = new Set(tail.map(sourceKey));
   if (task.pickup !== undefined) {
-    const selected = tail.find((item) => sourceKey(item) === task.pickup || evidenceKey(item) === task.pickup);
+    let selected = tail.find((item) => sourceKey(item) === task.pickup || evidenceKey(item) === task.pickup);
+    if (selected === undefined && tailCutoff !== undefined && !removed.has(task.pickup)) {
+      const fullCandidates = [
+        ...(tailChapter !== null ? tailSentences(tailChapter, expanded) : []),
+        ...(previous !== null && previous.id !== tailChapter?.id ? tailSentences(previous, expanded) : []),
+      ];
+      selected = fullCandidates.find((item) => sourceKey(item) === task.pickup || evidenceKey(item) === task.pickup);
+    }
     if (!selected || removed.has(task.pickup) || isRemoved(selected)) throw new StudioError("TARGET_CHANGED", "接续原句已变化或移除，请重新选择起点。");
     quote(selected, "context", true);
   }

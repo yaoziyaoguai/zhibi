@@ -27,6 +27,7 @@ import {
   type BookCreateChapterRequest,
   type BookCreateChapterResult,
   type BookDraftReceipt,
+  type BookFact,
   type BookPreserveDraftRequest,
   type BookPreservedVersions,
   type BookQuoteRef,
@@ -742,7 +743,7 @@ export function validateBookCreateChapterRequest(raw: unknown): BookCreateChapte
   };
 }
 
-const SAVE_FACT_FIELDS = new Set(["mountId", "entityId", "expectedFileHash", "fact", "newEntity", "sourceFileHash"]);
+const SAVE_FACT_FIELDS = new Set(["mountId", "entityId", "expectedFileHash", "fact", "archiveFacts", "newEntity", "sourceFileHash"]);
 const NEW_ENTITY_FIELDS = new Set(["name", "kind", "lorebook"]);
 
 export function validateBookSaveFactRequest(raw: unknown): BookSaveFactRequest {
@@ -762,6 +763,9 @@ export function validateBookSaveFactRequest(raw: unknown): BookSaveFactRequest {
   }
   const base = { mountId, entityId, fact: fact.value, ...(sourceFileHash !== undefined ? { sourceFileHash } : {}) };
   if (expectedFileHash === null) {
+    if (raw.archiveFacts !== undefined) {
+      throw new BookSaveError("INVALID_SAVE_FACT_REQUEST", "新建实体不可同时归档旧事实。");
+    }
     if (!isPlainObject(newEntity) || Object.keys(newEntity).some((key) => !NEW_ENTITY_FIELDS.has(key)) ||
         !isValidIdentifier(newEntity.name) || !isValidIdentifier(newEntity.kind)) {
       throw new BookSaveError("INVALID_SAVE_FACT_REQUEST", "新建实体须提供名称和种类。");
@@ -787,7 +791,26 @@ export function validateBookSaveFactRequest(raw: unknown): BookSaveFactRequest {
   if (typeof expectedFileHash !== "string" || !HASH_PATTERN.test(expectedFileHash) || newEntity !== undefined) {
     throw new BookSaveError("INVALID_SAVE_FACT_REQUEST", "更新实体须提供原文件 SHA-256，不能同时指定 newEntity。");
   }
-  return { ...base, expectedFileHash };
+  let archiveFacts: BookFact[] | undefined;
+  if (raw.archiveFacts !== undefined) {
+    if (!Array.isArray(raw.archiveFacts) || raw.archiveFacts.length > 32) {
+      throw new BookSaveError("INVALID_SAVE_FACT_REQUEST", "archiveFacts 须为长度不超过 32 的数组。");
+    }
+    const seenIds = new Set<string>([fact.value.id]);
+    archiveFacts = [];
+    for (let i = 0; i < raw.archiveFacts.length; i += 1) {
+      const parsed = parseBookFact(raw.archiveFacts[i], `archiveFacts[${i}]`);
+      if (!parsed.ok) {
+        throw new BookSaveError("INVALID_SAVE_FACT_REQUEST", `${parsed.field}：${parsed.message}`);
+      }
+      if (seenIds.has(parsed.value.id)) {
+        throw new BookSaveError("INVALID_SAVE_FACT_REQUEST", "archiveFacts 中存在重复或与当前事实冲突的 ID。");
+      }
+      seenIds.add(parsed.value.id);
+      archiveFacts.push(parsed.value);
+    }
+  }
+  return { ...base, expectedFileHash, ...(archiveFacts !== undefined && archiveFacts.length > 0 ? { archiveFacts } : {}) };
 }
 
 export function validateRecoverParams(raw: unknown): { readonly saveId: string } {
@@ -2289,7 +2312,16 @@ export function createBookSaveService(env: BookSaveEnvironment): BookSaveService
       if (base === null || base.fileHashHex !== expectedFileHash) return baselineMismatch();
       const decoded = decodeUtf8Bytes(base.bytes);
       if (!decoded.ok) return entityConflict();
-      const patch = patchEntityFact(decoded, entityId, fact);
+      let currentText = decoded.text;
+      for (const archiveFact of request.archiveFacts ?? []) {
+        const archivePatch = patchEntityFact({ ...decoded, text: currentText }, entityId, archiveFact);
+        if (!archivePatch.ok) {
+          if (archivePatch.reason === "entity-conflict") return entityConflict();
+          return result("failed", archivePatch.reason, "无法无损局部修改此处 YAML，未覆盖原件。");
+        }
+        currentText = archivePatch.rawText;
+      }
+      const patch = patchEntityFact({ ...decoded, text: currentText }, entityId, fact);
       if (!patch.ok) {
         if (patch.reason === "entity-conflict") return entityConflict();
         return result("failed", patch.reason, "无法无损局部修改此处 YAML，未覆盖原件。");

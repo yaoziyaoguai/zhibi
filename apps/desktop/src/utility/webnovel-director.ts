@@ -3,6 +3,7 @@ import type { BookChapterDocument, BookEntityDocument } from "@zhibi/book";
 import type { BoundProfile, CloudEvent, StreamOptions } from "@zhibi/cloud";
 import {
   privateNoteRanges,
+  resolvePoint,
   selectLorebookEntities,
   stripPrivateNoteLines,
   viewAt,
@@ -38,8 +39,10 @@ import {
   type SceneBeatPhase,
   type StoryDirectorBlueprint,
   type StudioCandidate,
+  type StudioMaterial,
   type StudioRun,
   type StudioTopic,
+  type StudioUsage,
   type TitleSynopsisCandidate,
   type VolumeArcStage,
   type WebNovelChannel,
@@ -250,14 +253,31 @@ function failedStreamReason(reason: Exclude<Extract<CloudEvent, { type: "round" 
   }
 }
 
-async function streamCloudText(input: {
+function sumDirectorUsages(rounds: readonly (StudioUsage | null)[]): StudioUsage | null {
+  if (rounds.length === 0) return null;
+  const total = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 };
+  let reasoningTokens = 0;
+  for (const used of rounds) {
+    if (used === null) return null;
+    total.inputTokens += used.inputTokens;
+    total.outputTokens += used.outputTokens;
+    reasoningTokens += used.reasoningTokens ?? 0;
+    total.cacheReadTokens += used.cacheReadTokens;
+    total.cacheWriteTokens += used.cacheWriteTokens;
+    total.totalTokens += used.totalTokens;
+  }
+  return reasoningTokens > 0 ? { ...total, reasoningTokens } : total;
+}
+
+async function streamCloudRound(input: {
   readonly profile: BoundProfile;
   readonly system: string;
   readonly prompt: string;
   readonly signal?: AbortSignal;
+  readonly beforeSend?: () => void;
   readonly onDelta?: (accumulated: string) => void;
-}): Promise<string> {
-  const { profile, system, prompt, signal, onDelta } = input;
+}): Promise<{ readonly text: string; readonly usage: StudioUsage | null }> {
+  const { profile, system, prompt, signal, beforeSend, onDelta } = input;
   const request = {
     system,
     prompt,
@@ -266,26 +286,46 @@ async function streamCloudText(input: {
   } as unknown as ApprovedRequest;
 
   const { stream } = await import("@zhibi/cloud");
+  let beforeSendError: unknown = null;
+  const guardedBeforeSend = beforeSend
+    ? () => {
+        try {
+          signal?.throwIfAborted();
+          beforeSend();
+        } catch (error) {
+          if (beforeSendError === null) beforeSendError = error;
+          throw error;
+        }
+      }
+    : undefined;
   const streamOptions: StreamOptions = {
+    ...(guardedBeforeSend ? { beforeSend: guardedBeforeSend } : {}),
     ...(profile.kind === "anthropic" ? { cacheRetention: "short" as const } : {}),
   };
   let response = "";
   let ending: Extract<CloudEvent, { type: "round" }> | null = null;
-  for await (const cloud of stream(request, profile, signal, streamOptions)) {
-    signal?.throwIfAborted();
-    if (cloud.type === "delta") {
-      response += cloud.text;
-      if (response.length > MAX_STUDIO_TEXT) {
-        throw new StudioError("OUTPUT_LIMIT", "总导演响应超过长度上限。");
+  try {
+    beforeSend?.();
+    for await (const cloud of stream(request, profile, signal, streamOptions)) {
+      signal?.throwIfAborted();
+      if (cloud.type === "delta") {
+        response += cloud.text;
+        if (response.length > MAX_STUDIO_TEXT) {
+          throw new StudioError("OUTPUT_LIMIT", "总导演响应超过长度上限。");
+        }
+        onDelta?.(response);
+      } else {
+        if (ending !== null) {
+          throw new StudioError("MODEL_STREAM", "模型流返回了多个结束事件。");
+        }
+        ending = cloud;
       }
-      onDelta?.(response);
-    } else {
-      if (ending !== null) {
-        throw new StudioError("MODEL_STREAM", "模型流返回了多个结束事件。");
-      }
-      ending = cloud;
     }
+  } catch (error) {
+    if (beforeSendError !== null) throw beforeSendError;
+    throw error;
   }
+  if (beforeSendError !== null) throw beforeSendError;
   if (ending === null) {
     throw new StudioError("MODEL_STREAM", "模型流已中断，未收到结束原因。");
   }
@@ -295,7 +335,18 @@ async function streamCloudText(input: {
   if (PROTOCOL_LEAK_RE.test(response)) {
     throw new StudioError("INVALID_MODEL_OUTPUT", "模型输出包含工具调用标记，已拦截该结果，请重试。");
   }
-  return response;
+  return { text: response, usage: ending.usage ?? null };
+}
+
+async function streamCloudText(input: {
+  readonly profile: BoundProfile;
+  readonly system: string;
+  readonly prompt: string;
+  readonly signal?: AbortSignal;
+  readonly beforeSend?: () => void;
+  readonly onDelta?: (accumulated: string) => void;
+}): Promise<string> {
+  return (await streamCloudRound(input)).text;
 }
 
 function normalizeStringList(raw: unknown, max: number, itemMaxLen: number): string[] {
@@ -621,6 +672,18 @@ export function stitchProsePasses(prev: string, next: string): string {
     }
   }
 
+  // 4. 消除接缝后 1～2 段中与前段末尾 2 段完全相同的重复提示/弹窗段落（如重复输出的【热搜/系统框】）。
+  if (right.length > 0 && leftParagraphs.length > 0) {
+    const recentLeftSet = new Set(
+      leftParagraphs.slice(-2).filter((p) => p.length >= 12),
+    );
+    if (recentLeftSet.size > 0) {
+      const rightParas = right.split(/\n+/u).map((p) => p.trim()).filter(Boolean);
+      const dedupedRight = rightParas.filter((p, idx) => !(idx < 2 && recentLeftSet.has(p)));
+      right = dedupedRight.join("\n\n");
+    }
+  }
+
   if (!right) return left;
   return `${left}\n\n${right}`;
 }
@@ -776,14 +839,16 @@ export async function generateStoryBlueprint(
 
   let data: Record<string, unknown> | null = null;
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    const activeProfile = attempt === 0 ? profile : await session.resolveDirectorProfile(input.profileId);
     const raw = await streamCloudText({
-      profile,
+      profile: activeProfile,
       system,
       prompt:
         attempt === 0
           ? `【作者的一句话脑洞】\n${idea}`
           : `【作者的一句话脑洞】\n${idea}\n\n【重要格式纠偏】上一次输出未能解析为完整 JSON。请精简每条简介与 actionSummary 字数，确保一次性完整闭合整个 JSON 对象，严禁在字符串中使用未转义英文双引号。`,
       signal: session.directorSignal,
+      beforeSend: () => session.assertDirectorProfileActive(input.profileId),
     });
     try {
       data = parseDirectorJson(raw, "总导演立项蓝图");
@@ -858,6 +923,16 @@ export async function generateStoryBlueprint(
 
   if (session.isClosed()) {
     throw new StudioError("WORKSPACE_CLOSED", "创作会话已断开。");
+  }
+  // 若当前书库已存在已绑定或已写章节的正式蓝图，试生成新立项仅作为未确认预览返回，绝不提前覆盖磁盘原章纲。
+  const existingBp = session.store.getBlueprint();
+  const hasBoundWork =
+    existingBp !== null &&
+    existingBp.plannedChapters.some((ch) => ch.chapterId !== undefined || ch.status === "drafted");
+  if (hasBoundWork) {
+    return existingBp.modelRouting !== undefined && blueprint.modelRouting === undefined
+      ? { ...blueprint, modelRouting: existingBp.modelRouting }
+      : blueprint;
   }
   return session.store.saveBlueprint(blueprint) ?? blueprint;
 }
@@ -942,15 +1017,74 @@ export async function regenerateChapterBeats(
   const existingPlanSummary = buildBoundedPlanSummaryLines(blueprint, input.order);
   const volumeArcText = formatVolumeArcLines(blueprint.volumeArc);
   const dedupBlock = buildRecentPayoffDedupBlock(blueprint.plannedChapters, input.order);
-  const entityLines = blueprint.entities.map((e) =>
-    `- ${e.name}（${e.roleLabel}）：${e.publicSummary}${e.secretTrumpCard ? `（【暗线伏笔备忘，勿直接提前泄底】：${e.secretTrumpCard}）` : ""}`,
-  );
-
   const existingTarget = blueprint.plannedChapters.find((c) => c.order === input.order);
   const maxOrder = blueprint.plannedChapters.reduce((m, c) => Math.max(m, c.order), 0);
   const isExtending = existingTarget === undefined && input.order > maxOrder;
   const rawTwistHint = input.twistHint ? stripPrivateNoteLines(input.twistHint).trim() : "";
   const twistBlock = rawTwistHint ? `\n【作者定向改写/反转指令】\n${rawTwistHint}` : "";
+
+  // 收集本机未向读者揭示的秘密（readerFrom === null、批注、伏笔）以及绑定章受限视角不可见事实，防止重排外泄底牌。
+  const allChapters = listing.chapters.map((c) => chapterDocument(session.repo, c.id));
+  const allEntities: BookEntityDocument[] = listing.entities.map((entry) => {
+    const doc = session.repo.read({ id: entry.id });
+    if (doc.kind !== "entity") throw new StudioError("TARGET_CHANGED", "设定在取材时已发生变化，请刷新目录。");
+    return doc;
+  });
+  const unrevealedSecrets: string[] = [...foreshadowNotes(listing)];
+  for (const ch of allChapters) {
+    if (ch.note?.trim()) unrevealedSecrets.push(ch.note.trim());
+    for (const { fromU16, toU16 } of privateNoteRanges(ch.body)) {
+      const note = ch.body.slice(fromU16, toU16).replace(/^[^\S\r\n\u2028\u2029]*%%/u, "").trim();
+      if (note) unrevealedSecrets.push(note);
+    }
+  }
+  for (const entity of allEntities) {
+    for (const fact of entity.facts) {
+      if (fact.readerFrom === null) unrevealedSecrets.push(fact.text);
+    }
+  }
+  let targetRestrictedPov = false;
+  let targetPublicTerms = new Set<string>();
+  const restrictedSecrets: string[] = [...unrevealedSecrets];
+  if (!isExtending && existingTarget?.chapterId && listingChapterIds.has(existingTarget.chapterId)) {
+    const boundDoc = chapterDocument(session.repo, existingTarget.chapterId);
+    const boundView = viewAt(
+      {
+        volumes: listing.book.volumes,
+        chapters: allChapters,
+        entities: allEntities,
+        diagnostics: listing.diagnostics,
+        privateNotes: [...foreshadowNotes(listing)],
+      },
+      { kind: "position", chapterId: boundDoc.id, offsetU16: 0 },
+    );
+    const effectiveBoundPov = boundView.kind === "ready" ? boundView.pov : boundDoc.pov;
+    targetRestrictedPov = effectiveBoundPov !== null && effectiveBoundPov.mode !== "omniscient";
+    if (boundView.kind === "ready") targetPublicTerms = new Set(boundView.publicTerms);
+    const visibleKeys = new Set(
+      boundView.kind === "ready" ? boundView.facts.map((item) => `${item.entityId}:${item.fact.id}`) : [],
+    );
+    for (const entity of allEntities) {
+      for (const fact of entity.facts) {
+        if (boundView.kind !== "ready" || !visibleKeys.has(`${entity.id}:${fact.id}`)) {
+          restrictedSecrets.push(fact.text);
+        }
+      }
+    }
+  }
+
+  const entityLines = blueprint.entities.map((e) => {
+    const safePublic =
+      targetRestrictedPov && touchesSecretText(e.publicSummary, restrictedSecrets, targetPublicTerms)
+        ? `${e.name}（${e.roleLabel}）`
+        : `${e.name}（${e.roleLabel}）：${stripPrivateNoteLines(e.publicSummary).trim()}`;
+    const rawSecret = e.secretTrumpCard ? stripPrivateNoteLines(e.secretTrumpCard).trim() : "";
+    const allowSecretMemo =
+      !targetRestrictedPov &&
+      rawSecret.length > 0 &&
+      !touchesSecretText(rawSecret, unrevealedSecrets, targetPublicTerms);
+    return `- ${safePublic}${allowSecretMemo ? `（【暗线伏笔备忘，勿直接提前泄底】：${rawSecret}）` : ""}`;
+  });
 
   if (!isExtending) {
     if (existingTarget === undefined) {
@@ -1096,26 +1230,22 @@ function buildDirectorCheckpointKey(
     readonly targetCheckoutToken?: string | null;
     readonly previousHashHex?: string;
     readonly povKey: string;
-    readonly sharedContextHash: string;
-    readonly targetChars: number;
-    readonly normalizedTitle: string;
-    readonly phaseLabel: string;
+    readonly pass1System: string;
+    readonly pass1Prompt: string;
   },
 ): string {
   const digest = createHash("sha256")
     .update(JSON.stringify([
       order,
       chapterId ?? "",
-      pass1Beats.map((b) => [b.phase, b.title, b.actionSummary]),
+      pass1Beats.map((b) => [b.phase, b.title, b.actionSummary, b.targetChars]),
       context?.profileId ?? "",
       context?.targetHashHex ?? "",
       context?.targetCheckoutToken ?? "",
       context?.previousHashHex ?? "",
       context?.povKey ?? "",
-      context?.sharedContextHash ?? "",
-      context?.targetChars ?? 0,
-      context?.normalizedTitle ?? "",
-      context?.phaseLabel ?? "",
+      context?.pass1System ?? "",
+      context?.pass1Prompt ?? "",
     ]))
     .digest("hex")
     .slice(0, 20);
@@ -1362,327 +1492,529 @@ export async function draftChapterByBeats(
     } satisfies AppendTarget;
   }
 
-  // 构建 W/R/POV 视角与防泄底上下文
-  const allChapters = listing.chapters.map((c) => chapterDocument(session.repo, c.id));
-  const allEntities: BookEntityDocument[] = listing.entities.map((entry) => {
-    const doc = session.repo.read({ id: entry.id });
-    if (doc.kind !== "entity") throw new StudioError("TARGET_CHANGED", "设定在取材时已发生变化，请刷新目录。");
-    return doc;
-  });
+  // 封装逐轮实时快照构造器：Pass 1 / Pass 2 / Pass 3 / 自动换钩前均实时重读磁盘，确保跨轮改 %% 私密批注、闪回 worldAsOf、POV 与底牌即时生效。
+  const INNER_THOUGHT_RE = /(?:心中|心里|心底|心想|暗想|暗道|默念|默记|暗自)/u;
 
-  const snapshot: NarrativeSnapshot = {
-    volumes: listing.book.volumes,
-    chapters: allChapters,
-    entities: allEntities,
-    diagnostics: listing.diagnostics,
-    privateNotes: [...foreshadowNotes(listing)],
-  };
-  const position: NarrativeTarget = target.kind === "chapter"
-    ? { kind: "position", chapterId: target.chapterId, offsetU16: 0 }
-    : { kind: "new", volumeId: target.volumeId, pov: null, worldAsOf: null };
-  const view = viewAt(snapshot, position);
-  const effectivePov = view.kind === "ready" ? view.pov : targetDoc?.pov;
-  const isRestrictedPov = effectivePov !== null && effectivePov !== undefined && effectivePov.mode !== "omniscient";
-  const visibleFactKeys = new Set(
-    view.kind === "ready" ? view.facts.map((item) => `${item.entityId}:${item.fact.id}`) : [],
-  );
-  const publicTerms = new Set(view.kind === "ready" ? view.publicTerms : []);
-
-  // 收集本机受保护的未公开秘密，供受限 POV 越权过滤
-  const protectedSecrets: string[] = [...foreshadowNotes(listing)];
-  for (const ch of allChapters) {
-    if (ch.note?.trim()) protectedSecrets.push(ch.note.trim());
-    for (const { fromU16, toU16 } of privateNoteRanges(ch.body)) {
-      const note = ch.body.slice(fromU16, toU16).replace(/^[^\S\r\n\u2028\u2029]*%%/u, "").trim();
-      if (note) protectedSecrets.push(note);
-    }
+  function computeDiskStateSignature(
+    curListing: ReturnType<StudioSession["repo"]["list"]>,
+    curChapters: readonly BookChapterDocument[],
+    curEntities: readonly BookEntityDocument[],
+  ): string {
+    return createHash("sha256")
+      .update(JSON.stringify([
+        curChapters.map((c) => [c.id, c.fileHashHex]),
+        curEntities.map((e) => [e.id, e.fileHashHex]),
+        curListing.book.foreshadows,
+      ]))
+      .digest("hex");
   }
-  for (const entity of allEntities) {
-    for (const fact of entity.facts) {
-      const key = `${entity.id}:${fact.id}`;
-      if (fact.readerFrom === null || (view.kind === "ready" && !visibleFactKeys.has(key))) {
-        protectedSecrets.push(fact.text);
+
+  function buildDraftContextSnapshot() {
+    const curListing = session.repo.list();
+    let curTargetDoc: BookChapterDocument | null = null;
+    if (target.kind === "chapter") {
+      if (!curListing.chapters.some((c) => c.id === target.chapterId)) {
+        throw new StudioError("TARGET_CHANGED", "目标章节已不存在或目录已变化，请刷新后重试。");
+      }
+      curTargetDoc = chapterDocument(session.repo, target.chapterId);
+      if (
+        curTargetDoc.checkoutToken !== target.checkoutToken ||
+        curTargetDoc.fileHashHex !== target.fileHashHex
+      ) {
+        throw new StudioError("TARGET_CHANGED", "目标章节正文在生成期间已发生变化，请核对后重试。");
       }
     }
-  }
-  for (const seed of blueprint?.entities ?? []) {
-    if (seed.secretTrumpCard?.trim()) {
-      protectedSecrets.push(seed.secretTrumpCard.trim());
-    }
-  }
 
-  // 1) 历史封章与动态数值/倒计时账本（先折叠动态状态，便于剔除过期的静态倒计时条目与组装 Lorebook 扫描窗口）
-  const sealByChapterId = new Map(session.listChapterSeals().map((seal) => [seal.chapterId, seal]));
-  const targetChapterIndex = targetDoc !== null
-    ? allChapters.findIndex((c) => c.id === targetDoc!.id)
-    : allChapters.length;
-  const priorChapters = allChapters.slice(0, Math.max(0, targetChapterIndex));
-  const { ledgerLines, countdownSubjectsWithElapsed } = view.kind === "ready"
-    ? buildDynamicStateLedger(priorChapters, sealByChapterId, {
-        isRestrictedPov,
-        targetPovEntity: effectivePov?.entity,
-        protectedSecrets,
-        publicTerms,
-      })
-    : { ledgerLines: [] as readonly string[], countdownSubjectsWithElapsed: new Set<string>() };
-
-  // 2) 上一章末尾公开原句（剥离全部 %% 私密批注）
-  const prevTail = previousChapter !== null
-    ? stripPrivateNoteLines(previousChapter.body).trim().slice(-850)
-    : "";
-
-  // 过滤受限 POV 下的节拍摘要（防止未公开底牌越权泄漏）与 %% 私密批注行
-  const safeBeatText = (raw: string): string => {
-    const cleaned = stripPrivateNoteLines(raw).trim();
-    if (!isRestrictedPov) return cleaned;
-    if (!touchesSecretText(cleaned, protectedSecrets, publicTerms)) return cleaned;
-    return "按当前视角当场可见动作推进现场冲突，严禁提前点破未公开幕后底牌。";
-  };
-
-  const sanitizedBeats: SceneBeatItem[] = input.beatPlan.beats.map((b) => ({
-    ...b,
-    title: safeBeatText(b.title),
-    actionSummary: safeBeatText(b.actionSummary),
-  }));
-  const safePayoff = safeBeatText(input.beatPlan.corePayoff);
-  const safeHook = safeBeatText(input.beatPlan.endingHook);
-
-  // 3) 百章 Lorebook 预算裁剪后的 Codex 公开已知设定（严格排除 readerFrom === null 与不可见私有事实，同时过滤过期旧倒计时）
-  const protagonistNames = new Set<string>();
-  for (const [idx, seed] of (blueprint?.entities ?? []).entries()) {
-    if (seed.roleLabel.includes("主角") || (idx === 0 && seed.kind === "character")) {
-      protagonistNames.add(seed.name.trim());
-    }
-  }
-  const entityVisibleEntries: Array<{
-    readonly entity: BookEntityDocument;
-    readonly entityIndex: number;
-    readonly allowedFacts: readonly BookEntityDocument["facts"][number][];
-    readonly line: string;
-    readonly publicFactsBlob: string;
-  }> = [];
-  for (let i = 0; i < allEntities.length; i += 1) {
-    const entity = allEntities[i]!;
-    const hasElapsedCountdown =
-      countdownSubjectsWithElapsed.has(entity.name.trim()) ||
-      entity.aliases.some((alias) => countdownSubjectsWithElapsed.has(alias.trim()));
-    const allowedFacts = entity.facts.filter((fact) => {
-      if (fact.readerFrom === null) return false;
-      if (view.kind !== "ready") return false;
-      if (!visibleFactKeys.has(`${entity.id}:${fact.id}`)) return false;
-      // 对已有新倒计时且已流逝时间的实体，过滤掉含旧倒计时数字的静态条目防止误导
-      if (hasElapsedCountdown && isStaleCountdownFact(fact.text, fact.slot)) return false;
-      return true;
+    const allChapters = curListing.chapters.map((c) => chapterDocument(session.repo, c.id));
+    const chapterHashById = new Map(allChapters.map((c) => [c.id, c.fileHashHex]));
+    const allEntities: BookEntityDocument[] = curListing.entities.map((entry) => {
+      const doc = session.repo.read({ id: entry.id });
+      if (doc.kind !== "entity") throw new StudioError("TARGET_CHANGED", "设定在取材时已发生变化，请刷新目录。");
+      return doc;
     });
-    if (allowedFacts.length === 0) continue;
-    const publicFactsBlob = allowedFacts.map((f) => f.text).join("；");
-    const kindLabel = entity.entityKind ?? entity.kind;
-    const line = `- ${entity.name}（${kindLabel}）：${publicFactsBlob}`;
-    entityVisibleEntries.push({ entity, entityIndex: i, allowedFacts, line, publicFactsBlob });
-  }
+    const signature = computeDiskStateSignature(curListing, allChapters, allEntities);
 
-  const hasExplicitConstant =
-    protagonistNames.size > 0 ||
-    entityVisibleEntries.some((item) => item.entity.lorebook?.constant === true);
-
-  const lorebookCandidates: LorebookCandidateEntry[] = entityVisibleEntries.map((item) => {
-    const { entity, entityIndex, publicFactsBlob, line } = item;
-    const isConstant =
-      entity.lorebook?.constant === true ||
-      protagonistNames.has(entity.name.trim()) ||
-      (!hasExplicitConstant && entityIndex === 0);
-    const relatedEntityIds: string[] = [];
-    for (const other of entityVisibleEntries) {
-      if (other.entity.id === entity.id) continue;
-      const otherTerms = [other.entity.name, ...other.entity.aliases]
-        .map((t) => t.trim())
-        .filter((t) => Array.from(t).length >= 2);
-      if (otherTerms.some((term) => publicFactsBlob.includes(term))) {
-        relatedEntityIds.push(other.entity.id);
-      }
-    }
-    return {
-      entityId: entity.id,
-      name: entity.name,
-      aliases: entity.aliases,
-      estimatedChars: line.length,
-      trigger: {
-        ...(entity.lorebook?.keywords ? { keywords: entity.lorebook.keywords } : {}),
-        ...(entity.lorebook?.secondaryKeys ? { secondaryKeys: entity.lorebook.secondaryKeys } : {}),
-        ...(entity.lorebook?.group ? { group: entity.lorebook.group } : {}),
-        sticky: entity.lorebook?.sticky ?? 3,
-        constant: isConstant,
-        priority: entity.lorebook?.priority ?? (isConstant ? 100 : 50),
-        ...(relatedEntityIds.length > 0 ? { relatedEntityIds } : {}),
-      },
+    const snapshot: NarrativeSnapshot = {
+      volumes: curListing.book.volumes,
+      chapters: allChapters,
+      entities: allEntities,
+      diagnostics: curListing.diagnostics,
+      privateNotes: [...foreshadowNotes(curListing)],
     };
-  });
+    const position: NarrativeTarget = target.kind === "chapter"
+      ? { kind: "position", chapterId: target.chapterId, offsetU16: 0 }
+      : { kind: "new", volumeId: target.volumeId, pov: null, worldAsOf: null };
+    const view = viewAt(snapshot, position);
+    const effectivePov = view.kind === "ready" ? view.pov : (curTargetDoc?.pov ?? null);
+    const isExplicitOmniscient = view.kind === "ready" && effectivePov?.mode === "omniscient";
+    const isRestrictedPov = !isExplicitOmniscient;
+    const isLimitedPov = effectivePov !== null && effectivePov.mode !== "omniscient";
+    const visibleFactKeys = new Set(
+      view.kind === "ready" ? view.facts.map((item) => `${item.entityId}:${item.fact.id}`) : [],
+    );
+    const publicTerms = new Set(view.kind === "ready" ? view.publicTerms : []);
 
-  const lorebookScanText = [
-    normalizedTitle,
-    input.beatPlan.arena ?? "",
-    safePayoff,
-    safeHook,
-    ...sanitizedBeats.map((b) => `${b.title} ${b.actionSummary}`),
-    prevTail,
-  ].filter(Boolean).join("\n");
-
-  const recentHistoryTexts = priorChapters.slice(-3).map((ch) => {
-    if (isRestrictedPov && ch.pov !== null && ch.pov.mode !== "omniscient" && ch.pov.entity !== targetDoc?.pov?.entity) {
-      return "";
-    }
-    const seal = sealByChapterId.get(ch.id);
-    if (seal && seal.fileHashHex === ch.fileHashHex) {
-      const text = `${seal.chapterTitle} ${seal.oneLiner} ${seal.activeCharacters.join(" ")} ${seal.sceneBeats}`;
-      return isRestrictedPov && touchesSecretText(text, protectedSecrets, publicTerms) ? "" : text;
-    }
-    return stripPrivateNoteLines(ch.body).slice(-1200);
-  }).filter(Boolean);
-
-  const explicitEntityIds = targetDoc?.pov?.entity ? [targetDoc.pov.entity] : undefined;
-  const activatedEntityIds = new Set(
-    selectLorebookEntities({
-      entries: lorebookCandidates,
-      scanText: lorebookScanText,
-      recentHistoryTexts,
-      ...(explicitEntityIds === undefined ? {} : { explicitEntityIds }),
-      maxBudgetChars: LOREBOOK_MAX_BUDGET_CHARS,
-    }),
-  );
-  const codexLines = entityVisibleEntries
-    .filter((item) => activatedEntityIds.has(item.entity.id))
-    .map((item) => item.line);
-
-  // 4) 蓝图角色明牌设定 + （仅非受限 POV 下的克制暗线备忘）
-  const blueprintPublicLines: string[] = [];
-  const omniscientForeshadowLines: string[] = [];
-  if (blueprint !== null) {
-    for (const entity of blueprint.entities) {
-      const summary = isRestrictedPov && touchesSecretText(entity.publicSummary, protectedSecrets, publicTerms)
-        ? `${entity.name}（${entity.roleLabel}）`
-        : `${entity.name}（${entity.roleLabel}）：${entity.publicSummary}${entity.voiceCatchphrase ? `｜口头禅/声纹：${entity.voiceCatchphrase}` : ""}`;
-      blueprintPublicLines.push(`- ${summary}`);
-      if (!isRestrictedPov && view.kind === "ready" && entity.secretTrumpCard?.trim()) {
-        omniscientForeshadowLines.push(`- ${entity.name}暗线备忘（仅供暗埋伏笔、严禁直接揭破）：${entity.secretTrumpCard.trim()}`);
+    // 未向读者揭示的秘密（无论视角如何均不可直接外发）
+    const unrevealedSecrets: string[] = [...foreshadowNotes(curListing)];
+    for (const ch of allChapters) {
+      if (ch.note?.trim()) unrevealedSecrets.push(ch.note.trim());
+      for (const { fromU16, toU16 } of privateNoteRanges(ch.body)) {
+        const note = ch.body.slice(fromU16, toU16).replace(/^[^\S\r\n\u2028\u2029]*%%/u, "").trim();
+        if (note) unrevealedSecrets.push(note);
       }
     }
-  }
-
-  // 5) 历史封章摘要 / 时间线 / 章末定格 / 声纹（哈希新鲜用封章；未封章或刚被手改则退回最新公开首尾实况，绝不漏章）
-  const sealBlocks: string[] = [];
-  const voiceprintLines: string[] = [];
-  if (view.kind === "ready") for (const ch of priorChapters.slice(-5)) {
-    if (isRestrictedPov && ch.pov !== null && ch.pov.mode !== "omniscient" && ch.pov.entity !== effectivePov?.entity) {
-      continue;
-    }
-    const seal = sealByChapterId.get(ch.id);
-    if (seal && seal.fileHashHex === ch.fileHashHex) {
-      const parts = [`《${seal.chapterTitle}》摘要：${seal.oneLiner}`];
-      if (seal.storyTimeSpan?.trim()) parts.push(`时间跨度：${seal.storyTimeSpan.trim()}`);
-      if (seal.chapterEndState?.trim()) parts.push(`章末定格：${seal.chapterEndState.trim()}`);
-      const verifiedTimeline = (seal.timelineEvents ?? []).filter((ev) => ev.quoteVerified).slice(0, 3);
-      if (verifiedTimeline.length > 0) {
-        parts.push(`时间线：${verifiedTimeline.map((ev) => `${ev.when}·${ev.event}`).join("；")}`);
-      }
-      const block = parts.join("｜");
-      if (!isRestrictedPov || !touchesSecretText(block, protectedSecrets, publicTerms)) {
-        sealBlocks.push(`- ${block}`);
-      }
-      for (const vp of seal.voiceprints.slice(0, 2)) {
-        voiceprintLines.push(`- ${vp.speaker}：「${vp.quote}」（${vp.styleNote}）`);
-      }
-      continue;
-    }
-
-    const cleanBody = stripPrivateNoteLines(ch.body).trim();
-    if (cleanBody.length === 0) continue;
-    const headSnippet = cleanBody.slice(0, 120).replace(/\s+/gu, " ");
-    const tailSnippet = cleanBody.slice(-220).replace(/\s+/gu, " ");
-    const fallbackBlock =
-      cleanBody.length <= 260
-        ? `《${ch.title}》（手改后最新实况）：${cleanBody.replace(/\s+/gu, " ")}`
-        : `《${ch.title}》（手改后最新实况）｜开场：${headSnippet}｜章末最新定格：${tailSnippet}`;
-    if (!isRestrictedPov || !touchesSecretText(fallbackBlock, protectedSecrets, publicTerms)) {
-      sealBlocks.push(`- ${fallbackBlock}`);
-    }
-    if (seal !== undefined) {
-      for (const vp of seal.voiceprints.slice(0, 2)) {
-        if (vp.quote.trim().length >= 4 && cleanBody.includes(vp.quote.trim())) {
-          voiceprintLines.push(`- ${vp.speaker}：「${vp.quote}」（${vp.styleNote}）`);
+    for (const entity of allEntities) {
+      for (const fact of entity.facts) {
+        if (fact.readerFrom === null || view.kind !== "ready") {
+          unrevealedSecrets.push(fact.text);
         }
       }
     }
+
+    // 完整受保护秘密集合（合并未揭示事实 + 当前视角不可见事实 + 非显式全知/已登记隐藏的蓝图底牌）
+    const protectedSecrets: string[] = [...unrevealedSecrets];
+    if (view.kind === "ready" && !isExplicitOmniscient) {
+      for (const entity of allEntities) {
+        for (const fact of entity.facts) {
+          if (fact.readerFrom !== null && !visibleFactKeys.has(`${entity.id}:${fact.id}`)) {
+            protectedSecrets.push(fact.text);
+          }
+        }
+      }
+    }
+    for (const seed of blueprint?.entities ?? []) {
+      const secretCard = seed.secretTrumpCard?.trim();
+      if (secretCard && (!isExplicitOmniscient || touchesSecretText(secretCard, unrevealedSecrets, publicTerms))) {
+        protectedSecrets.push(secretCard);
+      }
+    }
+
+    // 1) 历史章节切片（支持闪回 worldAsOf 严格截断未来内容）与动态数值/倒计时账本
+    const sealByChapterId = new Map(session.listChapterSeals().map((seal) => [seal.chapterId, seal]));
+    const targetChapterIndex = curTargetDoc !== null
+      ? allChapters.findIndex((c) => c.id === curTargetDoc.id)
+      : allChapters.length;
+    let priorChapters: BookChapterDocument[] = allChapters.slice(0, Math.max(0, targetChapterIndex));
+    let flashbackApplied = false;
+    const activeWorldAsOf = curTargetDoc?.worldAsOf ?? null;
+    if (activeWorldAsOf !== null) {
+      if (view.kind !== "ready") {
+        priorChapters = [];
+        flashbackApplied = true;
+      } else {
+        const wp = resolvePoint(snapshot, activeWorldAsOf);
+        if (wp !== null && wp.chapterId !== null) {
+          const wIdx = allChapters.findIndex((c) => c.id === wp.chapterId);
+          if (
+            wIdx >= 0 &&
+            (wIdx < targetChapterIndex - 1 ||
+              (wIdx === targetChapterIndex - 1 && wp.offsetU16 < allChapters[wIdx]!.body.length))
+          ) {
+            flashbackApplied = true;
+            if (wp.offsetU16 <= 0) {
+              priorChapters = allChapters.slice(0, wIdx);
+            } else {
+              const baseCh = allChapters[wIdx]!;
+              const truncatedCh: BookChapterDocument = {
+                ...baseCh,
+                body: baseCh.body.slice(0, wp.offsetU16),
+                // 标记合成哈希，避免沿用该章章末完整封章摘要与状态更新造成未来剧透
+                fileHashHex: `${baseCh.fileHashHex}:cutoff:${wp.offsetU16}`,
+              };
+              priorChapters = [...allChapters.slice(0, wIdx), truncatedCh];
+            }
+          }
+        }
+      }
+    }
+
+    const { ledgerLines, countdownSubjectsWithElapsed } = view.kind === "ready"
+      ? buildDynamicStateLedger(priorChapters, sealByChapterId, {
+          isRestrictedPov,
+          targetPovEntity: effectivePov?.entity,
+          protectedSecrets,
+          publicTerms,
+        })
+      : { ledgerLines: [] as readonly string[], countdownSubjectsWithElapsed: new Set<string>() };
+
+    // 2) 上一章末尾公开原句（严格按闪回截断、剥离 %% 批注、并拦截跨有限视角私有内心或隐藏秘密）
+    const tailSourceChapter: BookChapterDocument | null = flashbackApplied
+      ? (priorChapters.at(-1) ?? null)
+      : (targetChapterIndex > 0 ? (allChapters[targetChapterIndex - 1] ?? null) : null);
+    let prevTail = "";
+    if (tailSourceChapter !== null && view.kind === "ready") {
+      const cleanTailAll = stripPrivateNoteLines(tailSourceChapter.body).trim();
+      const crossLimitedPov =
+        isLimitedPov &&
+        (tailSourceChapter.povChanges.length > 0 ||
+          (tailSourceChapter.pov !== null &&
+            tailSourceChapter.pov.mode !== "omniscient" &&
+            tailSourceChapter.pov.entity !== effectivePov?.entity));
+      const safeSegments = cleanTailAll
+        .split(/\n+/u)
+        .map((para) => para.trim())
+        .filter((para) => {
+          if (!para) return false;
+          if (touchesSecretText(para, protectedSecrets, publicTerms)) return false;
+          if (crossLimitedPov && INNER_THOUGHT_RE.test(para)) return false;
+          return true;
+        });
+      const joinedTail = safeSegments.join("\n").slice(-850).trim();
+      if (joinedTail.length > 0 && !touchesSecretText(joinedTail, protectedSecrets, publicTerms)) {
+        prevTail = joinedTail;
+      }
+    }
+
+    // 过滤受限/未揭示保密边界下的节拍摘要、爽点、钩子与下章预告
+    const safeBeatText = (raw: string): string => {
+      const cleaned = stripPrivateNoteLines(raw).trim();
+      if (!touchesSecretText(cleaned, protectedSecrets, publicTerms)) return cleaned;
+      return "按当前视角当场可见动作推进现场冲突，严禁提前点破未公开幕后底牌。";
+    };
+
+    const sanitizedBeats: SceneBeatItem[] = input.beatPlan.beats.map((b) => ({
+      ...b,
+      title: safeBeatText(b.title),
+      actionSummary: safeBeatText(b.actionSummary),
+    }));
+    const safePayoff = safeBeatText(input.beatPlan.corePayoff);
+    const safeHook = safeBeatText(input.beatPlan.endingHook);
+
+    // 3) 百章 Lorebook 预算裁剪后的 Codex 公开已知设定
+    const protagonistNames = new Set<string>();
+    for (const [idx, seed] of (blueprint?.entities ?? []).entries()) {
+      if (seed.roleLabel.includes("主角") || (idx === 0 && seed.kind === "character")) {
+        protagonistNames.add(seed.name.trim());
+      }
+    }
+    const entityVisibleEntries: Array<{
+      readonly entity: BookEntityDocument;
+      readonly entityIndex: number;
+      readonly allowedFacts: readonly BookEntityDocument["facts"][number][];
+      readonly line: string;
+      readonly publicFactsBlob: string;
+    }> = [];
+    for (let i = 0; i < allEntities.length; i += 1) {
+      const entity = allEntities[i]!;
+      const hasElapsedCountdown =
+        countdownSubjectsWithElapsed.has(entity.name.trim()) ||
+        entity.aliases.some((alias) => countdownSubjectsWithElapsed.has(alias.trim()));
+      const allowedFacts = entity.facts.filter((fact) => {
+        if (fact.readerFrom === null) return false;
+        if (view.kind !== "ready") return false;
+        if (!visibleFactKeys.has(`${entity.id}:${fact.id}`)) return false;
+        if (hasElapsedCountdown && isStaleCountdownFact(fact.text, fact.slot)) return false;
+        return true;
+      });
+      if (allowedFacts.length === 0) continue;
+      const publicFactsBlob = allowedFacts.map((f) => f.text).join("；");
+      const kindLabel = entity.entityKind ?? entity.kind;
+      const line = `- ${entity.name}（${kindLabel}）：${publicFactsBlob}`;
+      entityVisibleEntries.push({ entity, entityIndex: i, allowedFacts, line, publicFactsBlob });
+    }
+
+    const hasExplicitConstant =
+      protagonistNames.size > 0 ||
+      entityVisibleEntries.some((item) => item.entity.lorebook?.constant === true);
+
+    const lorebookCandidates: LorebookCandidateEntry[] = entityVisibleEntries.map((item) => {
+      const { entity, entityIndex, publicFactsBlob, line } = item;
+      const isConstant =
+        entity.lorebook?.constant === true ||
+        protagonistNames.has(entity.name.trim()) ||
+        (!hasExplicitConstant && entityIndex === 0);
+      const relatedEntityIds: string[] = [];
+      for (const other of entityVisibleEntries) {
+        if (other.entity.id === entity.id) continue;
+        const otherTerms = [other.entity.name, ...other.entity.aliases]
+          .map((t) => t.trim())
+          .filter((t) => Array.from(t).length >= 2);
+        if (otherTerms.some((term) => publicFactsBlob.includes(term))) {
+          relatedEntityIds.push(other.entity.id);
+        }
+      }
+      return {
+        entityId: entity.id,
+        name: entity.name,
+        aliases: entity.aliases,
+        estimatedChars: line.length,
+        trigger: {
+          ...(entity.lorebook?.keywords ? { keywords: entity.lorebook.keywords } : {}),
+          ...(entity.lorebook?.secondaryKeys ? { secondaryKeys: entity.lorebook.secondaryKeys } : {}),
+          ...(entity.lorebook?.group ? { group: entity.lorebook.group } : {}),
+          sticky: entity.lorebook?.sticky ?? 3,
+          constant: isConstant,
+          priority: entity.lorebook?.priority ?? (isConstant ? 100 : 50),
+          ...(relatedEntityIds.length > 0 ? { relatedEntityIds } : {}),
+        },
+      };
+    });
+
+    const lorebookScanText = [
+      normalizedTitle,
+      input.beatPlan.arena ?? "",
+      safePayoff,
+      safeHook,
+      ...sanitizedBeats.map((b) => `${b.title} ${b.actionSummary}`),
+      prevTail,
+    ].filter(Boolean).join("\n");
+
+    const recentHistoryTexts = priorChapters.slice(-3).map((ch) => {
+      if (isLimitedPov && ch.pov !== null && ch.pov.mode !== "omniscient" && ch.pov.entity !== effectivePov?.entity) {
+        return "";
+      }
+      const seal = sealByChapterId.get(ch.id);
+      if (seal && seal.fileHashHex === ch.fileHashHex) {
+        const text = `${seal.chapterTitle} ${seal.oneLiner} ${seal.activeCharacters.join(" ")} ${seal.sceneBeats}`;
+        return touchesSecretText(text, protectedSecrets, publicTerms) ? "" : text;
+      }
+      return stripPrivateNoteLines(ch.body).slice(-1200);
+    }).filter(Boolean);
+
+    const explicitEntityIds = effectivePov?.entity ? [effectivePov.entity] : undefined;
+    const activatedEntityIds = new Set(
+      selectLorebookEntities({
+        entries: lorebookCandidates,
+        scanText: lorebookScanText,
+        recentHistoryTexts,
+        ...(explicitEntityIds === undefined ? {} : { explicitEntityIds }),
+        maxBudgetChars: LOREBOOK_MAX_BUDGET_CHARS,
+      }),
+    );
+    const activatedVisibleEntries = entityVisibleEntries.filter((item) => activatedEntityIds.has(item.entity.id));
+    const codexLines = activatedVisibleEntries.map((item) => item.line);
+
+    // 4) 蓝图角色明牌设定 + （仅显式全知视角且未落成 readerFrom:null 的克制暗线备忘）
+    const blueprintPublicLines: string[] = [];
+    const omniscientForeshadowLines: string[] = [];
+    if (blueprint !== null) {
+      for (const entity of blueprint.entities) {
+        const cleanSummary = stripPrivateNoteLines(entity.publicSummary).trim();
+        const summary = touchesSecretText(cleanSummary, protectedSecrets, publicTerms)
+          ? `${entity.name}（${entity.roleLabel}）`
+          : `${entity.name}（${entity.roleLabel}）：${cleanSummary}${entity.voiceCatchphrase ? `｜口头禅/声纹：${stripPrivateNoteLines(entity.voiceCatchphrase).trim()}` : ""}`;
+        blueprintPublicLines.push(`- ${summary}`);
+        const rawSecret = entity.secretTrumpCard ? stripPrivateNoteLines(entity.secretTrumpCard).trim() : "";
+        if (
+          isExplicitOmniscient &&
+          rawSecret.length > 0 &&
+          !touchesSecretText(rawSecret, unrevealedSecrets, publicTerms)
+        ) {
+          omniscientForeshadowLines.push(`- ${entity.name}暗线备忘（仅供暗埋伏笔、严禁直接揭破）：${rawSecret}`);
+        }
+      }
+    }
+
+    // 5) 历史封章摘要 / 时间线 / 章末定格 / 声纹（声纹引文强制核对当前公开正文，杜绝虚构台词）
+    const sealBlocks: string[] = [];
+    const voiceprintLines: string[] = [];
+    if (view.kind === "ready") {
+      for (const ch of priorChapters.slice(-5)) {
+        if (isLimitedPov && ch.pov !== null && ch.pov.mode !== "omniscient" && ch.pov.entity !== effectivePov?.entity) {
+          continue;
+        }
+        const cleanBody = stripPrivateNoteLines(ch.body).trim();
+        const seal = sealByChapterId.get(ch.id);
+        if (seal && seal.fileHashHex === ch.fileHashHex) {
+          const parts = [`《${seal.chapterTitle}》摘要：${seal.oneLiner}`];
+          if (seal.storyTimeSpan?.trim()) parts.push(`时间跨度：${seal.storyTimeSpan.trim()}`);
+          if (seal.chapterEndState?.trim()) parts.push(`章末定格：${seal.chapterEndState.trim()}`);
+          const verifiedTimeline = (seal.timelineEvents ?? []).filter((ev) => ev.quoteVerified).slice(0, 3);
+          if (verifiedTimeline.length > 0) {
+            parts.push(`时间线：${verifiedTimeline.map((ev) => `${ev.when}·${ev.event}`).join("；")}`);
+          }
+          const block = parts.join("｜");
+          if (!touchesSecretText(block, protectedSecrets, publicTerms)) {
+            sealBlocks.push(`- ${block}`);
+          }
+          for (const vp of seal.voiceprints.slice(0, 2)) {
+            const q = vp.quote.trim();
+            if (q.length >= 2 && cleanBody.includes(q) && !touchesSecretText(q, protectedSecrets, publicTerms)) {
+              voiceprintLines.push(`- ${vp.speaker}：「${q}」（${vp.styleNote}）`);
+            }
+          }
+          continue;
+        }
+
+        if (cleanBody.length === 0) continue;
+        const headSnippet = cleanBody.slice(0, 120).replace(/\s+/gu, " ");
+        const tailSnippet = cleanBody.slice(-220).replace(/\s+/gu, " ");
+        const fallbackBlock =
+          cleanBody.length <= 260
+            ? `《${ch.title}》（手改后最新实况）：${cleanBody.replace(/\s+/gu, " ")}`
+            : `《${ch.title}》（手改后最新实况）｜开场：${headSnippet}｜章末最新定格：${tailSnippet}`;
+        if (!touchesSecretText(fallbackBlock, protectedSecrets, publicTerms)) {
+          sealBlocks.push(`- ${fallbackBlock}`);
+        }
+        if (seal !== undefined) {
+          for (const vp of seal.voiceprints.slice(0, 2)) {
+            const q = vp.quote.trim();
+            if (q.length >= 2 && cleanBody.includes(q) && !touchesSecretText(q, protectedSecrets, publicTerms)) {
+              voiceprintLines.push(`- ${vp.speaker}：「${q}」（${vp.styleNote}）`);
+            }
+          }
+        }
+      }
+    }
+
+    // 6) 下一章预告边界（同步过视角与保密边界过滤，严禁绕过当章视角限制）
+    const nextChapterPlan = blueprint?.plannedChapters.find((c) => c.order === input.order + 1);
+
+    let pass1Beats = sanitizedBeats.filter((b) => b.phase === "起" || b.phase === "承");
+    let pass2Beats = sanitizedBeats.filter((b) => b.phase === "转" || b.phase === "合");
+    if (pass1Beats.length === 0 || pass2Beats.length === 0) {
+      const mid = Math.max(1, Math.ceil(sanitizedBeats.length / 2));
+      pass1Beats = sanitizedBeats.slice(0, mid);
+      pass2Beats = sanitizedBeats.slice(mid);
+    }
+
+    const contextSections: string[] = [];
+    if (blueprint !== null) {
+      contextSections.push(
+        `【全书定位】\n书名：《${blueprint.suggestedTitle}》｜核心卖点：${blueprint.coreSellingPoint}${blueprint.goldenFinger ? `｜金手指/杠杆：${blueprint.goldenFinger}` : ""}`,
+      );
+    }
+    if (ledgerLines.length > 0) {
+      contextSections.push(
+        `【动态数值与倒计时实时账本（必须采用最新值并按已流逝时长扣减，严禁照抄过期旧倒计时！）】\n${ledgerLines.join("\n")}`,
+      );
+    }
+    if (codexLines.length > 0) {
+      contextSections.push(`【已公开设定库（严格遵守事实一致）】\n${codexLines.join("\n")}`);
+    }
+    if (blueprintPublicLines.length > 0) {
+      contextSections.push(`【本书角色与要素（明牌信息）】\n${blueprintPublicLines.join("\n")}`);
+    }
+    if (omniscientForeshadowLines.length > 0) {
+      contextSections.push(`【全知暗线备忘（仅供暗埋伏笔、严禁在本章直接揭破）】\n${omniscientForeshadowLines.join("\n")}`);
+    }
+    if (isLimitedPov && effectivePov?.entity) {
+      const povEntityName = curListing.entities.find((e) => e.id === effectivePov.entity)?.name ?? effectivePov.entity;
+      contextSections.push(
+        `【严格受限视角约束】\n本章锁定为「${povEntityName}」有限视角：只能写该角色当场看见、听见、触到和合理推导的内容，严禁越权窥视他人内心或提前泄露未公开底牌。`,
+      );
+    }
+    if (sealBlocks.length > 0) {
+      contextSections.push(`【前文封章记忆与时间线】\n${sealBlocks.join("\n")}`);
+    }
+    if (voiceprintLines.length > 0) {
+      contextSections.push(`【既有角色声纹锚点】\n${voiceprintLines.slice(0, 6).join("\n")}`);
+    }
+    if (prevTail.length > 0 && tailSourceChapter !== null) {
+      contextSections.push(
+        `【上一章《${tailSourceChapter.title}》末尾原句（必须从此处时间与现场无缝往下接，严禁复述或时间倒流）】\n${prevTail}`,
+      );
+    }
+    if (nextChapterPlan !== undefined) {
+      const safeNextTitle = safeBeatText(nextChapterPlan.title);
+      const safeNextPayoff = safeBeatText(nextChapterPlan.corePayoff);
+      contextSections.push(
+        `【下一章预告边界（严禁提前抢写到本章里！）】\n下一章为《${safeNextTitle}》，核心爽点为「${safeNextPayoff}」。本章写完当前章末钩子即刻收刀，绝不越界剧透或抢写下一章内容。`,
+      );
+    }
+
+    // 构造本次发送可核对的非私密材料清单（写入 runRecord.materials，供追溯）
+    const materials: StudioMaterial[] = [
+      {
+        key: `director:beats:${input.order}`,
+        label: `第 ${input.order} 章四幕节拍`,
+        text: formatBeatsSection(sanitizedBeats).slice(0, 1_500),
+        source: null,
+        removable: false,
+      },
+    ];
+    for (const entry of activatedVisibleEntries) {
+      for (const fact of entry.allowedFacts) {
+        const srcHash = typeof fact.source === "object" ? chapterHashById.get(fact.source.chapter) : undefined;
+        materials.push({
+          handoff: "fact",
+          key: `fact:${entry.entity.id}:${fact.id}`,
+          label: entry.entity.name,
+          text: fact.text,
+          source: typeof fact.source === "object" && srcHash !== undefined ? { ...fact.source, fileHashHex: srcHash } : null,
+          removable: false,
+        });
+      }
+    }
+    if (prevTail.length > 0 && tailSourceChapter !== null) {
+      materials.push({
+        handoff: "tail",
+        key: `tail:${tailSourceChapter.id}`,
+        label: tailSourceChapter.title,
+        text: prevTail,
+        source: null,
+        removable: false,
+      });
+    }
+
+    const beforeSend = () => {
+      session.assertDirectorProfileActive(input.profileId);
+      const liveListing = session.repo.list();
+      const liveChapters = liveListing.chapters.map((c) => chapterDocument(session.repo, c.id));
+      const liveEntities: BookEntityDocument[] = liveListing.entities.map((e) => {
+        const d = session.repo.read({ id: e.id });
+        if (d.kind !== "entity") throw new StudioError("TARGET_CHANGED", "设定在发送前已变化，请刷新重试。");
+        return d;
+      });
+      if (computeDiskStateSignature(liveListing, liveChapters, liveEntities) !== signature) {
+        throw new StudioError("NEEDS_REVIEW", "发送前检测到书稿或保密设定已变更，请重新核对。");
+      }
+    };
+
+    return {
+      effectivePov,
+      protectedSecrets,
+      publicTerms,
+      pass1Beats,
+      pass2Beats,
+      safePayoff,
+      safeHook,
+      sharedContext: contextSections.join("\n\n"),
+      materials,
+      beforeSend,
+    };
   }
 
-  // 6) 下一章预告边界（严禁抢写）
-  const nextChapterPlan = blueprint?.plannedChapters.find((c) => c.order === input.order + 1);
-
-  let pass1Beats = sanitizedBeats.filter((b) => b.phase === "起" || b.phase === "承");
-  let pass2Beats = sanitizedBeats.filter((b) => b.phase === "转" || b.phase === "合");
-  if (pass1Beats.length === 0 || pass2Beats.length === 0) {
-    const mid = Math.max(1, Math.ceil(sanitizedBeats.length / 2));
-    pass1Beats = sanitizedBeats.slice(0, mid);
-    pass2Beats = sanitizedBeats.slice(mid);
-  }
-
-  const contextSections: string[] = [];
-  if (blueprint !== null) {
-    contextSections.push(
-      `【全书定位】\n书名：《${blueprint.suggestedTitle}》｜核心卖点：${blueprint.coreSellingPoint}${blueprint.goldenFinger ? `｜金手指/杠杆：${blueprint.goldenFinger}` : ""}`,
-    );
-  }
-  if (ledgerLines.length > 0) {
-    contextSections.push(
-      `【动态数值与倒计时实时账本（必须采用最新值并按已流逝时长扣减，严禁照抄过期旧倒计时！）】\n${ledgerLines.join("\n")}`,
-    );
-  }
-  if (codexLines.length > 0) {
-    contextSections.push(`【已公开设定库（严格遵守事实一致）】\n${codexLines.join("\n")}`);
-  }
-  if (blueprintPublicLines.length > 0) {
-    contextSections.push(`【本书角色与要素（明牌信息）】\n${blueprintPublicLines.join("\n")}`);
-  }
-  if (omniscientForeshadowLines.length > 0) {
-    contextSections.push(`【全知暗线备忘（仅供暗埋伏笔、严禁在本章直接揭破）】\n${omniscientForeshadowLines.join("\n")}`);
-  }
-  if (isRestrictedPov && targetDoc?.pov?.entity) {
-    const povEntityName = listing.entities.find((e) => e.id === targetDoc!.pov!.entity)?.name ?? targetDoc.pov.entity;
-    contextSections.push(
-      `【严格受限视角约束】\n本章锁定为「${povEntityName}」有限视角：只能写该角色当场看见、听见、触到和合理推导的内容，严禁越权窥视他人内心或提前泄露未公开底牌。`,
-    );
-  }
-  if (sealBlocks.length > 0) {
-    contextSections.push(`【前文封章记忆与时间线】\n${sealBlocks.join("\n")}`);
-  }
-  if (voiceprintLines.length > 0) {
-    contextSections.push(`【既有角色声纹锚点】\n${voiceprintLines.slice(0, 6).join("\n")}`);
-  }
-  if (prevTail.length > 0 && previousChapter !== null) {
-    contextSections.push(
-      `【上一章《${previousChapter.title}》末尾原句（必须从此处时间与现场无缝往下接，严禁复述或时间倒流）】\n${prevTail}`,
-    );
-  }
-  if (nextChapterPlan !== undefined) {
-    contextSections.push(
-      `【下一章预告边界（严禁提前抢写到本章里！）】\n下一章为《${nextChapterPlan.title}》，核心爽点为「${nextChapterPlan.corePayoff}」。本章写完当前章末钩子即刻收刀，绝不越界剧透或抢写下一章内容。`,
-    );
-  }
-
-  const sharedContext = contextSections.join("\n\n");
+  let activeSnap = buildDraftContextSnapshot();
   const baseVoiceSystem = buildWebNovelVoicePrompt(channel, referenceDna, targetChars);
+  const usages: Array<StudioUsage | null> = [];
 
-  // ========= Pass 1：起 + 承（支持 30 分钟内有效断点续传；绑定完整上下文、POV、前章哈希与档案 ID） =========
-  const sharedContextHash = createHash("sha256").update(sharedContext).digest("hex").slice(0, 16);
-  const checkpointKey = buildDirectorCheckpointKey(input.order, input.chapterId, pass1Beats, {
+  // ========= Pass 1：起 + 承（支持 30 分钟内有效断点续传；直接绑定 Pass 1 实际 system 与 prompt 完整内容） =========
+  const pass1Target = Math.round(targetChars * 0.48);
+  const pass1Min = Math.min(1350, Math.round(targetChars * 0.42));
+  const pass1Max = Math.round(targetChars * 0.55);
+  const lastPass1BeatTitle = activeSnap.pass1Beats[activeSnap.pass1Beats.length - 1]?.title ?? "承";
+  const pass1VoiceSystem = buildWebNovelVoicePrompt(
+    channel,
+    referenceDna,
+    targetChars,
+    `仅撰写本章【上半场（起·承）】，严格控制在 ${pass1Min}～${pass1Max} 字以内，写至冲突压迫临界点立刻停笔，严禁独自写完整章`,
+  );
+  const pass1Prompt = [
+    activeSnap.sharedContext,
+    `【本章任务：第 ${input.order} 章《${normalizedTitle}》——上半场（起 + 承）】`,
+    `本章阶段：${input.beatPlan.phaseLabel}`,
+    "",
+    "【本阶段必须写透的前两幕节拍】",
+    formatBeatsSection(activeSnap.pass1Beats),
+    "",
+    `【上半场停笔红线】：本阶段只写上述前两幕（起 + 承），字数控制在 ${pass1Min}～${pass1Max} 字以内；写到第 2 幕「${lastPass1BeatTitle}」冲突压迫至最高临界点（主角刚准备反击或反派刚把话说死、核心反制与打脸结果尚未揭晓）即刻停笔！`,
+    "",
+    "【本阶段硬性要求】",
+    `1. 目标字数约 ${pass1Target} 字（控制在 ${pass1Min}～${pass1Max} 字以内），写足现场细节与人物拉扯，严禁草草概括跳过，也严禁超出前两幕独自把整章打脸收尾全写完。`,
+    "2. 前 80 字必须 0 帧冲突/动作/台词直入，立刻立住压迫感或反差。",
+    "3. 至少包含 4 轮完整、有来有回的口语对话交锋与在场旁人/反派的实时反应动作。",
+    "4. 直接输出纯小说正文，不要写章名、幕次小标题、**加粗**星号、括号备注或结束语。",
+  ].filter(Boolean).join("\n\n");
+
+  const checkpointKey = buildDirectorCheckpointKey(input.order, input.chapterId, activeSnap.pass1Beats, {
     profileId: profile.id,
     targetHashHex: targetDoc?.fileHashHex,
     targetCheckoutToken: targetDoc?.checkoutToken,
     previousHashHex: previousChapter?.fileHashHex,
-    povKey: JSON.stringify(effectivePov ?? null),
-    sharedContextHash,
-    targetChars,
-    normalizedTitle,
-    phaseLabel: input.beatPlan.phaseLabel,
+    povKey: JSON.stringify(activeSnap.effectivePov ?? null),
+    pass1System: pass1VoiceSystem,
+    pass1Prompt,
   });
   const existingPrivateLines: readonly string[] = targetDoc === null
     ? []
@@ -1696,7 +2028,8 @@ export async function draftChapterByBeats(
   if (
     existingCheckpoint !== null &&
     Date.now() - existingCheckpoint.updatedAt <= CHECKPOINT_TTL_MS &&
-    countWebNovelWords(existingCheckpoint.pass1Body) >= 120
+    countWebNovelWords(existingCheckpoint.pass1Body) >= 120 &&
+    !touchesSecretText(existingCheckpoint.pass1Body, activeSnap.protectedSecrets, activeSnap.publicTerms)
   ) {
     pass1Body = existingCheckpoint.pass1Body;
     resumedFromCheckpoint = true;
@@ -1708,10 +2041,6 @@ export async function draftChapterByBeats(
       wordCount: pass1Words,
     });
   } else {
-    const pass1Target = Math.round(targetChars * 0.48);
-    const pass1Min = Math.min(1350, Math.round(targetChars * 0.42));
-    const pass1Max = Math.round(targetChars * 0.55);
-    const lastPass1BeatTitle = pass1Beats[pass1Beats.length - 1]?.title ?? "承";
     emitProgress({
       stage: "pass1",
       label: `第 1/2 阶段：正在起草前半场（起 · 承，目标约 ${pass1Target} 字）…`,
@@ -1719,35 +2048,12 @@ export async function draftChapterByBeats(
       wordCount: 0,
     });
 
-    const pass1VoiceSystem = buildWebNovelVoicePrompt(
-      channel,
-      referenceDna,
-      targetChars,
-      `仅撰写本章【上半场（起·承）】，严格控制在 ${pass1Min}～${pass1Max} 字以内，写至冲突压迫临界点立刻停笔，严禁独自写完整章`,
-    );
-
-    const pass1Prompt = [
-      sharedContext,
-      `【本章任务：第 ${input.order} 章《${normalizedTitle}》——上半场（起 + 承）】`,
-      `本章阶段：${input.beatPlan.phaseLabel}`,
-      "",
-      "【本阶段必须写透的前两幕节拍】",
-      formatBeatsSection(pass1Beats),
-      "",
-      `【上半场停笔红线】：本阶段只写上述前两幕（起 + 承），字数控制在 ${pass1Min}～${pass1Max} 字以内；写到第 2 幕「${lastPass1BeatTitle}」冲突压迫至最高临界点（主角刚准备反击或反派刚把话说死、核心反制与打脸结果尚未揭晓）即刻停笔！`,
-      "",
-      "【本阶段硬性要求】",
-      `1. 目标字数约 ${pass1Target} 字（控制在 ${pass1Min}～${pass1Max} 字以内），写足现场细节与人物拉扯，严禁草草概括跳过，也严禁超出前两幕独自把整章打脸收尾全写完。`,
-      "2. 前 80 字必须 0 帧冲突/动作/台词直入，立刻立住压迫感或反差。",
-      "3. 至少包含 4 轮完整、有来有回的口语对话交锋与在场旁人/反派的实时反应动作。",
-      "4. 直接输出纯小说正文，不要写章名、幕次小标题、**加粗**星号、括号备注或结束语。",
-    ].filter(Boolean).join("\n\n");
-
-    const pass1Raw = await streamCloudText({
+    const pass1Res = await streamCloudRound({
       profile,
       system: pass1VoiceSystem,
       prompt: pass1Prompt,
       signal: session.directorSignal,
+      beforeSend: activeSnap.beforeSend,
       onDelta: (acc) => {
         const preview = cleanProseChunk(acc);
         emitProgress({
@@ -1758,7 +2064,8 @@ export async function draftChapterByBeats(
         });
       },
     });
-    pass1Body = cleanProseChunk(pass1Raw);
+    usages.push(pass1Res.usage);
+    pass1Body = cleanProseChunk(pass1Res.text);
     if (countWebNovelWords(pass1Body) < 120) {
       throw new StudioError("INVALID_MODEL_OUTPUT", "前半场生成的有效正文过短，请重试。");
     }
@@ -1773,9 +2080,17 @@ export async function draftChapterByBeats(
     }
   }
 
-  // ========= Pass 2 + Pass 3（若中途失败则保留前半场断点，提示点击重试直续下半场） =========
+  // ========= Pass 2 + Pass 3（每轮发送前实时重核隐私与磁盘快照，并复核档案运行绑定） =========
   let combined = pass1Body;
   try {
+    const pass2Profile = await session.resolveDirectorProfile(input.profileId);
+    activeSnap = buildDraftContextSnapshot();
+    const pass1PublicForPrompt = stripPrivateNoteLines(pass1Body).trim();
+    if (touchesSecretText(pass1PublicForPrompt, activeSnap.protectedSecrets, activeSnap.publicTerms)) {
+      session.store.clearDirectorCheckpoint(checkpointKey);
+      throw new StudioError("NEEDS_REVIEW", "创作期间保密范围已变更，前半场包含新标记的私密内容，请重新生成。");
+    }
+
     const pass1Words = countWebNovelWords(pass1Body);
     const pass2Target = Math.max(850, Math.min(Math.round(targetChars * 0.56), targetChars - pass1Words + 200));
     emitProgress({
@@ -1792,17 +2107,15 @@ export async function draftChapterByBeats(
       `仅接写本章【下半场（转·合）】，从上半场最后一句话的下一秒无缝续写约 ${pass2Target} 字并定格在强断章钩子，严禁重演上半场已写动作`,
     );
 
-    const pass2Profile = await session.resolveDirectorProfile(input.profileId);
-    const pass1PublicForPrompt = stripPrivateNoteLines(pass1Body).trim();
     const pass2Prompt = [
-      sharedContext,
+      activeSnap.sharedContext,
       `【本章已完成上半场（请直接从最后一句无缝往下接写，严禁复述、总结或重写上半场任何句子）】\n${pass1PublicForPrompt}`,
       "",
       `【本阶段任务：第 ${input.order} 章《${normalizedTitle}》——下半场（转 + 合）】`,
       "【本阶段必须写透的后两幕节拍】",
-      formatBeatsSection(pass2Beats),
-      `【本章核心爽点（必须彻底兑现写爽）】\n${safePayoff}`,
-      `【本章末断章钩子（最后一段直接定格于此）】\n${safeHook}`,
+      formatBeatsSection(activeSnap.pass2Beats),
+      `【本章核心爽点（必须彻底兑现写爽）】\n${activeSnap.safePayoff}`,
+      `【本章末断章钩子（最后一段直接定格于此）】\n${activeSnap.safeHook}`,
       "",
       "【本阶段硬性要求】",
       `1. 先逐句核对【本章已完成上半场】最后一段已经发生到哪一秒！凡是上半场已经写过的动作（如已签字落笔、已弹出某条倒计时提示、某人已接电话或上车离场），绝对禁止时光倒流重新演一遍！若【后两幕节拍】开头半句已被上半场写到，直接跳过已发生动作，从上半场最后一句话的下一秒钟、同一现场紧接着往后推进尚未发生的反转与高潮，目标再写出约 ${pass2Target} 字。`,
@@ -1811,11 +2124,12 @@ export async function draftChapterByBeats(
       "4. 直接输出纯接续正文，不要写章名、幕次小标题、**加粗**星号、括号备注（如（接续上半场））或 [[章末]]。",
     ].filter(Boolean).join("\n\n");
 
-    const pass2Raw = await streamCloudText({
+    const pass2Res = await streamCloudRound({
       profile: pass2Profile,
       system: pass2VoiceSystem,
       prompt: pass2Prompt,
       signal: session.directorSignal,
+      beforeSend: activeSnap.beforeSend,
       onDelta: (acc) => {
         const stitched = stitchProsePasses(pass1Body, acc);
         emitProgress({
@@ -1826,8 +2140,9 @@ export async function draftChapterByBeats(
         });
       },
     });
+    usages.push(pass2Res.usage);
 
-    const pass2Clean = cleanProseChunk(pass2Raw);
+    const pass2Clean = cleanProseChunk(pass2Res.text);
     const pass1PublicWords = countWebNovelWords(pass1PublicForPrompt);
     combined = stitchProsePasses(pass1Body, pass2Clean);
     const netAddedWords = countWebNovelWords(stripPrivateNoteLines(combined)) - pass1PublicWords;
@@ -1839,6 +2154,12 @@ export async function draftChapterByBeats(
     // ========= Pass 3：字数与断章保底（仅当 targetChars >= 2500 且有效字数不足 75% 时触发） =========
     if (targetChars >= 2500 && currentWords < Math.round(targetChars * 0.75)) {
       const pass3Profile = await session.resolveDirectorProfile(input.profileId);
+      activeSnap = buildDraftContextSnapshot();
+      const combinedPublic = stripPrivateNoteLines(combined).trim();
+      if (touchesSecretText(combinedPublic, activeSnap.protectedSecrets, activeSnap.publicTerms)) {
+        session.store.clearDirectorCheckpoint(checkpointKey);
+        throw new StudioError("NEEDS_REVIEW", "创作期间保密范围已变更，已有草稿包含新标记的私密内容，请重新生成。");
+      }
       const needed = Math.max(750, Math.min(1100, targetChars - currentWords));
       emitProgress({
         stage: "pass3",
@@ -1848,22 +2169,23 @@ export async function draftChapterByBeats(
       });
 
       const pass3Prompt = [
-        sharedContext,
-        `【本章当前已写正文（请直接从最后一句无缝往下延展，严禁复述前文任何句子）】\n${stripPrivateNoteLines(combined).trim()}`,
+        activeSnap.sharedContext,
+        `【本章当前已写正文（请直接从最后一句无缝往下延展，严禁复述前文任何句子）】\n${combinedPublic}`,
         "",
         `【字数与断章保底补写要求】`,
         `1. 当前章节正文仅 ${currentWords} 字，低于商业网文大章标准。请直接顺着最后一句，再无缝补写约 ${needed} 字（750～1,000 字）的高张力现场延伸：放大旁人或强敌的即时反扑/连锁震动，进一步把主角的压迫感或爽感拉满。`,
         `2. 严禁注水凑字或回头总结前文，每段 1～3 句保持快节奏强对白与动作交锋。`,
-        `3. 最后一段务必收在一记比前文更炸裂、更揪心的强断章钩子（参考：${safeHook}），绝不以出门、休息、入睡或写景平收。`,
+        `3. 最后一段务必收在一记比前文更炸裂、更揪心的强断章钩子（参考：${activeSnap.safeHook}），绝不以出门、休息、入睡或写景平收。`,
         "4. 直接输出纯接续正文，不要写小标题、说明或 [[章末]]。",
       ].filter(Boolean).join("\n\n");
 
-      const pass3BeforePublicWords = countWebNovelWords(stripPrivateNoteLines(combined));
-      const pass3Raw = await streamCloudText({
+      const pass3BeforePublicWords = countWebNovelWords(combinedPublic);
+      const pass3Res = await streamCloudRound({
         profile: pass3Profile,
         system: baseVoiceSystem,
         prompt: pass3Prompt,
         signal: session.directorSignal,
+        beforeSend: activeSnap.beforeSend,
         onDelta: (acc) => {
           const stitched = stitchProsePasses(combined, acc);
           emitProgress({
@@ -1874,7 +2196,8 @@ export async function draftChapterByBeats(
           });
         },
       });
-      const pass3Stitched = stitchProsePasses(combined, pass3Raw);
+      usages.push(pass3Res.usage);
+      const pass3Stitched = stitchProsePasses(combined, pass3Res.text);
       const pass3NetAdded = countWebNovelWords(stripPrivateNoteLines(pass3Stitched)) - pass3BeforePublicWords;
       if (pass3NetAdded >= 40) {
         combined = pass3Stitched;
@@ -1885,6 +2208,9 @@ export async function draftChapterByBeats(
     const pass1Words = countWebNovelWords(pass1Body);
     const checkpointNotice = `前半场（${pass1Words} 字）已安全锁存，点击重试将直接从下半场续接。`;
     if (error instanceof StudioError) {
+      if (error.code === "NEEDS_REVIEW" || error.code === "PROFILE_REQUIRED" || error.code === "TARGET_CHANGED") {
+        throw error;
+      }
       throw new StudioError(error.code, `${error.message} ${checkpointNotice}`, error.current);
     }
     const detail = error instanceof Error && error.message.trim().length > 0 ? error.message.trim() : "下半场生成中断";
@@ -1924,43 +2250,52 @@ export async function draftChapterByBeats(
         targetChars,
         "仅重铸章末最后 2～3 段断章钩子，严格控制在 220～400 字以内，严禁复述前文或扩写成长篇",
       );
-      const anchorTail = compactPrefixAnchor(stripPrivateNoteLines(prefix), 420);
-      const reforgePrompt = [
-        sharedContext,
-        `【前文末尾衔接锚点（只读，严禁重写或照抄）】\n${anchorTail}`,
-        `【原平淡结尾（请整体替换为强断章钩子）】\n${stripPrivateNoteLines(tail).trim()}`,
-        `【目标强断章钩子方向】\n${safeHook}`,
-        "【自动回炉硬性要求】",
-        "1. 仅输出替换原结尾的最后 2～3 段（严格控制在 220～400 字以内），彻底剔除入睡、散场、写景淡出或总结泄气。",
-        "2. 最后一段直接停在危机降临、身份半露、认知颠覆或急促质问的张力最高点，让读者忍不住立刻点下一章。",
-        "3. 直接输出重铸后的末尾 2～3 段纯正文，不要复述前文最后一句，不要写小标题、说明、括号备注、**加粗**或 [[章末]]。",
-      ].filter(Boolean).join("\n\n");
       try {
         const reforgeProfile = await session.resolveDirectorProfile(input.profileId);
-        const reforgedRaw = await streamCloudText({
-          profile: reforgeProfile,
-          system: hookVoiceSystem,
-          prompt: reforgePrompt,
-          signal: session.directorSignal,
-          onDelta: (acc) => {
-            const stitched = stitchTailReplacement(prefix, acc, finalBody);
-            emitProgress({
-              stage: "reforging_hook",
-              label: "正在重铸强断章钩子（最后 2～3 段）…",
-              text: stitched,
-              wordCount: countWebNovelWords(stitched),
-            });
-          },
-        });
-        const cleanedReforge = cleanProseChunk(reforgedRaw);
-        if (countWebNovelWords(cleanedReforge) >= 40 && !PROTOCOL_LEAK_RE.test(cleanedReforge)) {
-          const mergedReforge = stitchTailReplacement(prefix, cleanedReforge, finalBody);
-          const candidateBody = normalizeCjkProsePunctuation(mergedReforge).trim();
-          const nextRetention = analyzeNarrativeRetention(candidateBody, { isOpeningChapter: input.order === 1 });
-          if (candidateBody.length > 0 && (nextRetention.hook.tier !== "flat" || nextRetention.hook.score >= retention.hook.score)) {
-            finalBody = candidateBody;
-            retention = nextRetention;
-            autoReforgedHook = true;
+        activeSnap = buildDraftContextSnapshot();
+        const anchorTail = compactPrefixAnchor(stripPrivateNoteLines(prefix), 420);
+        const cleanTailForReforge = stripPrivateNoteLines(tail).trim();
+        if (
+          !touchesSecretText(anchorTail, activeSnap.protectedSecrets, activeSnap.publicTerms) &&
+          !touchesSecretText(cleanTailForReforge, activeSnap.protectedSecrets, activeSnap.publicTerms)
+        ) {
+          const reforgePrompt = [
+            activeSnap.sharedContext,
+            `【前文末尾衔接锚点（只读，严禁重写或照抄）】\n${anchorTail}`,
+            `【原平淡结尾（请整体替换为强断章钩子）】\n${cleanTailForReforge}`,
+            `【目标强断章钩子方向】\n${activeSnap.safeHook}`,
+            "【自动回炉硬性要求】",
+            "1. 仅输出替换原结尾的最后 2～3 段（严格控制在 220～400 字以内），彻底剔除入睡、散场、写景淡出或总结泄气。",
+            "2. 最后一段直接停在危机降临、身份半露、认知颠覆或急促质问的张力最高点，让读者忍不住立刻点下一章。",
+            "3. 直接输出重铸后的末尾 2～3 段纯正文，不要复述前文最后一句，不要写小标题、说明、括号备注、**加粗**或 [[章末]]。",
+          ].filter(Boolean).join("\n\n");
+          const reforgedRes = await streamCloudRound({
+            profile: reforgeProfile,
+            system: hookVoiceSystem,
+            prompt: reforgePrompt,
+            signal: session.directorSignal,
+            beforeSend: activeSnap.beforeSend,
+            onDelta: (acc) => {
+              const stitched = stitchTailReplacement(prefix, acc, finalBody);
+              emitProgress({
+                stage: "reforging_hook",
+                label: "正在重铸强断章钩子（最后 2～3 段）…",
+                text: stitched,
+                wordCount: countWebNovelWords(stitched),
+              });
+            },
+          });
+          usages.push(reforgedRes.usage);
+          const cleanedReforge = cleanProseChunk(reforgedRes.text);
+          if (countWebNovelWords(cleanedReforge) >= 40 && !PROTOCOL_LEAK_RE.test(cleanedReforge)) {
+            const mergedReforge = stitchTailReplacement(prefix, cleanedReforge, finalBody);
+            const candidateBody = normalizeCjkProsePunctuation(mergedReforge).trim();
+            const nextRetention = analyzeNarrativeRetention(candidateBody, { isOpeningChapter: input.order === 1 });
+            if (candidateBody.length > 0 && (nextRetention.hook.tier !== "flat" || nextRetention.hook.score >= retention.hook.score)) {
+              finalBody = candidateBody;
+              retention = nextRetention;
+              autoReforgedHook = true;
+            }
           }
         }
       } catch {
@@ -2030,8 +2365,8 @@ export async function draftChapterByBeats(
     phase: "finished",
     preview: finalBody,
     message: null,
-    usage: null,
-    materials: [],
+    usage: sumDirectorUsages(usages),
+    materials: activeSnap.materials,
     result: candidate.ref,
     opinionIds: [],
     at: now,
@@ -2064,7 +2399,7 @@ export async function draftChapterByBeats(
     retention,
     wordCount,
     ...(autoReforgedHook ? { autoReforgedHook: true } : {}),
-    ...(resumedFromCheckpoint ? { resumedFromCheckpoint: true } : {}),
+    resumedFromCheckpoint,
   };
 }
 
@@ -2098,51 +2433,57 @@ export async function refineDirectorDraft(
     input.onProgress?.(progress);
   };
 
-  // 若绑定已存章节且开启受限视角，补足视角提醒并加载本地未公开秘密集合，防止精修时把底牌透入提示词
+  // 始终加载本机未公开秘密（readerFrom === null / %% / 伏笔）及受限视角不可见事实，防止精修把刚转为私有的候选段落继续外发
   let povGuardLine = "";
   let isRestrictedRefinePov = false;
   const refineProtectedSecrets: string[] = [];
   let refinePublicTerms = new Set<string>();
+  const refineListing = session.repo.list();
+  const refineChapters = refineListing.chapters.map((c) => chapterDocument(session.repo, c.id));
+  const refineEntities: BookEntityDocument[] = refineListing.entities.map((entry) => {
+    const entDoc = session.repo.read({ id: entry.id });
+    if (entDoc.kind !== "entity") throw new StudioError("TARGET_CHANGED", "设定在取材时已发生变化，请刷新目录。");
+    return entDoc;
+  });
+  refineProtectedSecrets.push(...foreshadowNotes(refineListing));
+  for (const ch of refineChapters) {
+    if (ch.note?.trim()) refineProtectedSecrets.push(ch.note.trim());
+    for (const { fromU16, toU16 } of privateNoteRanges(ch.body)) {
+      const note = ch.body.slice(fromU16, toU16).replace(/^[^\S\r\n\u2028\u2029]*%%/u, "").trim();
+      if (note) refineProtectedSecrets.push(note);
+    }
+  }
+  for (const entity of refineEntities) {
+    for (const fact of entity.facts) {
+      if (fact.readerFrom === null) refineProtectedSecrets.push(fact.text);
+    }
+  }
   if (baseCandidate.target.kind === "chapter") {
-    const listing = session.repo.list();
     const targetChapterId = (baseCandidate.target as OfficialTarget).chapterId;
-    if (listing.chapters.some((c) => c.id === targetChapterId)) {
+    if (refineListing.chapters.some((c) => c.id === targetChapterId)) {
       const doc = chapterDocument(session.repo, targetChapterId);
-      if (doc.pov !== null && doc.pov.mode !== "omniscient") {
+      const refineView = viewAt(
+        {
+          volumes: refineListing.book.volumes,
+          chapters: refineChapters,
+          entities: refineEntities,
+          diagnostics: refineListing.diagnostics,
+          privateNotes: [...foreshadowNotes(refineListing)],
+        },
+        { kind: "position", chapterId: targetChapterId, offsetU16: 0 },
+      );
+      const effectiveRefinePov = refineView.kind === "ready" ? refineView.pov : doc.pov;
+      if (refineView.kind === "ready") refinePublicTerms = new Set(refineView.publicTerms);
+      if (effectiveRefinePov !== null && effectiveRefinePov.mode !== "omniscient") {
         isRestrictedRefinePov = true;
-        const povName = listing.entities.find((e) => e.id === doc.pov?.entity)?.name ?? doc.pov.entity ?? "当前视角人物";
+        const povName = refineListing.entities.find((e) => e.id === effectiveRefinePov.entity)?.name ?? effectiveRefinePov.entity ?? "当前视角人物";
         povGuardLine = `【严格受限视角约束】本章锁定为「${povName}」有限视角，严禁越权窥视他人内心或提前泄露未公开底牌。`;
-        const allChapters = listing.chapters.map((c) => chapterDocument(session.repo, c.id));
-        const allEntities: BookEntityDocument[] = listing.entities.map((entry) => {
-          const entDoc = session.repo.read({ id: entry.id });
-          if (entDoc.kind !== "entity") throw new StudioError("TARGET_CHANGED", "设定在取材时已发生变化，请刷新目录。");
-          return entDoc;
-        });
-        const refineView = viewAt(
-          {
-            volumes: listing.book.volumes,
-            chapters: allChapters,
-            entities: allEntities,
-            diagnostics: listing.diagnostics,
-            privateNotes: [...foreshadowNotes(listing)],
-          },
-          { kind: "position", chapterId: targetChapterId, offsetU16: 0 },
-        );
         const visibleFactKeys = new Set(
           refineView.kind === "ready" ? refineView.facts.map((item) => `${item.entityId}:${item.fact.id}`) : [],
         );
-        if (refineView.kind === "ready") refinePublicTerms = new Set(refineView.publicTerms);
-        refineProtectedSecrets.push(...foreshadowNotes(listing));
-        for (const ch of allChapters) {
-          if (ch.note?.trim()) refineProtectedSecrets.push(ch.note.trim());
-          for (const { fromU16, toU16 } of privateNoteRanges(ch.body)) {
-            const note = ch.body.slice(fromU16, toU16).replace(/^[^\S\r\n\u2028\u2029]*%%/u, "").trim();
-            if (note) refineProtectedSecrets.push(note);
-          }
-        }
-        for (const entity of allEntities) {
+        for (const entity of refineEntities) {
           for (const fact of entity.facts) {
-            if (fact.readerFrom === null || (refineView.kind === "ready" && !visibleFactKeys.has(`${entity.id}:${fact.id}`))) {
+            if (refineView.kind !== "ready" || !visibleFactKeys.has(`${entity.id}:${fact.id}`)) {
               refineProtectedSecrets.push(fact.text);
             }
           }
@@ -2155,7 +2496,6 @@ export async function refineDirectorDraft(
   }
   const safeRefineBeatText = (raw: string): string => {
     const cleaned = stripPrivateNoteLines(raw).trim();
-    if (!isRestrictedRefinePov) return cleaned;
     if (!touchesSecretText(cleaned, refineProtectedSecrets, refinePublicTerms)) return cleaned;
     return "按当前视角当场可见动作推进现场冲突，严禁提前点破未公开幕后底牌。";
   };
@@ -2170,8 +2510,13 @@ export async function refineDirectorDraft(
     .map(({ fromU16, toU16 }) => rawBaseText.slice(fromU16, toU16).replace(/(?:\r\n|[\r\n\u2028\u2029])$/u, ""))
     .filter((line) => line.length > 0);
   const publicBaseText = stripPrivateNoteLines(rawBaseText).trim();
+  if (touchesSecretText(publicBaseText, refineProtectedSecrets, refinePublicTerms)) {
+    throw new StudioError("NEEDS_REVIEW", "待精修候选包含已登记为未公开或受限视角的私密内容，请核对或重新生成后再精修。");
+  }
   const baseText = publicBaseText;
   let finalBody: string;
+  let refineUsage: StudioUsage | null = null;
+  const refineBeforeSend = () => session.assertDirectorProfileActive(input.profileId);
 
   if (input.mode === "amplify_payoff") {
     const { firstHalf, secondHalf } = splitForPayoffAmplify(publicBaseText);
@@ -2206,11 +2551,12 @@ export async function refineDirectorDraft(
       "4. 直接输出升级后的下半场纯小说正文，严禁复述前半场最后一句，严禁输出小标题、括号备注、**加粗**或说明文字。",
     ].filter(Boolean).join("\n\n");
 
-    const raw = await streamCloudText({
+    const refineRes = await streamCloudRound({
       profile,
       system: amplifyVoiceSystem,
       prompt,
       signal: session.directorSignal,
+      beforeSend: refineBeforeSend,
       onDelta: (acc) => {
         const stitched = firstHalf ? stitchTailReplacement(firstHalf, acc, publicBaseText) : cleanProseChunk(acc);
         emitProgress({
@@ -2221,7 +2567,8 @@ export async function refineDirectorDraft(
         });
       },
     });
-    const cleaned = cleanProseChunk(raw);
+    refineUsage = refineRes.usage;
+    const cleaned = cleanProseChunk(refineRes.text);
     if (countWebNovelWords(cleaned) < 80) {
       throw new StudioError("INVALID_MODEL_OUTPUT", "加爽强化生成内容过短，已保留原稿，请重试。");
     }
@@ -2258,11 +2605,12 @@ export async function refineDirectorDraft(
       "3. 直接输出重铸后的末尾 2～3 段纯小说正文，严禁复述前文最后一句，严禁写小标题、括号备注、**加粗**或 [[章末]]。",
     ].filter(Boolean).join("\n\n");
 
-    const raw = await streamCloudText({
+    const refineRes = await streamCloudRound({
       profile,
       system: hookVoiceSystem,
       prompt,
       signal: session.directorSignal,
+      beforeSend: refineBeforeSend,
       onDelta: (acc) => {
         const stitched = prefix ? stitchTailReplacement(prefix, acc, publicBaseText) : cleanProseChunk(acc);
         emitProgress({
@@ -2273,7 +2621,8 @@ export async function refineDirectorDraft(
         });
       },
     });
-    const cleaned = cleanProseChunk(raw);
+    refineUsage = refineRes.usage;
+    const cleaned = cleanProseChunk(refineRes.text);
     if (countWebNovelWords(cleaned) < 40) {
       throw new StudioError("INVALID_MODEL_OUTPUT", "重铸断章钩子内容过短，已保留原稿，请重试。");
     }
@@ -2328,8 +2677,16 @@ export async function refineDirectorDraft(
     phase: "finished",
     preview: finalBody,
     message: null,
-    usage: null,
-    materials: [],
+    usage: refineUsage,
+    materials: [
+      {
+        key: `candidate:${baseCandidate.ref.id}:${baseCandidate.ref.version}`,
+        label: baseCandidate.title,
+        text: `第 ${input.order} 章候选稿 v${baseCandidate.ref.version}（${countWebNovelWords(publicBaseText)} 字）`,
+        source: null,
+        removable: false,
+      },
+    ],
     result: nextCandidate.ref,
     opinionIds: [],
     at: now,
@@ -2414,13 +2771,40 @@ export async function bootstrapBlueprintFromManuscript(
   });
   sampledSections.push(`【现有书库目录（共 ${totalChapters} 章）】\n${tocLines.join("\n").slice(0, 1_500)}`);
 
-  // 2) 本地公开设定名录（严格过滤 readerFrom === null）
-  const publicEntityLines: string[] = [];
+  // 2) 本地公开设定名录（严格按末章公开视角过滤，绝不外发仅有隐藏事实且正文从未出现的角色真名）
+  const cleanAllManuscript = allChapters.map((c) => stripPrivateNoteLines(c.body)).join("\n");
+  const allBootstrapEntities: BookEntityDocument[] = [];
   for (const entry of listing.entities.slice(0, 40)) {
     const doc = session.repo.read({ id: entry.id });
-    if (doc.kind !== "entity") continue;
-    const publicFacts = doc.facts.filter((f) => f.readerFrom !== null).map((f) => f.text).slice(0, 4);
+    if (doc.kind === "entity") allBootstrapEntities.push(doc);
+  }
+  const lastCh = allChapters[allChapters.length - 1]!;
+  const endView = viewAt(
+    {
+      volumes: listing.book.volumes,
+      chapters: allChapters,
+      entities: allBootstrapEntities,
+      diagnostics: listing.diagnostics,
+      privateNotes: [...foreshadowNotes(listing)],
+    },
+    { kind: "position", chapterId: lastCh.id, offsetU16: lastCh.body.length },
+  );
+  const resolvedPublicKeys = new Set(
+    endView.kind === "ready" ? endView.facts.map((item) => `${item.entityId}:${item.fact.id}`) : [],
+  );
+  const publicEntityLines: string[] = [];
+  for (const doc of allBootstrapEntities) {
+    const publicFacts = doc.facts
+      .filter((f) => f.readerFrom !== null && (endView.kind !== "ready" ? false : resolvedPublicKeys.has(`${doc.id}:${f.id}`)))
+      .map((f) => f.text)
+      .slice(0, 4);
+    const hasHiddenOnly = doc.facts.some((f) => f.readerFrom === null) && publicFacts.length === 0;
+    const appearsInPublicText =
+      cleanAllManuscript.includes(doc.name) ||
+      doc.aliases.some((alias) => alias.trim().length > 0 && cleanAllManuscript.includes(alias.trim()));
     if (publicFacts.length === 0) {
+      if (hasHiddenOnly && !appearsInPublicText) continue;
+      if (!appearsInPublicText && doc.facts.length > 0) continue;
       publicEntityLines.push(`- ${doc.name}（${doc.entityKind ?? "setting"}）`);
     } else {
       publicEntityLines.push(`- ${doc.name}（${doc.entityKind ?? "setting"}）：${publicFacts.join("；")}`);
@@ -2499,14 +2883,16 @@ export async function bootstrapBlueprintFromManuscript(
 
   let data: Record<string, unknown> | null = null;
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    const activeProfile = attempt === 0 ? profile : await session.resolveDirectorProfile(input.profileId);
     const raw = await streamCloudText({
-      profile,
+      profile: activeProfile,
       system,
       prompt:
         attempt === 0
           ? `【书库当前标题】《${listing.book.title}》\n\n${manuscriptContext}${hintBlock}`
           : `【书库当前标题】《${listing.book.title}》\n\n${manuscriptContext}${hintBlock}\n\n【重要格式纠偏】上一次输出未能解析为完整 JSON。请精简简介与每幕 actionSummary 字数，确保一次性完整闭合整个 JSON 对象，严禁在字符串中使用未转义英文双引号。`,
       signal: session.directorSignal,
+      beforeSend: () => session.assertDirectorProfileActive(input.profileId),
     });
     try {
       data = parseDirectorJson(raw, "旧书反推总导演蓝图");
@@ -2642,6 +3028,16 @@ export async function bootstrapBlueprintFromManuscript(
 
   if (session.isClosed()) {
     throw new StudioError("WORKSPACE_CLOSED", "创作会话已断开。");
+  }
+  // 若当前书库已存在已绑定或已写章节的正式蓝图，试生成新立项仅作为未确认预览返回，绝不提前覆盖磁盘原章纲。
+  const existingBp = session.store.getBlueprint();
+  const hasBoundWork =
+    existingBp !== null &&
+    existingBp.plannedChapters.some((ch) => ch.chapterId !== undefined || ch.status === "drafted");
+  if (hasBoundWork) {
+    return existingBp.modelRouting !== undefined && blueprint.modelRouting === undefined
+      ? { ...blueprint, modelRouting: existingBp.modelRouting }
+      : blueprint;
   }
   return session.store.saveBlueprint(blueprint) ?? blueprint;
 }

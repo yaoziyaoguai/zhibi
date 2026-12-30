@@ -658,6 +658,7 @@ export function App() {
         setListing(nextListing);
         setClient(connected);
         setStudio(connectedPorts.studio);
+        if (!sameBook) lastAdoptedDirectorBodyRef.current.clear();
         void connectedPorts.studio.getBlueprint?.().then((bp) => {
           if (bindingRef.current === binding) {
             setDirectorBlueprint(bp ?? null);
@@ -668,6 +669,22 @@ export function App() {
             setDirectorBlueprintLoadedMountId(payload.mountId);
           }
         });
+        // 冷开书库时从「总导演成章记录」恢复各章最近一次采纳正文基线，确保冷开后手改仍能触发偏离提醒。
+        void connectedPorts.studio.listTopics?.().then(async (topics) => {
+          if (bindingRef.current !== binding) return;
+          const directorSummary = topics.find((t) => t.title === "总导演成章记录");
+          if (directorSummary === undefined) return;
+          const fullTopic = await connectedPorts.studio.readTopic(directorSummary.id);
+          if (bindingRef.current !== binding) return;
+          for (const adoption of fullTopic.adoptions) {
+            const matchedCand = fullTopic.candidates.find(
+              (c) => c.ref.id === adoption.candidate.id && c.ref.version === adoption.candidate.version,
+            );
+            if (matchedCand !== undefined) {
+              lastAdoptedDirectorBodyRef.current.set(adoption.chapterId, matchedCand.text);
+            }
+          }
+        }).catch(() => {});
         if (!sameBook && nextListing.chapters.length === 0 && nextListing.book.volumes.length > 0 &&
             nextListing.diagnostics.length === 0 && nextListing.entities.length === 0) {
           setStudioOpen(true);
@@ -1054,8 +1071,10 @@ export function App() {
       if (previous !== null && baseline !== undefined && activeBp !== null && previous.confirmedBody !== baseline) {
         const chapterOrder =
           activeBp.plannedChapters.find((p) => p.chapterId === previous.document.id)?.order ??
-          listing?.chapters.find((c) => c.id === previous.document.id)?.order ??
-          0;
+          (() => {
+            const idx = listing?.chapters.findIndex((c) => c.id === previous.document.id) ?? -1;
+            return idx >= 0 ? idx + 1 : 0;
+          })();
         if (chapterOrder > 0) {
           const drift = detectBlueprintDrift({
             chapterId: previous.document.id,
@@ -1071,11 +1090,14 @@ export function App() {
               driftNotice: drift,
               updatedAt: Date.now(),
             };
-            const persisted = await binding.studio.saveBlueprint(bpWithDrift).catch(() => bpWithDrift);
-            if (bindingRef.current === binding) {
-              const resolvedBp = persisted ?? bpWithDrift;
-              directorBlueprintRef.current = resolvedBp;
-              setDirectorBlueprint(resolvedBp);
+            try {
+              const persisted = await binding.studio.saveBlueprint(bpWithDrift);
+              if (bindingRef.current === binding && persisted !== null) {
+                directorBlueprintRef.current = persisted;
+                setDirectorBlueprint(persisted);
+              }
+            } catch {
+              // 蓝图落盘失败时不伪装已持久化状态
             }
           }
         }
@@ -1558,11 +1580,16 @@ export function App() {
             driftNotice: result.driftNotice,
             updatedAt: Date.now(),
           };
-          const persisted = await binding.studio.saveBlueprint(bpWithDrift).catch(() => bpWithDrift);
-          if (bindingRef.current === binding) {
-            const resolvedBp = persisted ?? bpWithDrift;
-            directorBlueprintRef.current = resolvedBp;
-            setDirectorBlueprint(resolvedBp);
+          try {
+            const persisted = await binding.studio.saveBlueprint(bpWithDrift);
+            if (bindingRef.current === binding && persisted !== null) {
+              directorBlueprintRef.current = persisted;
+              setDirectorBlueprint(persisted);
+            }
+          } catch (saveErr) {
+            if (bindingRef.current === binding) {
+              setMaintenanceNotice({ error: `剧情偏离提醒未能持久化：${errorMessage(saveErr)}` });
+            }
           }
         }
       }
@@ -1611,12 +1638,7 @@ export function App() {
     const binding = bindingRef.current;
     if (binding === null || listing === null || nextBp === null) return;
 
-    // 1. 旧书在总览舱点反推接管拿到首份蓝图时，立即幂等种入人设卡，防止作者跳步直接点左栏待写章时设定为空
-    if (prevBp === null && listing.chapters.length > 0 && nextBp.entities.length > 0) {
-      void seedTakeoverCodexInBackground(binding, listing, nextBp);
-    }
-
-    // 2. 若当前打开的是刚物化但尚未写正文的空章，且计划标题确实发生变更，则安全同步空章章题（绝不触碰已有正文或 %% 批注，回读时严核 editSeq）
+    // 若当前打开的是刚物化但尚未写正文的空章，且计划标题确实发生变更，则安全同步空章章题（绝不触碰已有正文或 %% 批注，回读时严核 editSeq）
     const cur = chapterRef.current;
     if (
       cur !== null &&
@@ -1807,10 +1829,35 @@ export function App() {
       if (created.status !== "saved") {
         throw new Error(created.message);
       }
-      const nextListing = await b.client.list();
+      let nextListing = await b.client.list();
+      const latestBp = directorBlueprintRef.current;
+      // 跳点未来章节后再回补靠前章节时，按蓝图章序自动上移归位，保证磁盘目录顺序与计划章序一致。
+      if (
+        latestBp !== null &&
+        typeof b.client.previewMaintenance === "function" &&
+        typeof b.client.applyMaintenance === "function"
+      ) {
+        const orderByChapterId = new Map<string, number>();
+        for (const item of latestBp.plannedChapters) {
+          if (item.chapterId) orderByChapterId.set(item.chapterId, item.order);
+        }
+        for (let step = 0; step < nextListing.chapters.length; step += 1) {
+          const volChs = nextListing.chapters.filter((ch) => ch.volumeId === targetVolume.id);
+          const curIdx = volChs.findIndex((ch) => ch.id === created.chapterId);
+          if (curIdx <= 0) break;
+          const prevCh = volChs[curIdx - 1]!;
+          const prevPlanOrder = orderByChapterId.get(prevCh.id);
+          if (prevPlanOrder === undefined || prevPlanOrder <= plan.order) break;
+          const moveInput = { kind: "move" as const, chapterId: created.chapterId, direction: "up" as const };
+          const preview = await b.client.previewMaintenance(moveInput);
+          if (!preview.canApply || !preview.token) break;
+          const receipt = await b.client.applyMaintenance(moveInput, preview.token);
+          if (receipt.status !== "saved") break;
+          nextListing = await b.client.list();
+        }
+      }
       const doc = await b.client.read({ id: created.chapterId });
       if (bindingRef.current !== b) return;
-      const latestBp = directorBlueprintRef.current;
       if (latestBp !== null) {
         const updatedBp: StoryDirectorBlueprint = {
           ...latestBp,
@@ -1819,11 +1866,14 @@ export function App() {
           ),
           updatedAt: Date.now(),
         };
-        const persisted = await b.studio.saveBlueprint(updatedBp).catch(() => updatedBp);
-        if (bindingRef.current === b) {
-          const resolvedBp = persisted ?? updatedBp;
-          directorBlueprintRef.current = resolvedBp;
-          setDirectorBlueprint(resolvedBp);
+        try {
+          const persisted = await b.studio.saveBlueprint(updatedBp);
+          if (bindingRef.current === b && persisted !== null) {
+            directorBlueprintRef.current = persisted;
+            setDirectorBlueprint(persisted);
+          }
+        } catch {
+          // 章节已安全落盘但章纲持久化失败：绝不伪装内存状态已持久化绑定。
         }
       }
       setListing(nextListing);
@@ -1848,6 +1898,7 @@ export function App() {
     lastAdoptedDirectorBodyRef.current.set(adoptedChapterId, result.candidate.text);
 
     let nextBlueprint = directorBlueprintRef.current;
+    let blueprintSaveError: string | null = null;
     if (nextBlueprint !== null) {
       const updated: StoryDirectorBlueprint = {
         ...nextBlueprint,
@@ -1858,10 +1909,15 @@ export function App() {
         ),
         updatedAt: Date.now(),
       };
-      nextBlueprint = (await binding.studio.saveBlueprint(updated).catch(() => updated)) ?? updated;
-      if (bindingRef.current === binding) {
-        directorBlueprintRef.current = nextBlueprint;
-        setDirectorBlueprint(nextBlueprint);
+      try {
+        const persisted = await binding.studio.saveBlueprint(updated);
+        if (bindingRef.current === binding && persisted !== null) {
+          nextBlueprint = persisted;
+          directorBlueprintRef.current = persisted;
+          setDirectorBlueprint(persisted);
+        }
+      } catch (saveErr) {
+        blueprintSaveError = errorMessage(saveErr);
       }
     }
 
@@ -1873,7 +1929,11 @@ export function App() {
         triggerBackgroundMemorySync(adoptedChapterId, refreshedListing, nextBlueprint);
       }
     }
-    setMaintenanceNotice("已采纳落稿，正在后台同步本章时间线与人物设定。");
+    setMaintenanceNotice(
+      blueprintSaveError !== null
+        ? { error: `正文已安全采纳落盘，但章纲状态暂未更新（${blueprintSaveError}）。` }
+        : "已采纳落稿，正在后台同步本章时间线与人物设定。",
+    );
   }
 
   async function handleAdvanceToNextPlannedChapter(currentOrder: number) {
@@ -2743,6 +2803,7 @@ export function App() {
               {chapter !== null &&
                 studio !== null &&
                 client !== null &&
+                !studioOpen &&
                 !directorOverviewOpen &&
                 directorBlueprint === null &&
                 directorBlueprintLoadedMountId === listing.mountId &&

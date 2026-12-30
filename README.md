@@ -52,7 +52,7 @@ pnpm --filter @zhibi/desktop start
 <summary>OpenAI Responses 推理档位与本机代理自动衔接</summary>
 
 - 执笔已为 `gpt-6.3-astra`（默认 `medium` 推理）与 `gpt-6.2-sol`（支持 `MAX` 推理）接入 `/v1/responses` 协议，单次输出上限涵盖推理与可见正文。具体路由见[档案策略](apps/desktop/src/main/profile-policy.ts)与[传输适配](packages/zhibi-cloud/src/transport.ts)。
-- OpenAI 官方请求按优先级识别 `ZHIBI_OPENAI_PROXY`、无认证的 `HTTPS_PROXY` 隧道（遵循 `NO_PROXY`）；若未显式设置或环境中仅存在公司网关，传输层会自动读取 macOS `scutil --proxy` 中的本机回环代理（`127.0.0.1` / `localhost` / `::1`），直接运行 `pnpm --filter @zhibi/desktop start` 即可连通。
+- OpenAI 官方请求按优先级识别本机无凭据回环 HTTP 代理 `ZHIBI_OPENAI_PROXY`（如 `http://127.0.0.1:7890`）、`HTTPS_PROXY` 隧道（遵循 `ZHIBI_OPENAI_NO_PROXY` / `NO_PROXY`）；若未显式设置或环境中仅存在公司网关，传输层会自动读取 macOS `scutil --proxy` 中的本机回环代理（`127.0.0.1` / `localhost` / `::1`），直接运行 `pnpm --filter @zhibi/desktop start` 即可连通。
 
 </details>
 

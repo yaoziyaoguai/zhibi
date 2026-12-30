@@ -1241,6 +1241,20 @@ export function BookShelf({
                   >
                     <InkIcon name="add" size={14} />{createNewButtonLabel(directory)}
                   </button>
+                  {onImportManuscript && (
+                    <button
+                      type="button"
+                      className="btn shelf-import-btn"
+                      data-testid="import-manuscript-btn"
+                      disabled={busy}
+                      onClick={() => {
+                        pickingForOpenRef.current = false;
+                        onImportManuscript();
+                      }}
+                    >
+                      <InkIcon name="folder" size={14} />导入旧稿
+                    </button>
+                  )}
                 </div>
               </div>
               {renderTargetHint()}

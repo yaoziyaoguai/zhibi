@@ -240,7 +240,7 @@ export function parseChapterSealResponse(
       quote: nonempty(vp.quote, "代表台词", 1_000).trim(),
       styleNote: nonempty(vp.styleNote, "声纹注记", 500).trim(),
     };
-  });
+  }).filter((vp) => vp.quote.length >= 2 && visibleText.includes(vp.quote));
   const storyTimeSpan = typeof data.storyTimeSpan === "string" && data.storyTimeSpan.trim().length > 0
     ? nonempty(data.storyTimeSpan, "故事时间跨度", 300).trim()
     : undefined;

@@ -41,4 +41,25 @@ describe("外部旧稿 TXT/Markdown 导入切章契约", () => {
     expect(draft.chapters.map((c) => c.title)).toEqual(["启程", "终章"]);
     expect(draft.chapters[0]?.body).not.toContain("---");
   });
+
+  it("保留短序言与两条 --- 分隔线之间的普通正文，并拒绝截断损坏的 GBK 字节", () => {
+    const enc = new TextEncoder();
+    // B1：不足 20 字的短序言不得静默消失
+    const shortIntro = "写给没能等到春天的外婆。";
+    const r1 = parseImportedManuscriptFiles([
+      { name: "回声.txt", bytes: enc.encode(`${shortIntro}\n第一章 归来\n初雪了。`) },
+    ]);
+    expect(r1.chapters.map((c) => c.body).join("")).toContain(shortIntro);
+
+    // B2：开头两条 --- 之间为普通中文正文而非 YAML 键值头时，完整保留
+    const r2 = parseImportedManuscriptFiles([
+      { name: "海.md", bytes: enc.encode("---\n他下了船，靠在灯塔上。\n---\n天快亮了。") },
+    ]);
+    expect(r2.chapters.map((c) => c.body).join("")).toContain("他下了船，靠在灯塔上。");
+
+    // B3：截断的 GBK 字节不得静默生成 U+FFFD 替换字符
+    const brokenGbk = new Uint8Array([0xb5, 0xda, 0xd2, 0xbb, 0xd5, 0xc2, 0x81]);
+    expect(() => decodeManuscriptBytes(brokenGbk)).toThrow(/编码|损坏|解码/u);
+    expect(() => parseImportedManuscriptFiles([{ name: "断尾.txt", bytes: brokenGbk }])).toThrow(/断尾\.txt/u);
+  });
 });

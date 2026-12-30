@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { resolveBookQuote, type BookChapterDocument, type BookIndex, type BookRepository } from "@zhibi/book";
 import type { BoundProfile, CloudEvent, StreamOptions } from "@zhibi/cloud";
@@ -274,6 +275,7 @@ export class StudioSession {
   private readonly terminalOverrides = new Map<string, StudioRun>();
   private readonly raceSnapshots = new Map<string, string>();
   private readonly sealGenerations = new Map<string, number>();
+  private readonly directorOpContext = new AsyncLocalStorage<{ readonly runId: string; readonly pinnedProfiles: Set<string> }>();
   private activeDirectorCount = 0;
   private readonly directorAbort = new AbortController();
   private closed = false;
@@ -685,12 +687,34 @@ export class StudioSession {
     if (this.closed) throw new StudioError("WORKSPACE_CLOSED", "创作会话已断开。");
     let profile: BoundProfile | null;
     if (this.guard) {
-      const resolved = await this.guard.resolveDetailed(profileId, this.repo.mountId);
-      if (this.closed) throw new StudioError("WORKSPACE_CLOSED", "创作会话已断开。");
-      if (!resolved.ok || resolved.profile.id !== profileId) {
-        throw new StudioError("PROFILE_REQUIRED", profileDenialMessage(resolved.ok ? "invalid_response" : resolved.reason, "prepare"));
+      const ctx = this.directorOpContext.getStore();
+      if (ctx !== undefined) {
+        const pinKey = `${ctx.runId}:${profileId}`;
+        if (!ctx.pinnedProfiles.has(profileId)) {
+          const resolved = await this.guard.resolveDetailed(profileId, this.repo.mountId);
+          if (this.closed) throw new StudioError("WORKSPACE_CLOSED", "创作会话已断开。");
+          if (!resolved.ok || resolved.profile.id !== profileId) {
+            throw new StudioError("PROFILE_REQUIRED", profileDenialMessage(resolved.ok ? "invalid_response" : resolved.reason, "prepare"));
+          }
+          this.guard.pinRun(pinKey, this.repo.mountId, resolved.profile, resolved.stateVersion);
+          ctx.pinnedProfiles.add(profileId);
+          profile = resolved.profile;
+        } else {
+          const verified = await this.guard.verifyRunContinuation(pinKey, this.repo.mountId);
+          if (this.closed) throw new StudioError("WORKSPACE_CLOSED", "创作会话已断开。");
+          if (!verified.ok || verified.profile.id !== profileId) {
+            throw new StudioError("PROFILE_REQUIRED", profileDenialMessage(verified.ok ? "invalid_response" : verified.reason, "continue"));
+          }
+          profile = verified.profile;
+        }
+      } else {
+        const resolved = await this.guard.resolveDetailed(profileId, this.repo.mountId);
+        if (this.closed) throw new StudioError("WORKSPACE_CLOSED", "创作会话已断开。");
+        if (!resolved.ok || resolved.profile.id !== profileId) {
+          throw new StudioError("PROFILE_REQUIRED", profileDenialMessage(resolved.ok ? "invalid_response" : resolved.reason, "prepare"));
+        }
+        profile = resolved.profile;
       }
-      profile = resolved.profile;
     } else {
       profile = await this.resolveProfile(profileId, this.repo.mountId);
       if (this.closed) throw new StudioError("WORKSPACE_CLOSED", "创作会话已断开。");
@@ -699,6 +723,17 @@ export class StudioSession {
       }
     }
     return profile;
+  }
+
+  assertDirectorProfileActive(profileId: string): void {
+    if (this.closed) throw new StudioError("WORKSPACE_CLOSED", "创作会话已断开。");
+    if (!this.guard) return;
+    const ctx = this.directorOpContext.getStore();
+    if (ctx === undefined || !ctx.pinnedProfiles.has(profileId)) return;
+    const reason = this.guard.isRunInvalidated(`${ctx.runId}:${profileId}`);
+    if (reason !== null) {
+      throw new StudioError("PROFILE_REQUIRED", profileDenialMessage(reason, "continue"));
+    }
   }
 
   getBlueprint(): StoryDirectorBlueprint | null {
@@ -711,10 +746,16 @@ export class StudioSession {
 
   private async runDirectorOp<T>(fn: () => Promise<T>): Promise<T> {
     this.activeDirectorCount += 1;
+    const ctx = { runId: `director_${randomUUID()}`, pinnedProfiles: new Set<string>() };
     try {
-      return await fn();
+      return await this.directorOpContext.run(ctx, fn);
     } finally {
       this.activeDirectorCount -= 1;
+      if (this.guard) {
+        for (const pid of ctx.pinnedProfiles) {
+          this.guard.releaseRun(`${ctx.runId}:${pid}`);
+        }
+      }
     }
   }
 
